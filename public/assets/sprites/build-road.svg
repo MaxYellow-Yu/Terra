@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="stoneTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F5EBD4"/>
+      <stop offset="100%" stop-color="#C8B48E"/>
+    </linearGradient>
+  </defs>
+  <!-- Isometric beveled cobblestone road tile -->
+  <path d="M14,68 L64,42 L114,68 L64,94 Z" fill="url(#stoneTop)" stroke="#1B1410" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M14,68 L64,94 L64,106 L14,80 Z" fill="#8C7B63" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M114,68 L64,94 L64,106 L114,80 Z" fill="#5D5040" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Glowing cyan aether seams inlaid between flagstones -->
+  <path d="M39,55 L89,81 M89,55 L39,81 M27,68 L64,49 L101,68 L64,87 Z" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round" opacity="0.88"/>
+  <path d="M51,61 L77,75 M77,61 L51,75" stroke="#E0F2FE" stroke-width="1.2"/>
+  <!-- Corner moss tufts -->
+  <circle cx="28" cy="68" r="3" fill="#22C55E" stroke="#14532D" stroke-width="1"/>
+  <circle cx="100" cy="68" r="2.8" fill="#22C55E" stroke="#14532D" stroke-width="1"/>
+</svg>

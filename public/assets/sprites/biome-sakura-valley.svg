@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 樱花溪谷：繁茂樱花树与飘落粉瓣 -->
+  <ellipse cx="80" cy="136" rx="44" ry="12" fill="#1F0F1C" fill-opacity="0.48"/>
+  <!-- 曲折深木树干 -->
+  <path d="M76 134 C72 116 84 104 78 86 M78 106 L58 92 M80 100 L102 88" stroke="#4A2C2A" stroke-width="7" stroke-linecap="round"/>
+  <!-- 樱花冠 -->
+  <circle cx="56" cy="78" r="22" fill="#F472B6" stroke="#3B1528" stroke-width="2.2"/>
+  <circle cx="104" cy="76" r="21" fill="#F472B6" stroke="#3B1528" stroke-width="2.2"/>
+  <circle cx="80" cy="58" r="28" fill="#F9A8D4" stroke="#3B1528" stroke-width="2.4"/>
+  <circle cx="72" cy="50" r="16" fill="#FCE7F3" fill-opacity="0.72"/>
+  <circle cx="96" cy="70" r="12" fill="#FBCFE8" fill-opacity="0.7"/>
+  <!-- 飘落花瓣 -->
+  <ellipse cx="42" cy="110" rx="3.2" ry="1.8" transform="rotate(-25 42 110)" fill="#FBCFE8"/>
+  <ellipse cx="116" cy="108" rx="3" ry="1.8" transform="rotate(20 116 108)" fill="#F9A8D4"/>
+  <ellipse cx="64" cy="129" rx="3.2" ry="1.6" fill="#FBCFE8"/>
+  <ellipse cx="98" cy="132" rx="3.2" ry="1.6" fill="#F472B6"/>
+</svg>

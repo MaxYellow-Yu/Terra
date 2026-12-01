@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <path d="M22,98 L72,74 L122,98 L72,122 Z" fill="#475569" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M22,98 L72,122 L72,131 L26,108 Z" fill="#334155" stroke="#0F172A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M122,98 L72,122 L72,131 L118,108 Z" fill="#1E293B" stroke="#0F172A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M38,96 L38,52 L48,46 L52,56 L52,102 Z" fill="#64748B" stroke="#0F172A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M92,102 L92,54 L102,48 L106,54 L106,96 Z" fill="#64748B" stroke="#0F172A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M40,62 C46,68 44,76 48,82 M98,62 C94,69 100,76 95,82" fill="none" stroke="#10B981" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Opened empty relic chest -->
+  <rect x="54" y="80" width="36" height="20" rx="3" fill="#473325" stroke="#1B1410" stroke-width="2"/>
+  <path d="M54,80 L60,68 H88 L90,80 Z" fill="#332319" stroke="#1B1410" stroke-width="1.8" stroke-linejoin="round"/>
+</svg>

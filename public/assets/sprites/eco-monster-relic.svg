@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="obsBody" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="48%" stop-color="#1E1B3A"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <radialGradient id="relicGlow" cx="50%" cy="55%" r="48%">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="64" cy="68" r="46" fill="url(#relicGlow)"/>
+  <!-- Obsidian shard cluster base -->
+  <polygon points="28,96 42,56 54,96" fill="#1E293B" stroke="#090D16" stroke-width="2.4" stroke-linejoin="round"/>
+  <polygon points="74,98 88,52 100,94" fill="#1E293B" stroke="#090D16" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Vanquished shadow-distraction imp mask sealed in obsidian -->
+  <path d="M40,60 L32,34 L52,48 H76 L96,34 L88,60 C95,78 86,102 64,106 C42,102 33,78 40,60 Z" fill="url(#obsBody)" stroke="#090D16" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- Cracked seal rune glow -->
+  <path d="M64,48 L60,60 L67,68 L62,80" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Sealed dim eyes (X marks for defeated distraction monster) -->
+  <path d="M48,66 L56,74 M56,66 L48,74" stroke="#A78BFA" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M72,66 L80,74 M80,66 L72,74" stroke="#A78BFA" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Jagged stone teeth -->
+  <path d="M51,88 L56,83 L61,89 L66,83 L71,89 L77,85" fill="none" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

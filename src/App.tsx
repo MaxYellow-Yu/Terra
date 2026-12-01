@@ -1,0 +1,456 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import {
+  Activity,
+  AlertTriangle,
+  ScrollText,
+  Settings,
+  X,
+} from 'lucide-react';
+import { WorldCanvas } from '@/canvas';
+import {
+  BountyOverviewModal,
+  BreathingGuardOverlay,
+  DailyHabitsCard,
+  FocusSanctum,
+  HabitEnginePanel,
+  HomelandBuildingModal,
+  ModularBuildDock,
+  ParchmentClipboard,
+  ResourcePill,
+  SettingsModal,
+  WorldTitleHeader,
+} from '@/components';
+import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
+import { getCurrentSession, getSupabaseClient } from '@/db/supabaseClient';
+import { startPowerSyncBridge, stopPowerSyncBridge } from '@/db/powerSyncManager';
+import {
+  detectRuntimePlatform,
+  loadFocusGuardRules,
+  startNativeFocusGuard,
+  stopNativeFocusGuard,
+} from '@/native/focusGuardBridge';
+import { useWorldStore } from '@/store/useWorldStore';
+import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
+
+export function App() {
+  const focusPhase = useWorldStore((s) => s.focusSession.phase);
+  const focusAnchorTitle = useWorldStore((s) => s.focusSession.anchorTitle);
+  const worldView = useWorldStore((s) => s.worldView);
+  const selectedNodeId = useWorldStore((s) => s.selectedNodeId);
+  const selectedBuildingId = useWorldStore((s) => s.selectedBuildingId);
+  const selectedLinkId = useWorldStore((s) => s.selectedLinkId);
+  const inspectedTerrain = useWorldStore((s) => s.inspectedTerrain);
+  const inspectedEcology = useWorldStore((s) => s.inspectedEcology);
+  const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
+  const interactionMode = useWorldStore((s) => s.interactionMode);
+  const activeBuildBrush = useWorldStore((s) => s.activeBuildBrush);
+  const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
+  const bounties = useWorldStore((s) => s.bounties);
+  const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
+
+  const [session, setSession] = useState<Session | null>(null);
+  const [previewBreathingOpen, setPreviewBreathingOpen] = useState(false);
+  const [bountyOverviewOpen, setBountyOverviewOpen] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
+
+  const bountyStats = useMemo(() => {
+    const evaluated = sortBountiesByUrgency(bounties);
+    const active = evaluated.filter((e) => e.bounty.status === 'active');
+    const urgent = active.filter((e) => e.isUrgent);
+    return { activeCount: active.length, urgentCount: urgent.length };
+  }, [bounties]);
+
+  const viewKey =
+    worldView.kind === 'continent'
+      ? `continent:${worldView.continentId}`
+      : worldView.kind;
+  const lastViewKeyRef = useRef(viewKey);
+  const prevSelectionSigRef = useRef('');
+
+  // 1. Supabase Session 持久化监听 + PowerSync 实时同步桥接
+  useEffect(() => {
+    let mounted = true;
+    void getCurrentSession().then((initial) => {
+      if (!mounted) return;
+      setSession(initial);
+      if (initial?.user.id) {
+        void startPowerSyncBridge(initial.user.id);
+      }
+    });
+
+    const client = getSupabaseClient();
+    if (!client) {
+      return () => {
+        mounted = false;
+      };
+    }
+
+    const { data: sub } = client.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession?.user.id) {
+        void startPowerSyncBridge(nextSession.user.id);
+      } else {
+        void stopPowerSyncBridge();
+      }
+    });
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  // 2. 专注模式切换或开启 Android 常驻护航时，自动启停双端原生 10 秒呼吸防干扰监听
+  useEffect(() => {
+    const rules = loadFocusGuardRules();
+    const shouldKeepRunning =
+      isInSanctum ||
+      (detectRuntimePlatform() === 'android' && rules.enabled && rules.alwaysOnAndroid);
+
+    if (shouldKeepRunning) {
+      void startNativeFocusGuard(focusAnchorTitle || '当前专注探索任务', rules);
+    } else {
+      void stopNativeFocusGuard();
+    }
+  }, [isInSanctum, focusAnchorTitle]);
+
+  // 2.5 定时巡检习惯生命周期：24:00 帆船自动返航、黄金生机到期与极低概率随机刷出多只星辉灵兽
+  useEffect(() => {
+    useWorldStore.getState().tickHabitLifecycle();
+    const timer = window.setInterval(() => {
+      useWorldStore.getState().tickHabitLifecycle();
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 3. 移动端：切换视图或进入放置/移动模式时自动收起抽屉，保证画布视野清晰
+  useEffect(() => {
+    if (lastViewKeyRef.current !== viewKey) {
+      lastViewKeyRef.current = viewKey;
+      setMobileDrawer(null);
+      prevSelectionSigRef.current = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}`;
+    }
+  }, [viewKey, selectedNodeId, selectedBuildingId, selectedLinkId, inspectedTerrain, inspectedEcology]);
+
+  useEffect(() => {
+    if (movingBuildingId || interactionMode !== 'explore' || activeBuildBrush) {
+      setMobileDrawer(null);
+    }
+  }, [movingBuildingId, interactionMode, activeBuildBrush]);
+
+  // 4. 移动端：在当前视图内主动点选建筑/节点/连接段/生态时，顺滑弹出记录板抽屉
+  useEffect(() => {
+    const sig = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}`;
+    if (prevSelectionSigRef.current === '') {
+      prevSelectionSigRef.current = sig;
+      return;
+    }
+    if (sig === prevSelectionSigRef.current) {
+      return;
+    }
+    prevSelectionSigRef.current = sig;
+
+    const hasSelection = Boolean(
+      selectedNodeId || selectedBuildingId || selectedLinkId || inspectedTerrain || inspectedEcology,
+    );
+    if (
+      hasSelection &&
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 1024 || window.innerHeight < 580) &&
+      interactionMode === 'explore' &&
+      !activeBuildBrush &&
+      !movingBuildingId
+    ) {
+      setMobileDrawer('clipboard');
+    }
+  }, [
+    selectedNodeId,
+    selectedBuildingId,
+    selectedLinkId,
+    inspectedTerrain,
+    inspectedEcology,
+    interactionMode,
+    activeBuildBrush,
+    movingBuildingId,
+  ]);
+
+  const hasActiveSelection = Boolean(
+    selectedNodeId || selectedBuildingId || selectedLinkId || inspectedTerrain,
+  );
+
+  return (
+    <main className="relative h-full w-full overflow-hidden bg-[#070B16] text-[#F4EFE6]">
+      {/* 底层：PixiJS v8 开放世界画布（进入专注潜行时退居幕后并高斯模糊） */}
+      <div
+        className={`fixed inset-0 transition-all duration-500 ${
+          isInSanctum ? 'scale-[1.02] blur-md' : 'scale-100 blur-0'
+        }`}
+      >
+        <WorldCanvas />
+      </div>
+
+      {/* 世界探索 HUD 覆盖层（专注潜行时静默退隐，零视觉干扰） */}
+      <div
+        className={`pointer-events-none fixed inset-0 z-20 transition-opacity duration-300 ${
+          isInSanctum ? 'opacity-0' : 'opacity-100'
+        }`}
+      >
+        {/* ==================== 桌面端 (>= lg) 四角沉浸布局 ==================== */}
+        <div className="fixed left-5 top-5 hidden items-center gap-2 lg:flex">
+          <ResourcePill />
+          <button
+            type="button"
+            onClick={() => setBountyOverviewOpen(true)}
+            className={`pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition ${
+              bountyStats.urgentCount > 0
+                ? 'border-red-400/50 bg-red-950/65 text-red-100 hover:border-red-400 hover:bg-red-900/75'
+                : 'border-[#F4EFE6]/16 bg-[#0F1729]/78 text-[#F4EFE6]/90 hover:border-[#F59E0B]/45 hover:bg-[#16233E]/90 hover:text-white'
+            }`}
+            title="总览全部课程作业赏金（按紧急日期排序）"
+            aria-label="打开作业赏金总览"
+          >
+            {bountyStats.urgentCount > 0 ? (
+              <AlertTriangle className="h-4 w-4 text-red-400" />
+            ) : (
+              <ScrollText className="h-4 w-4 text-[#F59E0B]" />
+            )}
+            <span>赏金总览</span>
+            {bountyStats.urgentCount > 0 ? (
+              <span className="rounded-full bg-red-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white shadow-[0_0_10px_rgba(239,68,68,0.8)]">
+                紧急 {bountyStats.urgentCount}
+              </span>
+            ) : bountyStats.activeCount > 0 ? (
+              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FEF3C7]">
+                {bountyStats.activeCount}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#38BDF8]/45 hover:bg-[#16233E]/90 hover:text-white"
+            title="打开设置（科目与赏金 / 习惯设置 / 账号云同步 / 防干扰与权限）"
+            aria-label="打开设置"
+          >
+            <Settings className="h-4 w-4 text-[#38BDF8]" />
+            <span>设置</span>
+            <span
+              className={`h-2 w-2 rounded-full ${
+                session ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]' : 'bg-[#F59E0B]'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* 桌面端顶部居中世界层级标题与导航 */}
+        <div className="fixed left-1/2 top-5 hidden -translate-x-1/2 lg:block">
+          <WorldTitleHeader />
+        </div>
+
+        {/* 桌面端右上每日习惯卡片 */}
+        <div className="fixed right-5 top-5 hidden lg:block">
+          <DailyHabitsCard />
+        </div>
+
+        {/* 桌面端右中：古铜夹羊皮纸探索记录板 */}
+        <div className="fixed right-5 top-[178px] hidden lg:block">
+          <ParchmentClipboard />
+        </div>
+
+        {/* Homeland 专属左侧动态习惯代谢引擎（桌面显示固定面板 + 全局盲盒弹窗） */}
+        <HabitEnginePanel />
+
+        {/* ==================== 移动端 (< lg，兼容竖屏与横屏) 零堆叠清爽布局 ==================== */}
+        <div className="fixed inset-x-2.5 top-2 z-20 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between lg:hidden">
+          {/* 竖屏第 1 行 / 横屏左侧：紧凑资源胶囊 + 统一设置按钮 */}
+          <div className="flex items-center justify-between gap-1.5 sm:shrink-0">
+            <ResourcePill />
+
+            {/* 竖屏右侧统一「设置」按钮 */}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="pointer-events-auto relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#F4EFE6]/16 bg-[#0F1729]/84 px-3 text-xs font-medium text-[#F4EFE6] backdrop-blur-xl shadow-md active:scale-95 sm:hidden"
+              aria-label="打开设置"
+            >
+              <Settings className="h-4 w-4 text-[#38BDF8]" />
+              <span>设置</span>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  session ? 'bg-emerald-400' : 'bg-[#F59E0B]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* 竖屏第 2 行 / 横屏居中：单行可滑世界层级切换条 */}
+          <div className="min-w-0 sm:flex-1 sm:max-w-[460px]">
+            <MobileWorldNavBar />
+          </div>
+
+          {/* 横屏最右侧统一「设置」按钮 */}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="pointer-events-auto relative hidden h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#F4EFE6]/16 bg-[#0F1729]/84 px-3 text-xs font-medium text-[#F4EFE6] backdrop-blur-xl shadow-md active:scale-95 sm:inline-flex"
+            aria-label="打开设置"
+          >
+            <Settings className="h-4 w-4 text-[#38BDF8]" />
+            <span>设置</span>
+            <span
+              className={`h-2 w-2 rounded-full ${
+                session ? 'bg-emerald-400' : 'bg-[#F59E0B]'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* 移动端右侧轻量浮窗开关胶囊（默认收起抽屉，地图视野 85%+ 无遮挡） */}
+        <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col gap-2 sm:top-[56px] lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDrawer(null);
+              setBountyOverviewOpen(true);
+            }}
+            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+              bountyStats.urgentCount > 0
+                ? 'border-red-400/60 bg-red-950/85 text-red-100'
+                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
+            }`}
+          >
+            {bountyStats.urgentCount > 0 ? (
+              <AlertTriangle className="h-3.5 w-3.5 text-red-400" />
+            ) : (
+              <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+            )}
+            <span>赏金</span>
+            {bountyStats.urgentCount > 0 ? (
+              <span className="rounded-full bg-red-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
+                {bountyStats.urgentCount}
+              </span>
+            ) : bountyStats.activeCount > 0 ? (
+              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.2 font-mono text-[9.5px] text-[#FEF3C7]">
+                {bountyStats.activeCount}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'))
+            }
+            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+              mobileDrawer === 'habits'
+                ? 'border-[#38BDF8]/55 bg-[#38BDF8]/25 text-white'
+                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <span>习惯</span>
+            {fleetStatus === 'returned' && (
+              <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setMobileDrawer((prev) => (prev === 'clipboard' ? null : 'clipboard'))
+            }
+            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+              mobileDrawer === 'clipboard'
+                ? 'border-[#F59E0B]/60 bg-[#F59E0B]/25 text-[#FEF3C7]'
+                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
+            }`}
+          >
+            <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>记录板</span>
+            {hasActiveSelection && (
+              <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
+            )}
+          </button>
+        </div>
+
+        {/* 移动端底部滑出抽屉（点击外部蒙层即可一键关闭） */}
+        {mobileDrawer && (
+          <div className="pointer-events-auto fixed inset-0 z-30 flex flex-col justify-end lg:hidden">
+            <button
+              type="button"
+              aria-label="关闭抽屉"
+              onClick={() => setMobileDrawer(null)}
+              className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
+            />
+            <div className="relative z-10 mx-auto mb-2 w-full max-w-lg px-2">
+              {mobileDrawer === 'clipboard' ? (
+                <ParchmentClipboard
+                  mobileSheet
+                  onClose={() => setMobileDrawer(null)}
+                />
+              ) : (
+                <div className="max-h-[76vh] overflow-y-auto rounded-3xl border border-[#F4EFE6]/16 bg-[#0B1222]/96 p-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.8)]">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#F4EFE6]">
+                      每日习惯 & 代谢引擎
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileDrawer(null)}
+                      aria-label="关闭习惯面板"
+                      className="rounded-lg p-1 text-[#94A3B8] hover:bg-[#F4EFE6]/10 hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="space-y-2.5">
+                    <DailyHabitsCard fullWidth />
+                    {worldView.kind === 'homeland' && <HabitEnginePanel inline />}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 底部居中：上下文动作栏 / Homeland 无限模块化沙盒建造栏 */}
+        <div className="fixed inset-x-2 bottom-2.5 z-20 flex justify-center lg:inset-x-auto lg:bottom-5 lg:left-1/2 lg:-translate-x-1/2">
+          <ModularBuildDock />
+        </div>
+      </div>
+
+      {/* 统一「设置」弹窗（科目与赏金 / 习惯事件 / 账号云同步 / 防干扰与权限） */}
+      <SettingsModal
+        session={session}
+        onPreviewBreathingGuard={() => setPreviewBreathingOpen(true)}
+      />
+
+      {/* 全局作业赏金总览弹窗（按紧急日期排序） */}
+      <BountyOverviewModal
+        open={bountyOverviewOpen}
+        onClose={() => setBountyOverviewOpen(false)}
+      />
+
+      {/* 主城五大特殊功能建筑交互面板（博物院/观象台/炼金温室/时光邮局/蓝图藏经阁） */}
+      <HomelandBuildingModal />
+
+      {/* Web 预览态 10 秒呼吸减速带全屏半透明遮罩 */}
+      {previewBreathingOpen && (
+        <BreathingGuardOverlay
+          anchorTitle={focusAnchorTitle || 'CSAPP Cache Lab · 矩阵分块优化'}
+          targetLabel="哔哩哔哩 - 推荐视频"
+          onClose={() => setPreviewBreathingOpen(false)}
+        />
+      )}
+
+      {/* 沉浸潜行专注模式（Focus Sanctum）与赏金盲盒开箱仪式 */}
+      <FocusSanctum />
+    </main>
+  );
+}
+
+export default App;

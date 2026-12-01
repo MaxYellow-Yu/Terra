@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="obsWallL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="obsWallR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+  </defs>
+  <!-- Beveled obsidian rampart wall with battlements -->
+  <path d="M20,86 L20,46 L34,53 L34,60 L46,66 L46,59 L64,68 L64,108 Z" fill="url(#obsWallL)" stroke="#020617" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M64,68 L82,59 L82,66 L94,60 L94,53 L108,46 L108,86 L64,108 Z" fill="url(#obsWallR)" stroke="#020617" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M20,46 L64,26 L108,46 L64,68 Z" fill="#334155" stroke="#020617" stroke-width="2.3" stroke-linejoin="round"/>
+  <!-- Glowing purple-cyan obsidian energy veins -->
+  <path d="M36,78 L46,72 L52,85" fill="none" stroke="#818CF8" stroke-width="2" stroke-linecap="round"/>
+  <path d="M78,84 L86,74 L95,78" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+  <!-- Corner brass reinforcing studs -->
+  <circle cx="64" cy="76" r="2.5" fill="#D97706" stroke="#020617" stroke-width="1"/>
+  <circle cx="64" cy="96" r="2.5" fill="#D97706" stroke="#020617" stroke-width="1"/>
+</svg>

@@ -1,0 +1,636 @@
+/**
+ * 《拓荒 / Terra》核心领域模型类型定义
+ *
+ * 设计约束：
+ * 1. 所有业务实体主键均采用客户端生成的 UUID v4（EntityId），天然兼容离线优先（Local-First）双向同步。
+ * 2. 所有同步表均保留 userId、createdAt、updatedAt、isDeleted 字段，可直接映射至 PowerSync SQLite / Supabase PostgreSQL。
+ * 3. 严格 TypeScript 模式，严禁使用 any。
+ */
+
+// ============================================================================
+// 基础标量与通用元数据
+// ============================================================================
+
+/** 客户端生成的 UUID v4 字符串 */
+export type EntityId = string;
+
+/** ISO-8601 时间戳字符串 */
+export type ISODateString = string;
+
+/** 建筑部署位置：'homeland' 表示开拓者母港，其余为对应 Continent 的 EntityId */
+export type LocationId = 'homeland' | EntityId;
+
+/** 开放世界 2D 连续坐标（以 Homeland 母港中心为 (0, 0)） */
+export interface WorldCoordinate {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** 离线优先同步基类字段 */
+export interface SyncMetadata {
+  readonly userId: EntityId;
+  readonly createdAt: ISODateString;
+  readonly updatedAt: ISODateString;
+  readonly isDeleted?: boolean;
+}
+
+// ============================================================================
+// 1. 文明风格与自然地貌（8 大文明 + 10 大群系）
+// ============================================================================
+
+/** 八大文明建筑外观风格 */
+export type CivilizationStyle =
+  | 'clockwork'  // 黄铜齿轮风
+  | 'cyber'      // 赛博电路风
+  | 'classical'  // 古典大理石风
+  | 'arcane'     // 秘法浮空风
+  | 'oriental'   // 东方榫卯风
+  | 'abyssal'    // 深海生物发光风
+  | 'orbital'    // 星际前哨风
+  | 'nordic';    // 北欧巨石风
+
+/** 十大自然地貌群系 */
+export type BiomeType =
+  | 'emerald_plains'     // 翡翠平原
+  | 'geometric_basalt'   // 几何玄武岩
+  | 'luminous_mushroom'  // 荧光蘑菇林
+  | 'permafrost_crystal' // 永冻水晶原
+  | 'lava_obsidian'      // 熔岩黑曜石谷
+  | 'sky_archipelago'    // 空中云海群岛
+  | 'golden_wheat'       // 黄金麦浪
+  | 'mirror_salt_lake'   // 镜面盐湖
+  | 'sakura_valley'      // 樱花溪谷
+  | 'stardust_crater';   // 星尘陨石坑
+
+export interface CivilizationStyleMeta {
+  readonly id: CivilizationStyle;
+  readonly label: string;
+  readonly tagline: string;
+  readonly primaryColor: string;
+  readonly accentColor: string;
+}
+
+export interface BiomeMeta {
+  readonly id: BiomeType;
+  readonly label: string;
+  readonly groundTint: string;
+  readonly fogTint: string;
+}
+
+export const CIVILIZATION_STYLE_META: Readonly<Record<CivilizationStyle, CivilizationStyleMeta>> = {
+  clockwork: {
+    id: 'clockwork',
+    label: '黄铜齿轮风',
+    tagline: '精密啮合的蒸汽机件、总线管道与铜制观测塔',
+    primaryColor: '#D97706',
+    accentColor: '#F59E0B',
+  },
+  cyber: {
+    id: 'cyber',
+    label: '赛博电路风',
+    tagline: '霓虹信号总线与全息逻辑晶塔',
+    primaryColor: '#0EA5E9',
+    accentColor: '#38BDF8',
+  },
+  classical: {
+    id: 'classical',
+    label: '古典大理石风',
+    tagline: '柱廊、剧场与秩序井然的几何圣殿',
+    primaryColor: '#E2DDD5',
+    accentColor: '#C4B5A0',
+  },
+  arcane: {
+    id: 'arcane',
+    label: '秘法浮空风',
+    tagline: '悬浮石环、星象仪与奥术结晶尖塔',
+    primaryColor: '#8B5CF6',
+    accentColor: '#C084FC',
+  },
+  oriental: {
+    id: 'oriental',
+    label: '东方榫卯风',
+    tagline: '飞檐斗拱、水墨长廊与灯火亭台',
+    primaryColor: '#B45309',
+    accentColor: '#F4EFE6',
+  },
+  abyssal: {
+    id: 'abyssal',
+    label: '深海生物发光风',
+    tagline: '珊瑚穹顶与幽蓝生物光脉',
+    primaryColor: '#0D9488',
+    accentColor: '#2DD4BF',
+  },
+  orbital: {
+    id: 'orbital',
+    label: '星际前哨风',
+    tagline: '钛合金舱室、太阳能翼与深空信标',
+    primaryColor: '#64748B',
+    accentColor: '#38BDF8',
+  },
+  nordic: {
+    id: 'nordic',
+    label: '北欧巨石风',
+    tagline: '符文巨石阵、原木长屋与极光祭坛',
+    primaryColor: '#475569',
+    accentColor: '#94A3B8',
+  },
+};
+
+export const BIOME_META: Readonly<Record<BiomeType, BiomeMeta>> = {
+  emerald_plains: {
+    id: 'emerald_plains',
+    label: '翡翠平原',
+    groundTint: '#14322B',
+    fogTint: '#0D1724',
+  },
+  geometric_basalt: {
+    id: 'geometric_basalt',
+    label: '几何玄武岩',
+    groundTint: '#1E2430',
+    fogTint: '#0D121E',
+  },
+  luminous_mushroom: {
+    id: 'luminous_mushroom',
+    label: '荧光蘑菇林',
+    groundTint: '#172A3A',
+    fogTint: '#0C1422',
+  },
+  permafrost_crystal: {
+    id: 'permafrost_crystal',
+    label: '永冻水晶原',
+    groundTint: '#182C3E',
+    fogTint: '#0E1929',
+  },
+  lava_obsidian: {
+    id: 'lava_obsidian',
+    label: '熔岩黑曜石谷',
+    groundTint: '#2A191C',
+    fogTint: '#140D12',
+  },
+  sky_archipelago: {
+    id: 'sky_archipelago',
+    label: '空中云海群岛',
+    groundTint: '#1B2840',
+    fogTint: '#0D1526',
+  },
+  golden_wheat: {
+    id: 'golden_wheat',
+    label: '黄金麦浪',
+    groundTint: '#332917',
+    fogTint: '#15131B',
+  },
+  mirror_salt_lake: {
+    id: 'mirror_salt_lake',
+    label: '镜面盐湖',
+    groundTint: '#222F3D',
+    fogTint: '#0E1624',
+  },
+  sakura_valley: {
+    id: 'sakura_valley',
+    label: '樱花溪谷',
+    groundTint: '#2E1F2D',
+    fogTint: '#141120',
+  },
+  stardust_crater: {
+    id: 'stardust_crater',
+    label: '星尘陨石坑',
+    groundTint: '#1C1D33',
+    fogTint: '#0B0F19',
+  },
+};
+
+// ============================================================================
+// 2. 知识大陆 (Continent)
+// ============================================================================
+
+/** 外部知识大陆：对应一门课程或一个长期工程项目 */
+export interface Continent extends SyncMetadata {
+  readonly id: EntityId;
+  readonly name: string;
+  readonly description?: string;
+  readonly civilizationStyle: CivilizationStyle;
+  readonly biomeType: BiomeType;
+  /** 大陆锚点在世界坐标系中的偏移中心（用于世界总览切换与定位） */
+  readonly worldAnchor: WorldCoordinate;
+}
+
+// ============================================================================
+// 3. 世界探索节点 (WorldNode) 与塔下生态记录
+// ============================================================================
+
+/** 节点类型：城市（课程章节）/ 观测灯塔（探索问题）/ 项目奇观（作品里程碑） */
+export type WorldNodeType = 'city' | 'beacon' | 'wonder';
+
+/** 战争迷雾探索状态：隐藏 / 迷雾朦胧（半探明）/ 已点亮 */
+export type NodeFogStatus = 'hidden' | 'misty' | 'lit';
+
+/** 塔周顿悟微缩建筑外观 */
+export type AhaBuildingVariant =
+  | 'scholar_pavilion'
+  | 'brass_orrery'
+  | 'crystal_spire'
+  | 'lantern_shrine'
+  | 'observatory_dome';
+
+/** 顿悟碎片（Aha! Note）：沉淀在灯塔或城市周围的微缩建筑 */
+export interface AhaNote {
+  readonly id: EntityId;
+  readonly content: string;
+  readonly buildingVariant: AhaBuildingVariant;
+  readonly createdAt: ISODateString;
+  readonly updatedAt: ISODateString;
+}
+
+/** 杂念黑洞记录（Brain Dump）：专注期间 1 秒格挡的走神念头 */
+export interface BrainDumpLog {
+  readonly id: EntityId;
+  readonly content: string;
+  readonly isResolved: boolean;
+  readonly createdAt: ISODateString;
+}
+
+/** 世界探索节点 */
+export interface WorldNode extends SyncMetadata {
+  readonly id: EntityId;
+  readonly continentId: EntityId;
+  /** 若为课程章节安放而成的城市，关联对应的 CourseChapter.id */
+  readonly chapterId?: EntityId | null;
+  readonly nodeType: WorldNodeType;
+  readonly title: string;
+  readonly description?: string;
+  /** 大陆局部坐标系 X */
+  readonly x: number;
+  /** 大陆局部坐标系 Y */
+  readonly y: number;
+  /** 预期或当前的迷雾驱散半径（像素 / 世界单位） */
+  readonly fogRadius: number;
+  readonly status: NodeFogStatus;
+  /** 顿悟碎片数组：每条记录可在塔周渲染微缩建筑 */
+  readonly ahaNotes: readonly AhaNote[];
+  /** 杂念黑洞日志 */
+  readonly brainDumps: readonly BrainDumpLog[];
+  /** 走神拦截次数：映射为塔下怪物尸骸与黑曜石碎块掉落 */
+  readonly blockedDistractionsCount: number;
+  /** 累计专注时长（秒），仅用于作品成长沉淀展示，不作惩罚监控 */
+  readonly totalFocusSeconds: number;
+  readonly lastVisitedAt: ISODateString | null;
+}
+
+// ============================================================================
+// 4. 双生传送石碑 (TeleportObelisk)
+// ============================================================================
+
+/** 双生石碑符文标识 */
+export type ObeliskRuneSymbol =
+  | 'aether'
+  | 'nexus'
+  | 'orbit'
+  | 'prism'
+  | 'spire'
+  | 'pulse';
+
+/** 双生传送石碑：跨节点 / 跨大陆的知识底层连接与空间跃迁点 */
+export interface TeleportObelisk extends SyncMetadata {
+  readonly id: EntityId;
+  readonly nodeAId: EntityId;
+  readonly nodeBId: EntityId;
+  /** 描述两个知识点之间底层关联的洞见笔记 */
+  readonly connectionNote: string;
+  readonly runeSymbol: ObeliskRuneSymbol;
+}
+
+// ============================================================================
+// 5. 家园与大陆模块化建筑 (HomelandBuilding)
+// ============================================================================
+
+/** 六大模块化沙盒建筑类别：道路 / 建筑主体 / 城墙 / 植被 / 光源 / 奇观 */
+export type BuildingModuleType =
+  | 'road'
+  | 'structure'
+  | 'wall'
+  | 'nature'
+  | 'light'
+  | 'wonder';
+
+/** 建筑朝向角度（顺时针） */
+export type BuildingRotation = 0 | 90 | 180 | 270;
+
+export const BUILDING_MODULE_LABELS: Readonly<Record<BuildingModuleType, string>> = {
+  road: '道路与水系',
+  structure: '建筑主体',
+  wall: '围墙防御',
+  nature: '自然植被',
+  light: '光源氛围',
+  wonder: '核心奇观',
+};
+
+/** 放置于 Homeland 母港或外部大陆的模块化建筑实例 */
+export interface HomelandBuilding extends SyncMetadata {
+  readonly id: EntityId;
+  /** 'homeland' 或对应 Continent.id */
+  readonly locationId: LocationId;
+  readonly gridX: number;
+  readonly gridY: number;
+  /** 自由放置连续世界坐标（与放灯塔一致，缺省时兼容旧网格坐标） */
+  readonly x?: number;
+  readonly y?: number;
+  readonly moduleType: BuildingModuleType;
+  /** 细分子蓝图编码，例如 'road_glow_stone' | 'structure_glass_greenhouse' | 'wonder_grand_library' */
+  readonly moduleCode: string;
+  readonly label?: string;
+  readonly rotation: BuildingRotation;
+  /** 垂直堆叠层数（从 1 开始） */
+  readonly stackLevel: number;
+  /** 可选纪念碑或时间胶囊自定义刻字 */
+  readonly customInscription?: string;
+}
+
+// ============================================================================
+// 6. 课程章节 (CourseChapter)、城市作业赏金 (CityBounty) 与大陆遗迹 (ContinentRuin)
+// ============================================================================
+
+/** 在「设置」中录入的课程章节（可安放到对应大陆上成为城市节点） */
+export interface CourseChapter extends SyncMetadata {
+  readonly id: EntityId;
+  readonly continentId: EntityId;
+  readonly title: string;
+  readonly description?: string;
+  /** 安放到大陆地图后关联的 WorldNode.id；未安放时为 null */
+  readonly placedNodeId: EntityId | null;
+}
+
+/** 作业赏金难度等级 */
+export type BountyDifficulty = 'easy' | 'medium' | 'hard' | 'epic';
+
+export interface BountyDifficultyMeta {
+  readonly id: BountyDifficulty;
+  readonly label: string;
+  readonly badgeClass: string;
+  readonly reward: ResourceInventory;
+}
+
+export const BOUNTY_DIFFICULTY_META: Readonly<Record<BountyDifficulty, BountyDifficultyMeta>> = {
+  easy: {
+    id: 'easy',
+    label: '简单',
+    badgeClass: 'bg-emerald-700/18 text-emerald-900 border-emerald-700/35',
+    reward: { aether: 20, stardust: 10, obsidian: 12 },
+  },
+  medium: {
+    id: 'medium',
+    label: '中等',
+    badgeClass: 'bg-sky-700/18 text-sky-900 border-sky-700/35',
+    reward: { aether: 35, stardust: 18, obsidian: 22 },
+  },
+  hard: {
+    id: 'hard',
+    label: '困难',
+    badgeClass: 'bg-amber-700/20 text-amber-950 border-amber-700/40',
+    reward: { aether: 55, stardust: 30, obsidian: 35 },
+  },
+  epic: {
+    id: 'epic',
+    label: '史诗',
+    badgeClass: 'bg-purple-800/20 text-purple-950 border-purple-700/40',
+    reward: { aether: 85, stardust: 48, obsidian: 50 },
+  },
+};
+
+/** 作业赏金状态 */
+export type CityBountyStatus = 'active' | 'completed';
+
+/** 挂载于课程章节“城市”上的刚性学业任务 */
+export interface CityBounty extends SyncMetadata {
+  readonly id: EntityId;
+  readonly cityNodeId: EntityId;
+  /** 关联设置中的章节 ID（支持在章节尚未安放至大陆前即预先录入作业） */
+  readonly chapterId?: EntityId | null;
+  readonly title: string;
+  readonly description?: string;
+  /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */
+  readonly deadline: ISODateString | null;
+  readonly difficulty: BountyDifficulty;
+  readonly status: CityBountyStatus;
+  /** 城邦盲盒战利品是否已领取 */
+  readonly lootClaimed: boolean;
+  /** 完成后预期掉落的同源基建资源预览 */
+  readonly rewardPreview?: Partial<ResourceInventory>;
+}
+
+/** 非 Homeland 大陆上随机刷新的古老遗迹（点击开启遗迹宝箱获得随机宝物） */
+export interface ContinentRuin {
+  readonly id: EntityId;
+  readonly continentId: EntityId;
+  readonly title: string;
+  readonly biomeType: BiomeType;
+  readonly x: number;
+  readonly y: number;
+  readonly opened: boolean;
+  readonly openedAt: ISODateString | null;
+}
+
+// ============================================================================
+// 7. 动态习惯代谢引擎与资源库存 (HabitState)
+// ============================================================================
+
+/** 远航船队状态：停泊 / 远航中 / 已返航待开箱 */
+export type FleetStatus = 'docked' | 'sailing' | 'returned';
+
+/** 身体生机期状态：黄金生机期(+25%掉落) / 常规状态 / 静谧冬眠态(开图半径70%) */
+export type VitalityStatus = 'golden' | 'steady' | 'hibernating';
+
+/** 三大核心同源基建资源 */
+export interface ResourceInventory {
+  /** 以太结晶：点亮灯塔、创造输出与奇观建造的核心能量 */
+  readonly aether: number;
+  /** 灵感星尘：顿悟碎片与远航探索沉淀的稀有星辉 */
+  readonly stardust: number;
+  /** 黑曜石碎块：格挡走神杂念与完成作业赏金掉落的防御建材 */
+  readonly obsidian: number;
+}
+
+/** 习惯代谢与全局成长状态 */
+export interface HabitState {
+  /** 活力值（0 - 100），反映 24h 黄金生机期充能程度 */
+  readonly vitalityScore: number;
+  readonly vitalityStatus: VitalityStatus;
+  /** 24 小时黄金生机期截止时间 */
+  readonly vitalityExpiresAt: ISODateString | null;
+  /** 累计有效体力习惯天数（每满 3 天驱散母港主岛一块未探索区域的迷雾） */
+  readonly exerciseStreakCounter: number;
+  /** 最近一次已计入体力里程碑的本地日期（YYYY-MM-DD），避免同一天重复勾选刷次数 */
+  readonly lastPhysicalMilestoneDate?: string | null;
+  /** 母港主岛已开拓的迷雾区域数（初始为 1，无上限） */
+  readonly islandExpansionCount: number;
+  /** 脑力习惯驱动的探索者远航船队状态 */
+  readonly fleetStatus: FleetStatus;
+  /** 远航船队预计返航时间（当日 24:00 本地时间 ISO 字符串） */
+  readonly fleetReturnAt: ISODateString | null;
+  readonly resources: ResourceInventory;
+  readonly updatedAt: ISODateString;
+}
+
+/** 习惯充能日志 */
+export type HabitCategory = 'physical' | 'mental';
+
+/** 用户自主设置的每日体力 / 脑力劳动项目 */
+export interface CustomHabitItem {
+  readonly id: EntityId;
+  readonly category: HabitCategory;
+  readonly name: string;
+  /** 最近一次完成该项目的本地日期（YYYY-MM-DD），次日 00:00 自动重置为待完成 */
+  readonly lastCompletedDate: string | null;
+  readonly createdAt: ISODateString;
+}
+
+/** 黄金生机期极低概率随机出没于母港草地的星辉灵兽（可同时出现多只） */
+export interface HomelandSpirit {
+  readonly id: EntityId;
+  readonly baseX: number;
+  readonly baseY: number;
+  readonly wanderRadiusX: number;
+  readonly wanderRadiusY: number;
+  readonly phase: number;
+  readonly spawnedAt: ISODateString;
+}
+
+export interface HabitLog {
+  readonly id: EntityId;
+  readonly userId: EntityId;
+  readonly category: HabitCategory;
+  readonly habitName: string;
+  /** YYYY-MM-DD */
+  readonly loggedDate: string;
+  readonly createdAt: ISODateString;
+}
+
+/** 已解锁建筑蓝图 */
+export type BlueprintUnlockSource = 'initial' | 'city_bounty' | 'fleet_expedition';
+
+export interface UnlockedBlueprint {
+  readonly id: EntityId;
+  readonly userId: EntityId;
+  readonly moduleCode: string;
+  readonly moduleType: BuildingModuleType;
+  readonly name: string;
+  readonly unlockedVia: BlueprintUnlockSource;
+  readonly unlockedAt: ISODateString;
+}
+
+// ============================================================================
+// 8. Homeland 母港档案、视角与专注会话
+// ============================================================================
+
+/** 开拓者母港基础信息（锚定于世界中心 (0, 0)） */
+export interface HomelandProfile {
+  readonly id: 'homeland';
+  readonly name: string;
+  readonly motto: string;
+  readonly center: WorldCoordinate;
+  readonly biomeType: BiomeType;
+}
+
+/** 当前所处的地图场景 */
+export type ActiveScene =
+  | { readonly kind: 'homeland' }
+  | { readonly kind: 'continent'; readonly continentId: EntityId };
+
+/** 专注潜行模式阶段：空闲 / 无压起飞(0-5min) / 自由巡航(>5min) / 自由休息 */
+export type FocusPhase = 'idle' | 'takeoff' | 'cruise' | 'resting';
+
+export interface FocusDraftNote {
+  readonly id: EntityId;
+  readonly content: string;
+  readonly createdAt: ISODateString;
+}
+
+export interface FocusSession {
+  readonly nodeId: EntityId | null;
+  readonly bountyId: EntityId | null;
+  readonly anchorTitle: string;
+  readonly phase: FocusPhase;
+  readonly startedAt: ISODateString | null;
+  readonly elapsedSeconds: number;
+  readonly sessionDistractionsBlocked: number;
+  readonly pendingBrainDumps: readonly FocusDraftNote[];
+  readonly pendingAhaNotes: readonly FocusDraftNote[];
+}
+
+/** 母港道路或城墙的显式连接段（不再自动连接，由玩家建造时依次点选衔接并支持单独删除） */
+export interface HomelandLink {
+  readonly id: EntityId;
+  readonly kind: 'road' | 'wall';
+  readonly fromId: EntityId;
+  readonly toId: EntityId;
+  readonly createdAt: ISODateString;
+}
+
+/** 博物馆珍藏品来源：大陆遗迹宝箱 / 探索者帆船远航 / 用户拍摄照片 */
+export type MuseumExhibitSource = 'ruin_chest' | 'fleet_voyage' | 'user_photo';
+
+export type ExhibitRarity = 'common' | 'rare' | 'legendary';
+
+/** 博物馆自定义展区 */
+export interface MuseumWing {
+  readonly id: EntityId;
+  readonly name: string;
+  readonly description: string;
+  readonly isDefault?: boolean;
+}
+
+/** 博物馆馆藏珍品（遗迹文物 / 远航奇物 / 个人实拍照片） */
+export interface MuseumExhibit {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly lore: string;
+  readonly source: MuseumExhibitSource;
+  readonly wingId: EntityId;
+  readonly rarity: ExhibitRarity;
+  readonly iconSymbol: string;
+  readonly accentHex: string;
+  readonly biomeType?: BiomeType;
+  readonly civilizationStyle?: CivilizationStyle;
+  readonly continentName?: string;
+  /** 用户上传照片的压缩 DataURL */
+  readonly photoDataUrl?: string;
+  readonly isFeatured?: boolean;
+  readonly acquiredAt: ISODateString;
+}
+
+/** 学者时光邮局：封存给未来的时光胶囊信件 */
+export interface TimeCapsuleLetter {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly content: string;
+  /** 解锁日期 YYYY-MM-DD */
+  readonly unlockDate: string;
+  readonly createdAt: ISODateString;
+  readonly openedAt: ISODateString | null;
+}
+
+/** 可完整持久化与同步的世界状态快照 */
+export interface WorldSnapshot {
+  readonly schemaVersion: number;
+  readonly userId: EntityId;
+  readonly displayName: string;
+  readonly homeland: HomelandProfile;
+  readonly continents: readonly Continent[];
+  readonly chapters: readonly CourseChapter[];
+  readonly ruins: readonly ContinentRuin[];
+  readonly nodes: readonly WorldNode[];
+  readonly obelisks: readonly TeleportObelisk[];
+  readonly buildings: readonly HomelandBuilding[];
+  readonly homelandLinks: readonly HomelandLink[];
+  readonly bounties: readonly CityBounty[];
+  readonly habitState: HabitState;
+  readonly customHabits?: readonly CustomHabitItem[];
+  readonly habitLogs: readonly HabitLog[];
+  readonly unlockedBlueprints: readonly UnlockedBlueprint[];
+  readonly museumWings?: readonly MuseumWing[];
+  readonly museumExhibits?: readonly MuseumExhibit[];
+  readonly timeCapsules?: readonly TimeCapsuleLetter[];
+  readonly lastObservatoryEchoDate?: string | null;
+  /** 正在进行中的跨端实时专注会话（空闲或已结算时为 null） */
+  readonly activeFocusSession?: FocusSession | null;
+  readonly lastSyncedAt: ISODateString | null;
+}

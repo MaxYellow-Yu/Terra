@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 黄金麦浪：金黄麦捆与木制风向标 -->
+  <ellipse cx="80" cy="134" rx="44" ry="12" fill="#211606" fill-opacity="0.5"/>
+  <!-- 左侧风标木桩 -->
+  <path d="M46 130 V58" stroke="#6B4423" stroke-width="5" stroke-linecap="round"/>
+  <path d="M36 66 L58 62 L54 72 L36 70 Z" fill="#F59E0B" stroke="#451A03" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="46" cy="56" r="3.5" fill="#FDE68A" stroke="#451A03" stroke-width="1.5"/>
+  <!-- 麦穗群 -->
+  <path d="M64 130 Q58 100 54 80 M76 132 Q76 96 74 72 M88 132 Q90 98 94 74 M102 130 Q108 102 114 82" stroke="#D97706" stroke-width="3" stroke-linecap="round"/>
+  <!-- 金色麦芒头 -->
+  <ellipse cx="53" cy="78" rx="5" ry="11" transform="rotate(-14 53 78)" fill="#FBBF24" stroke="#78350F" stroke-width="1.6"/>
+  <ellipse cx="74" cy="70" rx="5.5" ry="13" fill="#FCD34D" stroke="#78350F" stroke-width="1.6"/>
+  <ellipse cx="94" cy="72" rx="5.5" ry="13" transform="rotate(10 94 72)" fill="#FBBF24" stroke="#78350F" stroke-width="1.6"/>
+  <ellipse cx="114" cy="82" rx="5" ry="11" transform="rotate(18 114 82)" fill="#F59E0B" stroke="#78350F" stroke-width="1.6"/>
+  <!-- 捆扎草绳 -->
+  <path d="M62 112 Q83 118 104 112" stroke="#92400E" stroke-width="4.5" stroke-linecap="round"/>
+</svg>

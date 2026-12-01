@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <defs>
+    <radialGradient id="ruinAura" cx="50%" cy="56%" r="48%">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.9"/>
+      <stop offset="48%" stop-color="#F59E0B" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0B0F19" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="archStone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <linearGradient id="goldRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="50%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#78350F"/>
+    </linearGradient>
+  </defs>
+  <circle cx="72" cy="76" r="56" fill="url(#ruinAura)"/>
+  <!-- Weathered isometric ruin dais -->
+  <path d="M20,98 L72,72 L124,98 L72,124 Z" fill="#64748B" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M20,98 L72,124 L72,134 L24,109 Z" fill="#334155" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M124,98 L72,124 L72,134 L120,109 Z" fill="#1E293B" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Ancient broken mossy stone pillars & arch -->
+  <path d="M36,96 L36,46 L48,40 L52,52 L52,102 Z" fill="url(#archStone)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M92,102 L92,50 L102,42 L108,48 L108,96 Z" fill="url(#archStone)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M48,54 C60,34 84,34 96,54 L96,64 C84,48 60,48 48,64 Z" fill="#7C8BA1" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Moss vines clinging to stone -->
+  <path d="M40,56 C46,62 44,72 48,78 M98,58 C94,65 100,72 95,80" fill="none" stroke="#10B981" stroke-width="3" stroke-linecap="round"/>
+  <!-- Glowing ancient treasure chest nestled inside the ruin -->
+  <rect x="52" y="76" width="40" height="24" rx="4" fill="#5C3A21" stroke="#1B1410" stroke-width="2.2"/>
+  <path d="M52,78 C52,65 92,65 92,78 Z" fill="#7C4D2B" stroke="#1B1410" stroke-width="2.2"/>
+  <rect x="52" y="75" width="40" height="5" fill="url(#goldRim)" stroke="#1B1410" stroke-width="1.4"/>
+  <rect x="67" y="73" width="10" height="12" rx="2.5" fill="url(#goldRim)" stroke="#1B1410" stroke-width="1.6"/>
+  <circle cx="72" cy="79" r="2.2" fill="#38BDF8"/>
+  <!-- Sparkles -->
+  <circle cx="46" cy="34" r="2.5" fill="#FEF08A"/>
+  <circle cx="98" cy="32" r="2.2" fill="#7DD3FC"/>
+  <circle cx="72" cy="26" r="3" fill="#FFFFFF"/>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 星尘陨石坑：紫晶陨石柱与奥术符文环 -->
+  <ellipse cx="80" cy="132" rx="44" ry="12" fill="#0B091D" fill-opacity="0.58"/>
+  <!-- 陨石坑缘石 -->
+  <ellipse cx="80" cy="124" rx="38" ry="10" stroke="#A78BFA" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <!-- 左右紫晶碎柱 -->
+  <polygon points="44,124 40,86 52,72 62,90 58,124" fill="#7C3AED" stroke="#1E1B4B" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="100,124 102,84 116,70 124,92 114,124" fill="#8B5CF6" stroke="#1E1B4B" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- 中央主陨星晶柱 -->
+  <polygon points="62,126 60,64 80,32 100,64 96,126" fill="#A78BFA" stroke="#1E1B4B" stroke-width="2.5" stroke-linejoin="round"/>
+  <polygon points="80,32 100,64 96,126 80,126" fill="#5B21B6" fill-opacity="0.58"/>
+  <polygon points="80,38 71,66 80,118" fill="#EDE9FE" fill-opacity="0.72"/>
+  <!-- 漂浮星尘星芒 -->
+  <path d="M80 18 L82.5 23.5 L88 26 L82.5 28.5 L80 34 L77.5 28.5 L72 26 L77.5 23.5 Z" fill="#FDE68A"/>
+  <circle cx="42" cy="52" r="2.2" fill="#DDD6FE"/>
+  <circle cx="118" cy="48" r="2" fill="#C4B5FD"/>
+</svg>

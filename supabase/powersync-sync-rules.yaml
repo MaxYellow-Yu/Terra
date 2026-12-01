@@ -1,0 +1,16 @@
+# PowerSync Cloud Sync Rules（粘贴至 PowerSync Dashboard -> Sync Rules 部署）
+bucket_definitions:
+  user_data:
+    parameters: SELECT token_parameters.user_id as user_id
+    data:
+      - SELECT * FROM continents WHERE user_id = bucket.user_id
+      - SELECT * FROM course_chapters WHERE user_id = bucket.user_id
+      - SELECT * FROM continent_ruins WHERE user_id = bucket.user_id
+      - SELECT * FROM world_nodes WHERE user_id = bucket.user_id
+      - SELECT * FROM teleport_obelisks WHERE user_id = bucket.user_id
+      - SELECT * FROM homeland_buildings WHERE user_id = bucket.user_id
+      - SELECT * FROM homeland_links WHERE user_id = bucket.user_id
+      - SELECT * FROM city_bounties WHERE user_id = bucket.user_id
+      - SELECT * FROM habit_states WHERE user_id = bucket.user_id
+      - SELECT * FROM habit_logs WHERE user_id = bucket.user_id
+      - SELECT * FROM unlocked_blueprints WHERE user_id = bucket.user_id

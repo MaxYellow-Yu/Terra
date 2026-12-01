@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="cabinRoof" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="100%" stop-color="#6B2D0E"/>
+    </linearGradient>
+    <linearGradient id="timberL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#DFC498"/>
+      <stop offset="100%" stop-color="#A68255"/>
+    </linearGradient>
+    <linearGradient id="timberR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#B79261"/>
+      <stop offset="100%" stop-color="#7B5B37"/>
+    </linearGradient>
+  </defs>
+  <!-- Stone courtyard base -->
+  <path d="M18,88 L64,66 L110,88 L64,110 Z" fill="#6E7861" stroke="#1B1410" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M18,88 L64,110 L64,117 L22,96 Z" fill="#4A4138" stroke="#1B1410" stroke-width="2.1" stroke-linejoin="round"/>
+  <path d="M110,88 L64,110 L64,117 L106,96 Z" fill="#322B24" stroke="#1B1410" stroke-width="2.1" stroke-linejoin="round"/>
+  <!-- Timber walls -->
+  <path d="M30,86 L30,56 L64,72 L64,102 Z" fill="url(#timberL)" stroke="#1B1410" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M64,72 L98,56 L98,86 L64,102 Z" fill="url(#timberR)" stroke="#1B1410" stroke-width="2.3" stroke-linejoin="round"/>
+  <!-- Timber beams -->
+  <path d="M47,64 V94 M81,64 V94" stroke="#5A3A1E" stroke-width="2"/>
+  <!-- Warm glowing arched window & door -->
+  <path d="M39,85 L39,72 C39,67 46,67 46,72 L46,85 Z" fill="#FEF3C7" stroke="#1B1410" stroke-width="1.7"/>
+  <path d="M74,97 L74,78 C74,72 86,72 86,78 L86,91 Z" fill="#5A3315" stroke="#1B1410" stroke-width="1.9"/>
+  <circle cx="80" cy="82" r="2.6" fill="#FBBF24"/>
+  <!-- Pitched wooden shingle roof + brick chimney -->
+  <path d="M22,60 L64,28 L106,60 L64,78 Z" fill="url(#cabinRoof)" stroke="#1B1410" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M64,28 L64,78" stroke="#431407" stroke-width="1.8"/>
+  <path d="M78,42 L78,24 L88,24 L88,48 Z" fill="#8C583A" stroke="#1B1410" stroke-width="2"/>
+  <path d="M83,20 C80,15 87,12 85,7" fill="none" stroke="#E2E8F0" stroke-width="2.5" stroke-linecap="round" opacity="0.6"/>
+</svg>

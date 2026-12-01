@@ -1,0 +1,760 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Compass,
+  Eye,
+  EyeOff,
+  Flame,
+  Gift,
+  Lightbulb,
+  Moon,
+  ScrollText,
+  Shield,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
+import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
+import { useWorldStore } from '@/store/useWorldStore';
+import type { FocusSettlementSummary } from '@/db/mockStore';
+
+const TAKEOFF_SECONDS = 5 * 60; // 5 分钟无压起飞缓冲
+const RING_RADIUS = 108;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function formatFriendlyElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs} 小时 ${String(mins).padStart(2, '0')} 分`;
+  }
+  if (mins > 0) {
+    return `${mins} 分 ${String(secs).padStart(2, '0')} 秒`;
+  }
+  return `${secs} 秒`;
+}
+
+/** 手绘风格城邦赏金盲盒宝箱（闭合 / 开启双态） */
+function BountyChestIllustration({ opened }: { readonly opened: boolean }) {
+  return (
+    <svg viewBox="0 0 140 120" className="mx-auto h-28 w-32 drop-shadow-[0_10px_24px_rgba(245,158,11,0.32)]" aria-hidden="true">
+      <defs>
+        <radialGradient id="chestLight" cx="50%" cy="45%" r="52%">
+          <stop offset="0%" stopColor="#FEF3C7" stopOpacity={opened ? '0.95' : '0.25'} />
+          <stop offset="55%" stopColor="#38BDF8" stopOpacity={opened ? '0.45' : '0.08'} />
+          <stop offset="100%" stopColor="#0B0F19" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="chestWood" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#5C4033" />
+          <stop offset="100%" stopColor="#2E1E17" />
+        </linearGradient>
+        <linearGradient id="chestBrass" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="50%" stopColor="#D97706" />
+          <stop offset="100%" stopColor="#78350F" />
+        </linearGradient>
+      </defs>
+
+      <circle cx="70" cy="56" r="56" fill="url(#chestLight)" />
+
+      {/* 开启时的璀璨星尘光束 */}
+      {opened && (
+        <g className="animate-terra-chest-burst">
+          <polygon points="36,56 70,12 104,56" fill="#FEF3C7" fillOpacity="0.28" />
+          <polygon points="48,56 70,18 92,56" fill="#7DD3FC" fillOpacity="0.34" />
+          <circle cx="55" cy="30" r="3" fill="#FDE68A" />
+          <circle cx="84" cy="26" r="2.5" fill="#7DD3FC" />
+          <circle cx="70" cy="20" r="3.6" fill="#FFFFFF" />
+        </g>
+      )}
+
+      {/* 宝箱箱盖（开启时向后掀开） */}
+      <g
+        style={{
+          transformOrigin: '70px 54px',
+          transform: opened ? 'translateY(-14px) rotate(-14deg)' : 'translateY(0px)',
+          transition: 'transform 500ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
+        <path
+          d="M28,54 C28,34 112,34 112,54 Z"
+          fill="url(#chestWood)"
+          stroke="#1A120D"
+          strokeWidth="2.6"
+        />
+        <path d="M46,39 V54 M94,39 V54" stroke="url(#chestBrass)" strokeWidth="6" />
+        <path d="M28,54 H112" stroke="url(#chestBrass)" strokeWidth="4.5" />
+      </g>
+
+      {/* 宝箱主体 */}
+      <rect
+        x="28"
+        y="54"
+        width="84"
+        height="46"
+        rx="6"
+        fill="url(#chestWood)"
+        stroke="#1A120D"
+        strokeWidth="2.6"
+      />
+      {/* 黄铜包边与黑曜石铆钉 */}
+      <rect x="43" y="54" width="6" height="46" fill="url(#chestBrass)" stroke="#1A120D" strokeWidth="1.4" />
+      <rect x="91" y="54" width="6" height="46" fill="url(#chestBrass)" stroke="#1A120D" strokeWidth="1.4" />
+      <rect x="28" y="54" width="84" height="7" fill="url(#chestBrass)" stroke="#1A120D" strokeWidth="1.5" />
+      {/* 中央符文锁扣 */}
+      <rect x="61" y="51" width="18" height="20" rx="4" fill="url(#chestBrass)" stroke="#1A120D" strokeWidth="2" />
+      <circle cx="70" cy="61" r="3.5" fill={opened ? '#38BDF8' : '#1E293B'} />
+    </svg>
+  );
+}
+
+/**
+ * 【沉浸潜行专注模式 · FocusSanctum】
+ *
+ * 1. 复杂开放世界地图退居幕后并高斯模糊，中央呈现极度克制的深色专注画布；
+ * 2. 5 分钟无压起飞呼吸微光进度环（默认隐藏精确秒数，满 5 分钟边缘微光提示自由巡航）；
+ * 3. 底部双认知工具：杂念黑洞（全局 Cmd/Ctrl + K 一键唤起，回车触发护盾涟漪）& 顿悟碎片记录器；
+ * 4. 结算仪式：确认问题解决后退出专注、主地图播放灯塔点亮与迷雾退散；若为城市作业赏金则触发盲盒开箱仪式。
+ */
+export function FocusSanctum() {
+  const focusSession = useWorldStore((s) => s.focusSession);
+  const tickFocusSession = useWorldStore((s) => s.tickFocusSession);
+  const captureFocusBrainDump = useWorldStore((s) => s.captureFocusBrainDump);
+  const captureFocusAhaNote = useWorldStore((s) => s.captureFocusAhaNote);
+  const settleFocusSession = useWorldStore((s) => s.settleFocusSession);
+
+  const brainDumpInputRef = useRef<HTMLInputElement | null>(null);
+  const ahaInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [brainDumpText, setBrainDumpText] = useState('');
+  const [ahaText, setAhaText] = useState('');
+  const [showElapsedHint, setShowElapsedHint] = useState(false);
+  const [shieldRipples, setShieldRipples] = useState<readonly number[]>([]);
+  const [whisperBanner, setWhisperBanner] = useState<string | null>(null);
+  const [activeToolHighlight, setActiveToolHighlight] = useState<'none' | 'dump' | 'aha'>('none');
+
+  // 结算弹窗状态：确认弹窗 -> 赏金盲盒开箱 -> 主地图回报横幅
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [bountyChestSummary, setBountyChestSummary] = useState<FocusSettlementSummary | null>(null);
+  const [chestOpened, setChestOpened] = useState(false);
+  const [postExitToast, setPostExitToast] = useState<FocusSettlementSummary | null>(null);
+
+  const isActive =
+    focusSession.phase === 'takeoff' || focusSession.phase === 'cruise';
+  const isCruise = focusSession.phase === 'cruise';
+  const isBountyMode = focusSession.bountyId !== null;
+
+  // 专注计时推进 + 息屏/切后台唤醒瞬间按墙钟时间戳补齐时长
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    const syncElapsedNow = () => {
+      tickFocusSession();
+    };
+    syncElapsedNow();
+    const timer = window.setInterval(syncElapsedNow, 1000);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        syncElapsedNow();
+        void setFocusScreenKeepAwake(true);
+      }
+    };
+    const handleResume = () => {
+      syncElapsedNow();
+      void setFocusScreenKeepAwake(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('pageshow', handleResume);
+    window.addEventListener('terra:android-resume', handleResume);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+      window.removeEventListener('terra:android-resume', handleResume);
+    };
+  }, [isActive, tickFocusSession]);
+
+  // 专注期间保持屏幕常亮（Android FLAG_KEEP_SCREEN_ON + Web/Windows Screen Wake Lock），退出或卸载时自动释放
+  useEffect(() => {
+    if (!isActive) {
+      void setFocusScreenKeepAwake(false);
+      return;
+    }
+    void setFocusScreenKeepAwake(true);
+    return () => {
+      void setFocusScreenKeepAwake(false);
+    };
+  }, [isActive]);
+
+  // 全局快捷键：Cmd/Ctrl + K 一键唤起杂念黑洞，Cmd/Ctrl + J 唤起顿悟碎片
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      const mod = ev.metaKey || ev.ctrlKey;
+      if (mod && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        setShowConfirmModal(false);
+        setActiveToolHighlight('dump');
+        brainDumpInputRef.current?.focus();
+      } else if (mod && ev.key.toLowerCase() === 'j') {
+        ev.preventDefault();
+        setShowConfirmModal(false);
+        setActiveToolHighlight('aha');
+        ahaInputRef.current?.focus();
+      } else if (ev.key === 'Escape' && showConfirmModal) {
+        setShowConfirmModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isActive, showConfirmModal]);
+
+  // 退出后的轻量收获提示 5.5 秒后自动淡出
+  useEffect(() => {
+    if (!postExitToast) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPostExitToast(null);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [postExitToast]);
+
+  const showWhisper = (msg: string) => {
+    setWhisperBanner(msg);
+    window.setTimeout(() => {
+      setWhisperBanner((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  const handleSubmitBrainDump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = brainDumpText.trim();
+    if (!text) {
+      return;
+    }
+    captureFocusBrainDump(text);
+    setBrainDumpText('');
+
+    // 触发柔和的护盾涟漪动画
+    const rippleId = Date.now() + Math.random();
+    setShieldRipples((prev) => [...prev, rippleId]);
+    window.setTimeout(() => {
+      setShieldRipples((prev) => prev.filter((id) => id !== rippleId));
+    }, 1200);
+
+    showWhisper('元认知格挡 +1 · 杂念已封存至黑洞，结算将化作塔下黑曜石');
+  };
+
+  const handleSubmitAha = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = ahaText.trim();
+    if (!text) {
+      return;
+    }
+    captureFocusAhaNote(text);
+    setAhaText('');
+    showWhisper('顿悟碎片已沉淀 · 结算将在塔周生长出微缩建筑');
+  };
+
+  const handleSettle = (resolved: boolean) => {
+    const summary = settleFocusSession(resolved);
+    setShowConfirmModal(false);
+    setShowElapsedHint(false);
+    setBrainDumpText('');
+    setAhaText('');
+
+    if (!summary) {
+      return;
+    }
+
+    if (resolved && summary.bountyId) {
+      setBountyChestSummary(summary);
+      setChestOpened(false);
+    } else {
+      setPostExitToast(summary);
+    }
+  };
+
+  // ==========================================================================
+  // 退出后：城市作业赏金盲盒宝箱开箱仪式弹窗
+  // ==========================================================================
+  if (!isActive && bountyChestSummary) {
+    return (
+      <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#050812]/80 p-4 backdrop-blur-xl">
+        <div className="relative w-full max-w-md rounded-3xl border border-[#F59E0B]/35 bg-gradient-to-b from-[#151C2E] to-[#0B0F19] p-6 text-center text-[#F4EFE6] shadow-[0_24px_80px_rgba(0,0,0,0.78)]">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-3 py-1 text-[11px] font-medium text-[#FDE68A]">
+            <Gift className="h-3.5 w-3.5" />
+            <span>城市作业赏金达成 · 城邦盲盒宝箱</span>
+          </div>
+
+          <div className="my-5">
+            <BountyChestIllustration opened={chestOpened} />
+          </div>
+
+          {!chestOpened ? (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-lg font-semibold tracking-wide text-[#F4EFE6]">
+                  城邦铸造了你的战地防线
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#F4EFE6]/65">
+                  点击开启城邦盲盒宝箱，领取同源基建资源与稀有模块化建筑蓝图。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChestOpened(true)}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-6 py-2.5 text-xs font-semibold text-[#1A120B] shadow-[0_0_28px_rgba(245,158,11,0.45)] transition hover:brightness-110"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>开启城邦盲盒宝箱</span>
+              </button>
+            </div>
+          ) : (
+            <div className="animate-terra-chest-burst space-y-4">
+              <h3 className="text-lg font-semibold text-[#FEF3C7]">
+                战利品已收入开拓者行囊
+              </h3>
+
+              {/* 资源掉落清单 */}
+              <div className="grid grid-cols-3 gap-2.5 rounded-2xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.04] p-3">
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/55">以太结晶</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-[#38BDF8]">
+                    +{bountyChestSummary.earnedAether}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/55">灵感星尘</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-[#F59E0B]">
+                    +{bountyChestSummary.earnedStardust}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/55">黑曜石碎块</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-slate-300">
+                    +{bountyChestSummary.earnedObsidian}
+                  </div>
+                </div>
+              </div>
+
+              {bountyChestSummary.unlockedBlueprintName && (
+                <div className="rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-2.5 text-xs text-[#BAE6FD]">
+                  <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-[#38BDF8]" />
+                  获得稀有建造图纸：<strong>{bountyChestSummary.unlockedBlueprintName}</strong>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const doneSummary = bountyChestSummary;
+                  setBountyChestSummary(null);
+                  setPostExitToast(doneSummary);
+                }}
+                className="w-full rounded-xl bg-[#38BDF8]/22 py-2.5 text-xs font-semibold text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 transition hover:bg-[#38BDF8]/32"
+              >
+                收下战利品并返回世界地图
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // 退出后：主地图上的轻量收获反馈条（不影响观摩灯塔点亮与迷雾退散动画）
+  // ==========================================================================
+  if (!isActive) {
+    if (!postExitToast) {
+      return null;
+    }
+    return (
+      <div className="pointer-events-auto fixed bottom-22 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-[#38BDF8]/35 bg-[#0B1120]/92 px-4 py-2.5 text-xs text-[#F4EFE6] backdrop-blur-xl shadow-[0_12px_40px_rgba(0,0,0,0.6)]">
+        <Sparkles className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-medium">
+            {postExitToast.resolved
+              ? '探索圆满结算，灯塔已照亮迷雾'
+              : '已保存全部思考资产，祝你自由休息'}
+          </span>
+          <span className="text-[11px] text-[#38BDF8]">+{postExitToast.earnedAether} 以太</span>
+          <span className="text-[11px] text-[#F59E0B]">+{postExitToast.earnedStardust} 星尘</span>
+          <span className="text-[11px] text-slate-300">+{postExitToast.earnedObsidian} 黑曜石</span>
+          {postExitToast.ahaNotesAdded > 0 && (
+            <span className="text-[11px] text-[#FDE68A]">
+              新增 {postExitToast.ahaNotesAdded} 座塔周建筑
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setPostExitToast(null)}
+          className="rounded p-0.5 text-[#F4EFE6]/50 hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // 沉浸潜行专注主界面（Focus Sanctum Active）
+  // ==========================================================================
+  const takeoffProgress = Math.min(1, focusSession.elapsedSeconds / TAKEOFF_SECONDS);
+  const strokeDashoffset = RING_CIRCUMFERENCE * (1 - takeoffProgress);
+
+  return (
+    <div
+      className="pointer-events-auto fixed inset-0 z-50 flex flex-col justify-between bg-[#050812]/84 backdrop-blur-2xl transition-opacity duration-500"
+      role="dialog"
+      aria-modal="true"
+      aria-label="沉浸潜行专注模式"
+    >
+      {/* 满 5 分钟进入自由巡航时，屏幕边缘泛起极柔和微光 */}
+      {isCruise && (
+        <div
+          className="pointer-events-none fixed inset-0 animate-terra-cruise-edge"
+          style={{
+            boxShadow:
+              'inset 0 0 95px rgba(56, 189, 248, 0.24), inset 0 0 28px rgba(245, 158, 11, 0.14)',
+          }}
+        />
+      )}
+
+      {/* 顶部栏：常驻好奇心问题锚点 / 作业目标 */}
+      <header className="relative z-10 flex items-center justify-between gap-2 px-5 pt-6 sm:px-10 sm:pt-8">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[#F4EFE6]/55">
+          {isBountyMode ? (
+            <ScrollText className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+          ) : (
+            <Compass className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+          )}
+          <span className="truncate tracking-[0.12em]">
+            {isBountyMode ? '城市作业赏金 · 潜行攻坚' : '观测灯塔 · 沉浸潜行'}
+          </span>
+          <span
+            className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] tracking-normal text-[#FDE68A]/85"
+            title="专注界面保持屏幕常亮；即使手动息屏或切后台，也会基于真实时间戳持续计时"
+          >
+            <Sun className="h-2.5 w-2.5 text-[#F59E0B]" />
+            <span>常亮 · 息屏续计</span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            tickFocusSession();
+            setShowConfirmModal(true);
+          }}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F4EFE6]/16 bg-[#F4EFE6]/[0.06] px-4 py-1.5 text-xs font-medium text-[#F4EFE6]/90 transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
+          <span>完成探索</span>
+        </button>
+      </header>
+
+      {/* 问题锚点标题 + 中央呼吸微光进度环 */}
+      <main className="relative z-10 flex flex-1 flex-col items-center justify-center px-6 text-center">
+        {/* 问题 / 作业核心锚点 */}
+        <div className="mb-8 max-w-2xl">
+          <h1 className="text-balance text-xl font-medium leading-relaxed tracking-wide text-[#F4EFE6] sm:text-2xl">
+            {focusSession.anchorTitle}
+          </h1>
+          {isCruise && (
+            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
+              <Sparkles className="h-3 w-3 text-[#38BDF8]" />
+              <span>已进入自由巡航状态 · 由内驱力自由接管，无强制结束</span>
+            </div>
+          )}
+        </div>
+
+        {/* 极简呼吸微光环（默认隐藏精确秒数，消除时间焦虑） */}
+        <div className="relative flex h-[270px] w-[270px] items-center justify-center">
+          {/* 杂念黑洞护盾涟漪动画层 */}
+          {shieldRipples.map((id) => (
+            <span
+              key={id}
+              className="pointer-events-none absolute inset-4 rounded-full border-2 border-[#38BDF8]/65 bg-[#38BDF8]/8 animate-terra-shield-ripple"
+            />
+          ))}
+
+          {/* 柔和背景呼吸光晕 */}
+          <div
+            className="pointer-events-none absolute inset-6 rounded-full animate-terra-breathe"
+            style={{
+              background: isCruise
+                ? 'radial-gradient(circle, rgba(56,189,248,0.18) 0%, rgba(245,158,11,0.08) 48%, rgba(5,8,18,0) 74%)'
+                : 'radial-gradient(circle, rgba(56,189,248,0.16) 0%, rgba(56,189,248,0.05) 52%, rgba(5,8,18,0) 74%)',
+            }}
+          />
+
+          <svg viewBox="0 0 260 260" className="h-full w-full -rotate-90" aria-hidden="true">
+            <defs>
+              <linearGradient id="sanctumRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#38BDF8" />
+                <stop offset="100%" stopColor={isCruise ? '#F59E0B' : '#7DD3FC'} />
+              </linearGradient>
+            </defs>
+
+            {/* 底层极细轨道 */}
+            <circle
+              cx="130"
+              cy="130"
+              r={RING_RADIUS}
+              fill="none"
+              stroke="#F4EFE6"
+              strokeOpacity="0.09"
+              strokeWidth="3"
+            />
+
+            {/* 5 分钟无压起飞缓冲进度弧 */}
+            <circle
+              cx="130"
+              cy="130"
+              r={RING_RADIUS}
+              fill="none"
+              stroke="url(#sanctumRingGrad)"
+              strokeWidth={isCruise ? '4' : '3.5'}
+              strokeLinecap="round"
+              strokeDasharray={RING_CIRCUMFERENCE}
+              strokeDashoffset={isCruise ? 0 : strokeDashoffset}
+              style={{ transition: 'stroke-dashoffset 0.9s linear' }}
+            />
+          </svg>
+
+          {/* 环心极简状态文字 */}
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8">
+            <span className="text-sm font-medium tracking-[0.2em] text-[#F4EFE6]/92">
+              {isCruise ? '自由巡航' : '无压起飞'}
+            </span>
+            <span className="mt-2 text-[11px] leading-relaxed text-[#F4EFE6]/48">
+              {isCruise
+                ? '心流已接管 · 随时可自主结算'
+                : '前 5 分钟仅需轻触问题，不必赶时间'}
+            </span>
+            {showElapsedHint && (
+              <span className="mt-2.5 rounded-full bg-[#F4EFE6]/[0.06] px-2.5 py-0.5 text-[10.5px] text-[#F4EFE6]/60">
+                已潜行 {formatFriendlyElapsed(focusSession.elapsedSeconds)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 极克制的可选时长窥视按钮 + 轻声回馈提示 */}
+        <div className="mt-4 flex min-h-[28px] flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowElapsedHint((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] text-[#F4EFE6]/35 transition hover:text-[#F4EFE6]/70"
+          >
+            {showElapsedHint ? (
+              <>
+                <EyeOff className="h-3 w-3" /> 隐藏时长
+              </>
+            ) : (
+              <>
+                <Eye className="h-3 w-3" /> 轻瞥时长
+              </>
+            )}
+          </button>
+
+          {whisperBanner && (
+            <div className="rounded-full border border-[#38BDF8]/25 bg-[#0F1729]/80 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
+              {whisperBanner}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* 底部两大核心认知工具：杂念黑洞 (Ctrl/Cmd + K) & 顿悟碎片 (Ctrl/Cmd + J) */}
+      <footer className="relative z-10 mx-auto w-full max-w-3xl px-4 pb-6 sm:px-6 sm:pb-8">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* 1. 杂念黑洞（Brain Dump） */}
+          <form
+            onSubmit={handleSubmitBrainDump}
+            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 backdrop-blur-xl transition ${
+              activeToolHighlight === 'dump'
+                ? 'border-[#38BDF8]/55 bg-[#0E182B]/90 shadow-[0_0_24px_rgba(56,189,248,0.16)]'
+                : 'border-[#F4EFE6]/12 bg-[#0B1120]/75 hover:border-[#F4EFE6]/22'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/85">
+                <Shield className="h-3.5 w-3.5 text-[#38BDF8]" />
+                杂念黑洞 · Brain Dump
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded bg-[#38BDF8]/14 px-1.5 py-0.5 text-[10px] text-[#7DD3FC]">
+                  格挡 {focusSession.pendingBrainDumps.length}
+                </span>
+                <kbd className="rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55">
+                  Ctrl+K
+                </kbd>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={brainDumpInputRef}
+                value={brainDumpText}
+                onChange={(e) => setBrainDumpText(e.target.value)}
+                onFocus={() => setActiveToolHighlight('dump')}
+                onBlur={() => setActiveToolHighlight('none')}
+                placeholder="突发杂念？输入回车即刻封存，转化黑曜石..."
+                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/32 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!brainDumpText.trim()}
+                className="rounded-lg bg-[#38BDF8]/18 px-2.5 py-1 text-[11px] font-medium text-[#BAE6FD] transition hover:bg-[#38BDF8]/30 disabled:opacity-30"
+              >
+                格挡
+              </button>
+            </div>
+          </form>
+
+          {/* 2. 顿悟碎片（Aha! Note） */}
+          <form
+            onSubmit={handleSubmitAha}
+            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 backdrop-blur-xl transition ${
+              activeToolHighlight === 'aha'
+                ? 'border-[#F59E0B]/55 bg-[#1B150C]/88 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
+                : 'border-[#F4EFE6]/12 bg-[#0B1120]/75 hover:border-[#F4EFE6]/22'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/85">
+                <Lightbulb className="h-3.5 w-3.5 text-[#F59E0B]" />
+                顿悟碎片 · Aha! Note
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] text-[#FDE68A]">
+                  沉淀 {focusSession.pendingAhaNotes.length}
+                </span>
+                <kbd className="rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55">
+                  Ctrl+J
+                </kbd>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={ahaInputRef}
+                value={ahaText}
+                onChange={(e) => setAhaText(e.target.value)}
+                onFocus={() => setActiveToolHighlight('aha')}
+                onBlur={() => setActiveToolHighlight('none')}
+                placeholder="记下推导结论或灵感，结算长出塔周建筑..."
+                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/32 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!ahaText.trim()}
+                className="rounded-lg bg-[#F59E0B]/20 px-2.5 py-1 text-[11px] font-medium text-[#FDE68A] transition hover:bg-[#F59E0B]/32 disabled:opacity-30"
+              >
+                沉淀
+              </button>
+            </div>
+          </form>
+        </div>
+      </footer>
+
+      {/* 结算确认仪式弹窗 */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#040710]/70 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-3xl border border-[#F4EFE6]/16 bg-gradient-to-b from-[#131B2E] to-[#0B0F19] p-6 text-[#F4EFE6] shadow-2xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-[11px] tracking-[0.14em] text-[#38BDF8]">
+                  探索结算仪式
+                </div>
+                <h2 className="mt-1 text-base font-semibold text-[#F4EFE6]">
+                  {isBountyMode
+                    ? '这项城市作业赏金是否已完成？'
+                    : '本次探索的好奇心问题是否已解决？'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConfirmModal(false)}
+                className="rounded-lg p-1 text-[#F4EFE6]/50 hover:bg-[#F4EFE6]/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2 rounded-xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.03] px-3 py-2 text-xs text-[#F4EFE6]/78">
+              {focusSession.anchorTitle}
+            </p>
+
+            {/* 本次潜行沉淀预览 */}
+            <div className="mt-4 grid grid-cols-3 gap-2 rounded-2xl border border-[#F4EFE6]/10 bg-[#070B16]/75 p-3 text-center">
+              <div>
+                <div className="text-[10px] text-[#F4EFE6]/50">潜行时长</div>
+                <div className="mt-0.5 text-xs font-semibold text-[#F4EFE6]">
+                  {formatFriendlyElapsed(focusSession.elapsedSeconds)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[#F4EFE6]/50">塔周顿悟建筑</div>
+                <div className="mt-0.5 text-xs font-semibold text-[#F59E0B]">
+                  +{focusSession.pendingAhaNotes.length} 座
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[#F4EFE6]/50">塔下格挡遗骸</div>
+                <div className="mt-0.5 text-xs font-semibold text-[#38BDF8]">
+                  +{focusSession.pendingBrainDumps.length} 枚
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => handleSettle(true)}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
+                  isBountyMode
+                    ? 'bg-gradient-to-r from-[#D97706] to-[#F59E0B] text-[#1A120B] hover:brightness-110'
+                    : 'bg-[#38BDF8] text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] hover:bg-[#7DD3FC]'
+                }`}
+              >
+                {isBountyMode ? (
+                  <>
+                    <Gift className="h-4 w-4" />
+                    <span>作业已完成 · 开启城邦盲盒宝箱</span>
+                  </>
+                ) : (
+                  <>
+                    <Flame className="h-4 w-4" />
+                    <span>问题已解决 · 点亮灯塔并驱散迷雾</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSettle(false)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#F4EFE6]/14 bg-[#F4EFE6]/[0.05] py-2.5 text-xs font-medium text-[#F4EFE6]/82 transition hover:bg-[#F4EFE6]/10 hover:text-white"
+              >
+                <Moon className="h-3.5 w-3.5 text-[#F4EFE6]/65" />
+                <span>暂未完全解决 · 保留全部沉淀并自由休息</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="obsDome" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="50%" stop-color="#C98332"/>
+      <stop offset="100%" stop-color="#6B3D14"/>
+    </linearGradient>
+    <linearGradient id="rotunda" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#EFE4CE"/>
+      <stop offset="65%" stop-color="#C9B799"/>
+      <stop offset="100%" stop-color="#8C7B61"/>
+    </linearGradient>
+  </defs>
+  <!-- Stepped stone platform -->
+  <path d="M18,92 L64,70 L110,92 L64,114 Z" fill="#A89C89" stroke="#1B1410" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M18,92 L64,114 L64,122 L24,102 Z" fill="#6E6457" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M110,92 L64,114 L64,122 L104,102 Z" fill="#4A4239" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Circular stone observatory rotunda -->
+  <path d="M36,92 L36,60 C36,52 92,52 92,60 L92,92 C92,102 36,102 36,92 Z" fill="url(#rotunda)" stroke="#1B1410" stroke-width="2.3"/>
+  <!-- Warm glowing arched doorway & side windows -->
+  <path d="M58,98 L58,82 C58,76 70,76 70,82 L70,98 Z" fill="#F59E0B" stroke="#1B1410" stroke-width="1.8"/>
+  <circle cx="46" cy="78" r="3.5" fill="#FEF3C7" stroke="#1B1410" stroke-width="1.4"/>
+  <circle cx="82" cy="78" r="3.5" fill="#FEF3C7" stroke="#1B1410" stroke-width="1.4"/>
+  <!-- Copper astronomical dome with slit -->
+  <path d="M34,62 C34,26 94,26 94,62 C82,68 46,68 34,62 Z" fill="url(#obsDome)" stroke="#1B1410" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Dome opening slit -->
+  <path d="M62,33 C70,38 74,48 74,64" fill="none" stroke="#1B1410" stroke-width="5.5" stroke-linecap="round"/>
+  <!-- Protruding brass refractor telescope -->
+  <path d="M68,45 L98,20" stroke="#1B1410" stroke-width="8.5" stroke-linecap="round"/>
+  <path d="M68,45 L98,20" stroke="#FBBF24" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="99" cy="19" r="4" fill="#7DD3FC" stroke="#1B1410" stroke-width="1.6"/>
+</svg>

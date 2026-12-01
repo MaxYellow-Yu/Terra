@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --terra-bg: #0b0f19;
+    --terra-parchment: #f4efe6;
+    --terra-aether: #38bdf8;
+    --terra-amber: #f59e0b;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--terra-bg);
+    color: var(--terra-parchment);
+  }
+}
+
+@keyframes terra-breathe {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.62;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 0.94;
+  }
+}
+
+@keyframes terra-shield-ripple {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.88);
+    opacity: 0;
+  }
+}
+
+@keyframes terra-cruise-edge {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes terra-chest-burst {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-terra-breathe {
+  animation: terra-breathe 6s ease-in-out infinite;
+}
+
+.animate-terra-shield-ripple {
+  animation: terra-shield-ripple 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-terra-cruise-edge {
+  animation: terra-cruise-edge 5.2s ease-in-out infinite;
+}
+
+.animate-terra-chest-burst {
+  animation: terra-chest-burst 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

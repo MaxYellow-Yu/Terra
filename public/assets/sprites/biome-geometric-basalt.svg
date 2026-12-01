@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 几何玄武岩：阶梯六棱玄武岩柱与黄铜嵌纹 -->
+  <ellipse cx="80" cy="136" rx="46" ry="12" fill="#060912" fill-opacity="0.58"/>
+  <!-- 左侧矮柱 -->
+  <path d="M36 92 L52 84 L68 92 V130 L52 136 L36 130 Z" fill="#334155" stroke="#0F172A" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M36 92 L52 100 L68 92 L52 84 Z" fill="#64748B" stroke="#0F172A" stroke-width="2"/>
+  <path d="M52 100 V136 L68 130 V92 Z" fill="#1E293B"/>
+  <!-- 右侧中柱 -->
+  <path d="M92 76 L110 67 L128 76 V128 L110 135 L92 128 Z" fill="#3B495E" stroke="#0F172A" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M92 76 L110 85 L128 76 L110 67 Z" fill="#7C8BA1" stroke="#0F172A" stroke-width="2"/>
+  <path d="M110 85 V135 L128 128 V76 Z" fill="#1E293B"/>
+  <!-- 中央主玄武岩六棱柱 -->
+  <path d="M58 50 L80 39 L102 50 V132 L80 140 L58 132 Z" fill="#475569" stroke="#090D16" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M58 50 L80 61 L102 50 L80 39 Z" fill="#94A3B8" stroke="#090D16" stroke-width="2"/>
+  <path d="M80 61 V140 L102 132 V50 Z" fill="#1E293B"/>
+  <!-- 齿轮机械感黄铜嵌线 -->
+  <path d="M68 74 V112 M80 68 L92 74 M80 96 L94 102" stroke="#F59E0B" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="80" cy="50" r="4" fill="#D97706" stroke="#090D16" stroke-width="1.5"/>
+</svg>

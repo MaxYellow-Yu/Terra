@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="glassPane" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.82"/>
+      <stop offset="55%" stop-color="#99F6E4" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#0D9488" stop-opacity="0.45"/>
+    </linearGradient>
+  </defs>
+  <!-- Stone foundation plinth -->
+  <path d="M18,86 L64,62 L110,86 L64,110 Z" fill="#8D8273" stroke="#1B1410" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M18,86 L64,110 L64,118 L18,94 Z" fill="#5D544A" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M110,86 L64,110 L64,118 L110,94 Z" fill="#3F3831" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Lush emerald interior plants visible inside greenhouse -->
+  <circle cx="52" cy="79" r="9" fill="#16A34A"/>
+  <circle cx="66" cy="75" r="10" fill="#22C55E"/>
+  <circle cx="78" cy="82" r="8" fill="#15803D"/>
+  <circle cx="62" cy="72" r="2.5" fill="#FDE68A"/>
+  <circle cx="75" cy="79" r="2.5" fill="#7DD3FC"/>
+  <!-- Victorian arched glasshouse body -->
+  <path d="M26,84 L26,54 C26,38 56,28 64,28 L102,48 L102,84 L64,104 Z" fill="url(#glassPane)" stroke="#1E293B" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Wrought-iron roof ridge & mullions -->
+  <path d="M64,104 V64 C64,46 92,38 102,48" fill="none" stroke="#1E293B" stroke-width="2.2"/>
+  <path d="M26,54 L64,74 L102,54" fill="none" stroke="#1E293B" stroke-width="2"/>
+  <path d="M45,42 L45,94 M83,42 L83,94" stroke="#1E293B" stroke-width="1.6"/>
+  <path d="M45,35 L83,55" stroke="#F8FAFC" stroke-width="1.4" opacity="0.65"/>
+  <!-- Ornate crest along ridge -->
+  <path d="M48,36 C56,30 68,26 84,36" fill="none" stroke="#1E293B" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

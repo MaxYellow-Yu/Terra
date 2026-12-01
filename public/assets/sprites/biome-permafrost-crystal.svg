@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 永冻水晶原：冰蓝透亮晶簇与雪丘 -->
+  <ellipse cx="80" cy="136" rx="45" ry="12" fill="#091729" fill-opacity="0.5"/>
+  <!-- 雪丘底座 -->
+  <path d="M36 132 C44 118 116 118 124 132 C108 138 52 138 36 132 Z" fill="#CBD5E1" stroke="#1E3A5F" stroke-width="2"/>
+  <!-- 左侧晶柱 -->
+  <polygon points="44,126 36,80 50,68 62,84 58,128" fill="#7DD3FC" stroke="#0C4A6E" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="50,68 62,84 58,128 50,126" fill="#0284C7" fill-opacity="0.45"/>
+  <!-- 右侧晶柱 -->
+  <polygon points="100,128 102,76 116,64 126,84 114,128" fill="#BAE6FD" stroke="#0C4A6E" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="116,64 126,84 114,128 110,126" fill="#0369A1" fill-opacity="0.4"/>
+  <!-- 中央主冰晶尖塔 -->
+  <polygon points="62,130 58,64 80,32 102,64 96,130" fill="#E0F2FE" stroke="#082F49" stroke-width="2.5" stroke-linejoin="round"/>
+  <polygon points="80,32 102,64 96,130 80,130" fill="#38BDF8" fill-opacity="0.58"/>
+  <polygon points="80,36 70,66 80,124" fill="#FFFFFF" fill-opacity="0.72"/>
+  <!-- 寒霜星芒 -->
+  <path d="M36 48 L38 54 L44 56 L38 58 L36 64 L34 58 L28 56 L34 54 Z" fill="#E0F2FE"/>
+  <circle cx="124" cy="46" r="2.2" fill="#BAE6FD"/>
+</svg>

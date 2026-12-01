@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
+  <defs>
+    <radialGradient id="wonderHalo" cx="50%" cy="44%" r="48%">
+      <stop offset="0%" stop-color="#FEF3C7" stop-opacity="0.9"/>
+      <stop offset="48%" stop-color="#F59E0B" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldMetal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="50%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#78350F"/>
+    </linearGradient>
+    <linearGradient id="marbleBase" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F4EFE6"/>
+      <stop offset="100%" stop-color="#A89F91"/>
+    </linearGradient>
+  </defs>
+
+  <circle cx="80" cy="68" r="64" fill="url(#wonderHalo)"/>
+
+  <!-- Stepped marble-and-brass monument dais -->
+  <path d="M26,116 L80,92 L134,116 L80,140 Z" fill="url(#marbleBase)" stroke="#1B1410" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M26,116 L80,140 L80,149 L34,128 Z" fill="#8C8275" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M134,116 L80,140 L80,149 L126,128 Z" fill="#5E564C" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M44,108 L80,92 L116,108 L80,124 Z" fill="#E6DFD3" stroke="#1B1410" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- Four brass corner pillars -->
+  <rect x="49" y="84" width="6" height="22" fill="url(#goldMetal)" stroke="#1B1410" stroke-width="1.6"/>
+  <rect x="105" y="84" width="6" height="22" fill="url(#goldMetal)" stroke="#1B1410" stroke-width="1.6"/>
+  <rect x="76" y="88" width="8" height="28" fill="url(#goldMetal)" stroke="#1B1410" stroke-width="1.8"/>
+
+  <!-- Concentric golden armillary rings -->
+  <ellipse cx="80" cy="62" rx="34" ry="15" transform="rotate(-24 80 62)" fill="none" stroke="#1B1410" stroke-width="6.5"/>
+  <ellipse cx="80" cy="62" rx="34" ry="15" transform="rotate(-24 80 62)" fill="none" stroke="url(#goldMetal)" stroke-width="3.6"/>
+  <ellipse cx="80" cy="62" rx="32" ry="14" transform="rotate(28 80 62)" fill="none" stroke="#1B1410" stroke-width="6.5"/>
+  <ellipse cx="80" cy="62" rx="32" ry="14" transform="rotate(28 80 62)" fill="none" stroke="url(#goldMetal)" stroke-width="3.6"/>
+  <circle cx="80" cy="62" r="24" fill="none" stroke="#1B1410" stroke-width="5.2"/>
+  <circle cx="80" cy="62" r="24" fill="none" stroke="#F59E0B" stroke-width="2.8"/>
+
+  <!-- Floating central golden-cyan crystal core -->
+  <polygon points="80,44 91,62 80,80 69,62" fill="#38BDF8" stroke="#1B1410" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="80,48 86,62 80,75 74,62" fill="#E0F2FE" opacity="0.82"/>
+
+  <!-- Top golden star spire -->
+  <path d="M80,38 V16" stroke="#1B1410" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M80,10 L83.5,18 L92,20 L83.5,23 L80,31 L76.5,23 L68,20 L76.5,18 Z" fill="#FDE68A" stroke="#1B1410" stroke-width="1.6" stroke-linejoin="round"/>
+</svg>

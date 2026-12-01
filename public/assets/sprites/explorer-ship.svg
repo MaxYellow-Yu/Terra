@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
+  <defs>
+    <linearGradient id="hullWood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#A66B37"/>
+      <stop offset="100%" stop-color="#5A3316"/>
+    </linearGradient>
+    <linearGradient id="sailCloth" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFBEB"/>
+      <stop offset="100%" stop-color="#E6D2A3"/>
+    </linearGradient>
+  </defs>
+  <!-- Water reflection wake -->
+  <ellipse cx="80" cy="122" rx="46" ry="12" fill="#38BDF8" fill-opacity="0.28"/>
+  <!-- Masts -->
+  <path d="M62,102 V34 M96,100 V44 M38,94 L126,104" stroke="#3D2412" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Billowing main sail & fore sail -->
+  <path d="M62,40 C86,46 92,72 86,90 C70,88 58,86 52,82 C57,68 58,52 62,40 Z" fill="url(#sailCloth)" stroke="#2C2117" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M96,48 C114,54 118,74 112,88 C100,87 92,84 88,80 C92,69 93,57 96,48 Z" fill="url(#sailCloth)" stroke="#2C2117" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Glowing compass emblem on main sail -->
+  <path d="M71,59 L74,66 L81,69 L74,72 L71,79 L68,72 L61,69 L68,66 Z" fill="#38BDF8" stroke="#0369A1" stroke-width="1"/>
+  <!-- Pennant flags -->
+  <path d="M62,34 L76,30 L62,26 Z" fill="#F59E0B" stroke="#2C2117" stroke-width="1.3"/>
+  <!-- Wooden caravel hull -->
+  <path d="M36,92 L124,96 C118,116 102,124 76,124 C50,124 38,112 36,92 Z" fill="url(#hullWood)" stroke="#1B1410" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M40,101 C66,107 96,107 120,103" fill="none" stroke="#D97706" stroke-width="2.2"/>
+  <!-- Warm stern lantern -->
+  <circle cx="42" cy="89" r="4.5" fill="#FEF3C7" stroke="#78350F" stroke-width="1.4"/>
+</svg>

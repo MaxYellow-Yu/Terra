@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="spiritGlow" cx="50%" cy="52%" r="48%">
+      <stop offset="0%" stop-color="#FEF3C7" stop-opacity="0.9"/>
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="deerCoat" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="55%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="54" fill="url(#spiritGlow)"/>
+  <!-- Golden crystalline antlers -->
+  <path d="M74,40 C70,26 62,22 57,18 M70,30 L64,29 M80,38 C86,26 94,23 99,18 M87,29 L93,31" fill="none" stroke="#F59E0B" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="57" cy="18" r="3" fill="#FEF08A"/>
+  <circle cx="99" cy="18" r="3" fill="#FEF08A"/>
+  <!-- Ethereal Starlight Spirit Deer body -->
+  <path d="M40,76 C38,62 50,55 68,56 L76,40 C79,36 86,38 88,43 L92,47 C90,51 85,52 82,51 L78,63 C82,69 80,79 75,85 L77,104 L71,104 L68,85 L52,85 L49,104 L43,104 L45,84 C39,83 36,80 40,76 Z" fill="url(#deerCoat)" stroke="#082F49" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Luminous star tail & glowing eye -->
+  <path d="M39,72 C31,70 28,64 33,60 C37,62 39,66 41,69" fill="#E0F2FE" stroke="#082F49" stroke-width="1.6"/>
+  <circle cx="83" cy="44" r="1.9" fill="#082F49"/>
+  <!-- Floating golden stardust motes around spirit -->
+  <circle cx="30" cy="46" r="2.6" fill="#FDE68A"/>
+  <circle cx="98" cy="64" r="2.4" fill="#FDE68A"/>
+  <circle cx="62" cy="44" r="2" fill="#FFFFFF"/>
+</svg>

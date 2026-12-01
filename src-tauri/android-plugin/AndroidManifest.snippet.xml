@@ -1,0 +1,13 @@
+<!-- 将以下权限声明合并至 Tauri Android 工程的 src-tauri/gen/android/app/src/main/AndroidManifest.xml -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 1. 允许通过 UsageStatsManager 监测前台切换的应用包名 -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- 2. 允许通过 WindowManager 弹出系统级置顶「10 秒呼吸减速带」悬浮窗 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+</manifest>

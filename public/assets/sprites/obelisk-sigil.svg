@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <defs>
+    <radialGradient id="sigilAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#38BDF8" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="48" cy="48" r="42" fill="url(#sigilAura)"/>
+  <!-- Hand-inked ornate astrolabe compass medallion -->
+  <circle cx="48" cy="48" r="22" fill="#0B1324" fill-opacity="0.9" stroke="#7DD3FC" stroke-width="2.2"/>
+  <circle cx="48" cy="48" r="16" fill="none" stroke="#38BDF8" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <path d="M48,14 L53,41 L82,48 L53,55 L48,82 L43,55 L14,48 L43,41 Z" fill="#BAE6FD" stroke="#082F49" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="48" cy="48" r="5" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.5"/>
+</svg>

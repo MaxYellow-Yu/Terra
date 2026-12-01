@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 镜面盐湖：晶莹盐晶簇与星天倒影水纹 -->
+  <ellipse cx="80" cy="128" rx="50" ry="15" fill="#7DD3FC" fill-opacity="0.22" stroke="#BAE6FD" stroke-width="1.8"/>
+  <ellipse cx="80" cy="128" rx="34" ry="9" stroke="#E0F2FE" stroke-width="1.2" stroke-opacity="0.7"/>
+  <!-- 盐晶柱群 -->
+  <polygon points="48,122 44,86 58,76 68,94 64,122" fill="#E2E8F0" stroke="#334155" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="94,122 98,84 112,74 120,94 112,122" fill="#F1F5F9" stroke="#334155" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="64,124 64,68 80,46 96,68 94,124" fill="#FFFFFF" stroke="#1E293B" stroke-width="2.3" stroke-linejoin="round"/>
+  <polygon points="80,46 96,68 94,124 80,124" fill="#BAE6FD" fill-opacity="0.58"/>
+  <!-- 棱晶反光 -->
+  <circle cx="80" cy="36" r="2.2" fill="#FFFFFF"/>
+  <circle cx="52" cy="64" r="1.8" fill="#E0F2FE"/>
+</svg>

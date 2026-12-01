@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 空中云海群岛：悬浮苔石拱门与絮状云团 -->
+  <ellipse cx="80" cy="138" rx="40" ry="10" fill="#081326" fill-opacity="0.42"/>
+  <!-- 底部云团 -->
+  <path d="M36 114 C28 114 26 102 36 100 C40 88 58 88 64 98 C72 90 92 92 96 102 C108 98 120 108 112 118 C102 124 46 124 36 114 Z" fill="#E0F2FE" fill-opacity="0.88" stroke="#38BDF8" stroke-width="1.8"/>
+  <!-- 浮空苔石拱门 -->
+  <path d="M48 96 C46 58 64 38 80 38 C96 38 114 58 112 96 L96 98 C96 72 88 58 80 58 C72 58 64 72 64 98 Z" fill="#64748B" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- 顶部青苔 -->
+  <path d="M54 54 C62 38 98 38 106 54 C94 58 66 58 54 54 Z" fill="#34D399" stroke="#064E3B" stroke-width="2"/>
+  <!-- 风铃水晶 -->
+  <line x1="80" y1="58" x2="80" y2="74" stroke="#BAE6FD" stroke-width="1.6"/>
+  <polygon points="80,72 86,82 80,92 74,82" fill="#38BDF8" stroke="#082F49" stroke-width="1.5"/>
+</svg>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- 荧光蘑菇林：发光蓝青巨型蘑菇丛 -->
+  <ellipse cx="80" cy="136" rx="44" ry="12" fill="#061420" fill-opacity="0.55"/>
+  <!-- 左侧副菇 -->
+  <path d="M44 130 C44 114 48 106 50 96" stroke="#CBD5E1" stroke-width="6" stroke-linecap="round"/>
+  <path d="M26 98 C26 78 72 78 72 98 C62 103 36 103 26 98 Z" fill="#0284C7" stroke="#082F49" stroke-width="2.3"/>
+  <circle cx="42" cy="89" r="3.5" fill="#BAE6FD"/>
+  <circle cx="57" cy="92" r="2.5" fill="#7DD3FC"/>
+  <!-- 右侧副菇 -->
+  <path d="M114 132 C114 118 110 112 109 102" stroke="#CBD5E1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M92 104 C92 86 130 86 130 104 C121 108 101 108 92 104 Z" fill="#0D9488" stroke="#042F2E" stroke-width="2.2"/>
+  <circle cx="107" cy="96" r="3" fill="#99F6E4"/>
+  <!-- 中央主巨菇 -->
+  <path d="M74 136 C74 112 76 92 80 76 C84 92 87 112 88 136 Z" fill="#E2E8F0" stroke="#0F172A" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M42 78 C42 40 118 40 118 78 C102 88 58 88 42 78 Z" fill="#0EA5E9" stroke="#082F49" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M52 68 C56 49 96 47 106 66 C92 73 64 73 52 68 Z" fill="#38BDF8" fill-opacity="0.72"/>
+  <circle cx="66" cy="58" r="5" fill="#E0F2FE"/>
+  <circle cx="92" cy="62" r="4" fill="#BAE6FD"/>
+  <circle cx="79" cy="49" r="2.8" fill="#FFFFFF"/>
+  <!-- 漂浮荧光孢子 -->
+  <circle cx="38" cy="52" r="2.5" fill="#7DD3FC"/>
+  <circle cx="122" cy="58" r="2.2" fill="#5EEAD4"/>
+  <circle cx="62" cy="34" r="1.8" fill="#E0F2FE"/>
+</svg>
