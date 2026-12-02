@@ -148,6 +148,8 @@ function parseListString(raw: string): string[] {
  * 2. 账号与云同步（内置 Supabase + PowerSync，仅需直接登录/注册）
  * 3. 防干扰 & 权限（Windows 进程/关键词 + Android 前台服务实时屏蔽、已装应用一键勾选与三项系统权限引导）
  */
+const EMPTY_CUSTOM_HABITS: readonly never[] = [];
+
 export function SettingsModal({
   session = null,
   onPreviewBreathingGuard,
@@ -159,7 +161,7 @@ export function SettingsModal({
   const continents = useWorldStore((s) => s.continents);
   const chapters = useWorldStore((s) => s.chapters);
   const bounties = useWorldStore((s) => s.bounties);
-  const customHabits = useWorldStore((s) => s.customHabits ?? []);
+  const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
   const syncState = useWorldStore((s) => s.syncState);
   const syncChannel = useWorldStore((s) => s.syncChannel);
   const syncError = useWorldStore((s) => s.syncError);
@@ -227,6 +229,13 @@ export function SettingsModal({
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editHabitName, setEditHabitName] = useState('');
   const [editHabitCategory, setEditHabitCategory] = useState<HabitCategory>('physical');
+
+  // 删除二次确认弹窗（科目大陆 / 章节城邦 / 作业赏金 / 习惯事件）
+  const [pendingDeleteConfirm, setPendingDeleteConfirm] = useState<{
+    readonly title: string;
+    readonly detail: string;
+    readonly onConfirm: () => void;
+  } | null>(null);
 
   // --- 分栏 2：账号与云同步状态 ---
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -790,7 +799,12 @@ export function SettingsModal({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      deleteContinent(continent.id);
+                      setPendingDeleteConfirm({
+                        title: `确认删除科目大陆「${continent.name}」？`,
+                        detail:
+                          '删除后，该大陆下的所有章节城邦、灯塔、作业赏金、顿悟碎片、专注时长与通关记录将被一并清除且不再计入编年史统计。',
+                        onConfirm: () => deleteContinent(continent.id),
+                      });
                     }}
                     title="删除该科目大陆"
                     className="rounded-md p-1 text-[#F4EFE6]/45 opacity-100 transition hover:bg-red-500/20 hover:text-red-300 lg:opacity-65 lg:group-hover:opacity-100"
@@ -958,7 +972,12 @@ export function SettingsModal({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        deleteChapter(chapter.id);
+                        setPendingDeleteConfirm({
+                          title: `确认删除章节城邦「${chapter.title}」？`,
+                          detail:
+                            '删除后，地图上对应的城邦节点及其关联的作业赏金任务也将一并移除。',
+                          onConfirm: () => deleteChapter(chapter.id),
+                        });
                       }}
                       title="删除章节"
                       className="rounded-md p-1 text-[#F4EFE6]/45 opacity-100 transition hover:bg-red-500/20 hover:text-red-300 lg:opacity-65 lg:group-hover:opacity-100"
@@ -1179,7 +1198,13 @@ export function SettingsModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteBounty(bounty.id)}
+                      onClick={() =>
+                        setPendingDeleteConfirm({
+                          title: `确认删除作业赏金「${bounty.title}」？`,
+                          detail: '删除后该作业将从对应城邦与全局赏金总览中移除。',
+                          onConfirm: () => deleteBounty(bounty.id),
+                        })
+                      }
                       title="删除此作业赏金"
                       className="rounded p-1 text-[#F4EFE6]/45 opacity-100 transition hover:bg-red-500/20 hover:text-red-300 lg:opacity-65 lg:group-hover:opacity-100"
                     >
@@ -1737,7 +1762,13 @@ export function SettingsModal({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => removeCustomHabit(item.id)}
+                                onClick={() =>
+                                  setPendingDeleteConfirm({
+                                    title: `确认删除习惯事件「${item.name}」？`,
+                                    detail: '删除后将不再显示在每日习惯打卡列表中（历史打卡日志会保留）。',
+                                    onConfirm: () => removeCustomHabit(item.id),
+                                  })
+                                }
                                 title="删除体力项目"
                                 className="rounded-lg p-1 text-[#94A3B8] transition hover:bg-red-500/20 hover:text-red-300"
                               >
@@ -1896,7 +1927,13 @@ export function SettingsModal({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => removeCustomHabit(item.id)}
+                                onClick={() =>
+                                  setPendingDeleteConfirm({
+                                    title: `确认删除习惯事件「${item.name}」？`,
+                                    detail: '删除后将不再显示在每日习惯打卡列表中（历史打卡日志会保留）。',
+                                    onConfirm: () => removeCustomHabit(item.id),
+                                  })
+                                }
                                 title="删除脑力项目"
                                 className="rounded-lg p-1 text-[#94A3B8] transition hover:bg-red-500/20 hover:text-red-300"
                               >
@@ -2471,6 +2508,52 @@ export function SettingsModal({
           </div>
           );
         })()}
+        {/* 删除二次确认弹窗 */}
+        {pendingDeleteConfirm && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#040710]/76 p-4 backdrop-blur-sm"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setPendingDeleteConfirm(null);
+              }
+            }}
+          >
+            <div className="w-full max-w-sm rounded-2xl border border-red-400/35 bg-[#0E1628] p-5 text-xs text-[#F4EFE6] shadow-2xl">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-red-500/18 text-red-300">
+                  <Trash2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white">
+                    {pendingDeleteConfirm.title}
+                  </h3>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[#94A3B8]">
+                    {pendingDeleteConfirm.detail}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteConfirm(null)}
+                  className="rounded-xl border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-3.5 py-1.5 text-[11px] font-medium text-[#CBD5E1] transition hover:bg-[#F4EFE6]/12 hover:text-white"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    pendingDeleteConfirm.onConfirm();
+                    setPendingDeleteConfirm(null);
+                  }}
+                  className="rounded-xl bg-red-500 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-red-400"
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

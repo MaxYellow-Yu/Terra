@@ -8,6 +8,22 @@ const IDB_STORE_NAME = 'kv_snapshots';
  * 进程内降级存储（用于非浏览器环境或隐私模式禁用持久化时）
  */
 const memoryFallback = new Map<string, string>();
+/**
+ * 水合写入保护闸门：
+ * 任何 key 在尚未完成首次异步 getItem 读取前，禁止 setItem 写入，
+ * 彻底杜绝应用冷启动/Vite 刷新瞬间，未水合的默认 seedSnapshot 抢先覆盖用户的真实本地存档！
+ */
+const hydratedStorageKeys = new Set<string>();
+let persistWriteUnlocked = false;
+
+/** 由 store 的 onRehydrateStorage 在本地存档完整合并后再显式放行持久化写入 */
+export function unlockTerraPersistWrites(): void {
+  persistWriteUnlocked = true;
+}
+
+export function isTerraPersistWriteUnlocked(): boolean {
+  return persistWriteUnlocked;
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -101,28 +117,37 @@ async function idbRemove(key: string): Promise<void> {
  */
 export const terraStorageAdapter: StateStorage = {
   getItem: async (name: string): Promise<string | null> => {
-    if (isIndexedDBAvailable()) {
-      try {
-        const value = await idbGet(name);
-        if (value !== null) {
-          return value;
+    try {
+      if (isIndexedDBAvailable()) {
+        try {
+          const value = await idbGet(name);
+          if (value !== null) {
+            return value;
+          }
+        } catch {
+          // Fallback to LocalStorage below
         }
-      } catch {
-        // Fallback to LocalStorage below
       }
-    }
 
-    if (isLocalStorageAvailable()) {
-      const localValue = window.localStorage.getItem(name);
-      if (localValue !== null) {
-        return localValue;
+      if (isLocalStorageAvailable()) {
+        const localValue = window.localStorage.getItem(name);
+        if (localValue !== null) {
+          return localValue;
+        }
       }
-    }
 
-    return memoryFallback.get(name) ?? null;
+      return memoryFallback.get(name) ?? null;
+    } finally {
+      hydratedStorageKeys.add(name);
+    }
   },
 
   setItem: async (name: string, value: string): Promise<void> => {
+    // 硬性保护：首次读取与 store 水合尚未完成前，丢弃一切抢跑写入，绝不让默认种子覆写用户存档
+    if (!hydratedStorageKeys.has(name) || !persistWriteUnlocked) {
+      return;
+    }
+
     memoryFallback.set(name, value);
 
     let wroteToIdb = false;

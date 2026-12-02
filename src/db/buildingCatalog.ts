@@ -1,6 +1,9 @@
 import type {
   BuildingModuleType,
+  CitizenOutfit,
   CivilizationStyle,
+  ClearedContinentRecord,
+  HomelandBuilding,
   ResourceInventory,
   UnlockedBlueprint,
 } from '@/types/world';
@@ -10,7 +13,25 @@ export type BuildingFunctionKind =
   | 'observatory'
   | 'alchemy'
   | 'time_capsule'
-  | 'blueprint_codex';
+  | 'blueprint_codex'
+  | 'harbor_dock'
+  | 'citizen_hall'
+  | 'monument';
+
+export type CivBlueprintTier = 'beacon' | 'city' | 'wonder' | 'monument';
+
+/** 母港基础居民人口上限（未建造其他大陆城邦建筑前） */
+export const BASE_POPULATION_CAP = 3;
+
+/** 招募 1 位新居民所需的资源消耗 */
+export const CITIZEN_RECRUIT_COST: Readonly<Partial<ResourceInventory>> = {
+  aether: 30,
+  stardust: 18,
+  obsidian: 10,
+};
+
+/** 道路/城墙连接段每单位长度像素（向上取整计费） */
+export const LINK_SEGMENT_UNIT_PX = 56;
 
 export interface BuildingBlueprintDef {
   readonly moduleCode: string;
@@ -20,6 +41,10 @@ export interface BuildingBlueprintDef {
   readonly description: string;
   readonly previewPath: string;
   readonly cost: Readonly<Partial<ResourceInventory>>;
+  /** 道路/城墙每单位连接段长度（LINK_SEGMENT_UNIT_PX）的额外材料单价 */
+  readonly linkUnitCost?: Readonly<Partial<ResourceInventory>>;
+  /** 建造后为母港增加的居民人口上限（其他大陆城邦/文明建筑提供额外人口上限） */
+  readonly populationCapBonus?: number;
   /** 是否启用 4/8 邻域位掩码自动拼接 */
   readonly autoTile?: 'road' | 'wall';
   /** 是否支持垂直堆叠多层 */
@@ -31,23 +56,521 @@ export interface BuildingBlueprintDef {
   /** 主城特殊交互功能类型 */
   readonly functionalKind?: BuildingFunctionKind;
   readonly functionBadge?: string;
-  /** 若绑定文明风格，则需通过探索对应风格的大陆获得图纸解锁 */
+  /** 若绑定文明风格，则需通过探索对应风格的大陆或通关大陆解锁 */
   readonly requiredCivStyle?: CivilizationStyle;
+  /** 文明图纸阶位：灯塔(1层藏经阁) / 城邦(2层) / 奇观(3层) / 通关纪念碑(通关免费) */
+  readonly civTier?: CivBlueprintTier;
+  /** 进入掉落池所需的东方蓝图藏经阁最低层数（1~3；4层开启跨大陆全卷加成） */
+  readonly requiredPavilionLevel?: number;
+  /** 是否为大陆通关免费纪念碑 */
+  readonly isMonument?: boolean;
+  /** 是否必须放置在主岛海陆衔接处（海岸浅滩） */
+  readonly requiresCoastline?: boolean;
+  /** 是否为主岛预生成核心建筑（可移动，不可拆除） */
+  readonly isPrebuiltCore?: boolean;
 }
 
+const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
+  {
+    moduleCode: 'civ_clockwork_beacon',
+    moduleType: 'light',
+    label: '黄铜齿轮灯塔',
+    shortLabel: '齿轮灯塔',
+    description: '黄铜齿轮风大陆灯塔图纸：发条信号灯柱与蒸汽铜罩（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/clockwork-beacon.png',
+    cost: { aether: 38, stardust: 24, obsidian: 12 },
+    emitsLight: 'warm',
+    visualScale: 1.05,
+    requiredCivStyle: 'clockwork',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_arcane_beacon',
+    moduleType: 'light',
+    label: '秘法紫晶灯塔',
+    shortLabel: '紫晶灯塔',
+    description: '秘法浮空风大陆灯塔图纸：悬空紫晶与星纹灯柱（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/arcane-beacon.png',
+    cost: { aether: 38, stardust: 28, obsidian: 10 },
+    emitsLight: 'cyan',
+    visualScale: 1.05,
+    requiredCivStyle: 'arcane',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_oriental_beacon',
+    moduleType: 'light',
+    label: '东方琉璃灯楼',
+    shortLabel: '琉璃灯楼',
+    description: '东方古建筑风大陆灯塔图纸：朱柱飞檐与暖黄宫灯（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/oriental-beacon.png',
+    cost: { aether: 38, stardust: 26, obsidian: 12 },
+    emitsLight: 'warm',
+    visualScale: 1.05,
+    requiredCivStyle: 'oriental',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_cyber_beacon',
+    moduleType: 'light',
+    label: '赛博全息信标',
+    shortLabel: '全息信标',
+    description: '赛博电路风大陆灯塔图纸：霓虹光束阵列信号塔（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/cyber-beacon.png',
+    cost: { aether: 42, stardust: 24, obsidian: 14 },
+    emitsLight: 'cyan',
+    visualScale: 1.05,
+    requiredCivStyle: 'cyber',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_classical_beacon',
+    moduleType: 'light',
+    label: '古典大理石火炬台',
+    shortLabel: '白石火炬',
+    description: '古典大理石风大陆灯塔图纸：科林斯柱火盆与星火（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/classical-beacon.png',
+    cost: { aether: 38, stardust: 24, obsidian: 12 },
+    emitsLight: 'warm',
+    visualScale: 1.05,
+    requiredCivStyle: 'classical',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_abyssal_beacon',
+    moduleType: 'light',
+    label: '深渊荧光水母灯',
+    shortLabel: '荧光潮灯',
+    description: '深渊荧光风大陆灯塔图纸：深海珊瑚与青绿发光珠（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/abyssal-beacon.png',
+    cost: { aether: 38, stardust: 28, obsidian: 10 },
+    emitsLight: 'emerald',
+    visualScale: 1.05,
+    requiredCivStyle: 'abyssal',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_orbital_beacon',
+    moduleType: 'light',
+    label: '星环轨道信标塔',
+    shortLabel: '轨道信标',
+    description: '星环轨道风大陆灯塔图纸：微重力环与深空信标（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/orbital-beacon.png',
+    cost: { aether: 44, stardust: 26, obsidian: 15 },
+    emitsLight: 'cyan',
+    visualScale: 1.05,
+    requiredCivStyle: 'orbital',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+  {
+    moduleCode: 'civ_nordic_beacon',
+    moduleType: 'light',
+    label: '北欧符文烽火台',
+    shortLabel: '符文烽火',
+    description: '北欧秘境巨石风大陆灯塔图纸：冰蓝卢恩石柱与暖火（藏经阁 ≥ 1 层可解锁）。',
+    previewPath: '/assets/civs/nordic-beacon.png',
+    cost: { aether: 36, stardust: 22, obsidian: 18 },
+    emitsLight: 'cyan',
+    visualScale: 1.05,
+    requiredCivStyle: 'nordic',
+    civTier: 'beacon',
+    requiredPavilionLevel: 1,
+  },
+];
+
+const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
+  {
+    moduleCode: 'civ_clockwork_city',
+    moduleType: 'structure',
+    label: '黄铜齿轮钟楼城',
+    shortLabel: '齿轮钟城',
+    description: '黄铜齿轮风大陆城邦图纸：多层蒸汽钟楼与铜穹大厅（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/clockwork-city.png',
+    cost: { aether: 62, stardust: 38, obsidian: 24 },
+    emitsLight: 'warm',
+    visualScale: 1.2,
+    requiredCivStyle: 'clockwork',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_arcane_city',
+    moduleType: 'structure',
+    label: '秘法奥术学院',
+    shortLabel: '奥术学院',
+    description: '秘法浮空风大陆城邦图纸：浮石穹殿与星晶高塔（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/arcane-city.png',
+    cost: { aether: 62, stardust: 44, obsidian: 20 },
+    emitsLight: 'cyan',
+    visualScale: 1.2,
+    requiredCivStyle: 'arcane',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_oriental_city',
+    moduleType: 'structure',
+    label: '东方朱墙书院',
+    shortLabel: '朱墙书院',
+    description: '东方古建筑风大陆城邦图纸：重檐青瓦与庭院回廊（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/oriental-city.png',
+    cost: { aether: 62, stardust: 40, obsidian: 24 },
+    emitsLight: 'warm',
+    visualScale: 1.2,
+    requiredCivStyle: 'oriental',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_cyber_city',
+    moduleType: 'structure',
+    label: '赛博数据枢纽',
+    shortLabel: '数据枢纽',
+    description: '赛博电路风大陆城邦图纸：霓虹光幕与算力核心楼（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/cyber-city.png',
+    cost: { aether: 68, stardust: 40, obsidian: 26 },
+    emitsLight: 'cyan',
+    visualScale: 1.2,
+    requiredCivStyle: 'cyber',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_classical_city',
+    moduleType: 'structure',
+    label: '古典雅典柱廊殿',
+    shortLabel: '柱廊圣殿',
+    description: '古典大理石风大陆城邦图纸：白石三角山墙与露天剧场（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/classical-city.png',
+    cost: { aether: 62, stardust: 40, obsidian: 24 },
+    emitsLight: 'warm',
+    visualScale: 1.2,
+    requiredCivStyle: 'classical',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_abyssal_city',
+    moduleType: 'structure',
+    label: '深渊贝壳珊瑚宫',
+    shortLabel: '珊瑚潮宫',
+    description: '深渊荧光风大陆城邦图纸：珍珠贝壳穹顶与荧光海藻（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/abyssal-city.png',
+    cost: { aether: 62, stardust: 44, obsidian: 20 },
+    emitsLight: 'emerald',
+    visualScale: 1.2,
+    requiredCivStyle: 'abyssal',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_orbital_city',
+    moduleType: 'structure',
+    label: '星环居住穹顶',
+    shortLabel: '轨道穹顶',
+    description: '星环轨道风大陆城邦图纸：钛白生态舱与重力环港（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/orbital-city.png',
+    cost: { aether: 70, stardust: 44, obsidian: 30 },
+    emitsLight: 'cyan',
+    visualScale: 1.2,
+    requiredCivStyle: 'orbital',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+  {
+    moduleCode: 'civ_nordic_city',
+    moduleType: 'structure',
+    label: '北欧巨木长厅',
+    shortLabel: '巨木长厅',
+    description: '北欧秘境巨石风大陆城邦图纸：原木雕花长屋与符文石基（藏经阁 ≥ 2 层可解锁）。',
+    previewPath: '/assets/civs/nordic-city.png',
+    cost: { aether: 58, stardust: 36, obsidian: 34 },
+    emitsLight: 'warm',
+    visualScale: 1.2,
+    requiredCivStyle: 'nordic',
+    civTier: 'city',
+    requiredPavilionLevel: 2,
+  },
+];
+
+const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
+  {
+    moduleCode: 'civ_clockwork_foundry',
+    moduleType: 'wonder',
+    label: '黄铜齿轮工坊',
+    shortLabel: '齿轮工坊',
+    description: '黄铜齿轮风大陆奇观图纸：精密齿轮穹顶与蒸汽锻炉（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/clockwork-wonder.png',
+    cost: { aether: 85, stardust: 48, obsidian: 36 },
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    requiredCivStyle: 'clockwork',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_arcane_spire',
+    moduleType: 'wonder',
+    label: '秘法浮空星塔',
+    shortLabel: '秘法星塔',
+    description: '秘法浮空风大陆奇观图纸：悬浮紫晶与奥术星环尖塔（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/arcane-wonder.png',
+    cost: { aether: 85, stardust: 60, obsidian: 30 },
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    requiredCivStyle: 'arcane',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_oriental_sanctuary',
+    moduleType: 'wonder',
+    label: '东方飞檐星阁',
+    shortLabel: '飞檐星阁',
+    description: '东方古建筑风大陆奇观图纸：重檐琉璃高阁（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/oriental-wonder.png',
+    cost: { aether: 85, stardust: 55, obsidian: 36 },
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    requiredCivStyle: 'oriental',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_cyber_matrix',
+    moduleType: 'wonder',
+    label: '赛博全息算力塔',
+    shortLabel: '全息塔',
+    description: '赛博电路风大陆奇观图纸：霓虹光路与全息星核方碑（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/cyber-wonder.png',
+    cost: { aether: 92, stardust: 55, obsidian: 36 },
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    requiredCivStyle: 'cyber',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_classical_pantheon',
+    moduleType: 'wonder',
+    label: '古典大理石学园',
+    shortLabel: '大理石殿',
+    description: '古典大理石风大陆奇观图纸：雪白柱廊与星辉神庙穹顶（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/classical-wonder.png',
+    cost: { aether: 85, stardust: 55, obsidian: 36 },
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    requiredCivStyle: 'classical',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_abyssal_sanctum',
+    moduleType: 'wonder',
+    label: '深渊荧光潮汐亭',
+    shortLabel: '荧光潮亭',
+    description: '深渊荧光风大陆奇观图纸：深海发光珊瑚与幽蓝水母尖顶（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/abyssal-wonder.png',
+    cost: { aether: 85, stardust: 60, obsidian: 30 },
+    emitsLight: 'emerald',
+    visualScale: 1.35,
+    requiredCivStyle: 'abyssal',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_orbital_array',
+    moduleType: 'wonder',
+    label: '星环轨道观星站',
+    shortLabel: '轨道星站',
+    description: '星环轨道风大陆奇观图纸：环形重力盘与深空射电阵列（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/orbital-wonder.png',
+    cost: { aether: 100, stardust: 62, obsidian: 45 },
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    requiredCivStyle: 'orbital',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+  {
+    moduleCode: 'civ_nordic_megalith',
+    moduleType: 'wonder',
+    label: '北欧符文巨石阵',
+    shortLabel: '符文石阵',
+    description: '北欧秘境巨石风大陆奇观图纸：铭刻微光卢恩符文的极北圣石（藏经阁 ≥ 3 层可解锁）。',
+    previewPath: '/assets/civs/nordic-wonder.png',
+    cost: { aether: 80, stardust: 48, obsidian: 52 },
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    requiredCivStyle: 'nordic',
+    civTier: 'wonder',
+    requiredPavilionLevel: 3,
+  },
+];
+
+export const CONTINENT_MONUMENT_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
+  {
+    moduleCode: 'monument_clockwork',
+    moduleType: 'wonder',
+    label: '黄铜齿轮通关纪念碑',
+    shortLabel: '齿轮纪念碑',
+    description: '【通关免费纪念碑】通关任意黄铜齿轮风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/clockwork-monument.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'clockwork',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_arcane',
+    moduleType: 'wonder',
+    label: '秘法紫晶通关纪念碑',
+    shortLabel: '秘法纪念碑',
+    description: '【通关免费纪念碑】通关任意秘法浮空风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/arcane-monument.png',
+    cost: {},
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'arcane',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_oriental',
+    moduleType: 'wonder',
+    label: '东方琉璃御碑亭',
+    shortLabel: '东方纪念碑',
+    description: '【通关免费纪念碑】通关任意东方古建筑风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/oriental-monument.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'oriental',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_cyber',
+    moduleType: 'wonder',
+    label: '赛博全息纪元方碑',
+    shortLabel: '赛博纪念碑',
+    description: '【通关免费纪念碑】通关任意赛博电路风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/cyber-monument.png',
+    cost: {},
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'cyber',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_classical',
+    moduleType: 'wonder',
+    label: '古典大理石凯旋门',
+    shortLabel: '古典凯旋门',
+    description: '【通关免费纪念碑】通关任意古典大理石风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/classical-monument.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'classical',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_abyssal',
+    moduleType: 'wonder',
+    label: '深渊潮汐圣碑',
+    shortLabel: '深渊纪念碑',
+    description: '【通关免费纪念碑】通关任意深渊荧光风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/abyssal-monument.png',
+    cost: {},
+    emitsLight: 'emerald',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'abyssal',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_orbital',
+    moduleType: 'wonder',
+    label: '星环星轨纪念碑',
+    shortLabel: '轨道纪念碑',
+    description: '【通关免费纪念碑】通关任意星环轨道风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/orbital-monument.png',
+    cost: {},
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'orbital',
+    civTier: 'monument',
+    isMonument: true,
+  },
+  {
+    moduleCode: 'monument_nordic',
+    moduleType: 'wonder',
+    label: '北欧卢恩巨石纪念碑',
+    shortLabel: '北欧纪念碑',
+    description: '【通关免费纪念碑】通关任意北欧秘境巨石风大陆解锁，无需消耗材料，点击铭刻通关日期与荣耀！',
+    previewPath: '/assets/civs/nordic-monument.png',
+    cost: {},
+    emitsLight: 'cyan',
+    visualScale: 1.35,
+    functionalKind: 'monument',
+    functionBadge: '大陆通关纪念碑 · 免费建造',
+    requiredCivStyle: 'nordic',
+    civTier: 'monument',
+    isMonument: true,
+  },
+];
+
 /**
- * Homeland 模块化沙盒建造图鉴（基础构件 + 五大特殊功能建筑 + 八大文明风格解锁建筑）
+ * Homeland 模块化沙盒建造图鉴（基础构件 + 六大特殊功能建筑 + 主岛新奇建筑 + 24 张文明图纸 + 8 座通关免费纪念碑）
  */
 export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
   // ==================== 基础道路与城墙 ====================
+  {
+    moduleCode: 'road_dirt_path',
+    moduleType: 'road',
+    label: '黄土小径',
+    shortLabel: '黄土小径',
+    description: '温暖的黄土泥路小径，边缘与草地自然羽化过渡；支持链式铺设，连接段按长度计费。',
+    previewPath: '/assets/sprites/build-dirt-path.png',
+    cost: { aether: 6 },
+    linkUnitCost: { aether: 4 },
+    autoTile: 'road',
+  },
   {
     moduleCode: 'road_glow_stone',
     moduleType: 'road',
     label: '发光石板路',
     shortLabel: '石板路',
-    description: '手绘石板路径，支持链式连接，夜晚透出柔和以太微光。',
+    description: '手绘石板路径，支持链式连接（连接段按长度计费），夜晚透出柔和以太微光。',
     previewPath: '/assets/sprites/build-road.png',
     cost: { aether: 15 },
+    linkUnitCost: { aether: 8 },
     autoTile: 'road',
     emitsLight: 'cyan',
   },
@@ -56,9 +579,10 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     moduleType: 'road',
     label: '悬浮光轨',
     shortLabel: '浮光轨',
-    description: '高阶以太光轨路径，支持链式连通，夜晚流淌柔和星芒。',
+    description: '高阶以太光轨路径，支持链式连通（连接段按长度计费），夜晚流淌柔和星芒。',
     previewPath: '/assets/sprites/build-rail.png',
     cost: { aether: 25, stardust: 12 },
+    linkUnitCost: { aether: 12, stardust: 6 },
     autoTile: 'road',
     emitsLight: 'cyan',
   },
@@ -67,13 +591,42 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     moduleType: 'wall',
     label: '黑曜石城墙',
     shortLabel: '黑曜墙',
-    description: '将专注格挡的黑曜石筑成连贯防线，支持链式转角与单段拆除。',
+    description: '将专注格挡的黑曜石筑成连贯防线，连接段按长度计费，支持单段拆除并全额返还。',
     previewPath: '/assets/sprites/build-wall.png',
     cost: { obsidian: 18 },
+    linkUnitCost: { obsidian: 10 },
     autoTile: 'wall',
   },
 
-  // ==================== 五大特殊功能建筑 ====================
+  // ==================== 七大特殊功能建筑 ====================
+  {
+    moduleCode: 'wonder_citizen_hall',
+    moduleType: 'wonder',
+    label: '拓荒驿馆',
+    shortLabel: '拓荒驿馆',
+    description: '【居民中心】消耗资源招募在主岛自然漫步生活的居民！建造其他大陆城邦/文明建筑可进一步提升人口上限。',
+    previewPath: '/assets/sprites/build-citizen-hall.png',
+    cost: { aether: 70, stardust: 38, obsidian: 20 },
+    emitsLight: 'warm',
+    visualScale: 1.32,
+    functionalKind: 'citizen_hall',
+    functionBadge: '居民招募 · 人口上限管理',
+  },
+  {
+    moduleCode: 'wonder_harbor_dock',
+    moduleType: 'wonder',
+    label: '星海船坞',
+    shortLabel: '星海船坞',
+    description: '【习惯航海志】预生成海港建筑，可移至主岛任意海陆衔接处（探索者帆船自动跟随），点击查阅每日习惯完成记录！',
+    previewPath: '/assets/sprites/build-harbor-dock.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'harbor_dock',
+    functionBadge: '习惯完成志 · 帆船母港',
+    requiresCoastline: true,
+    isPrebuiltCore: true,
+  },
   {
     moduleCode: 'wonder_museum',
     moduleType: 'wonder',
@@ -86,6 +639,32 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     visualScale: 2,
     functionalKind: 'museum',
     functionBadge: '博物馆 · 展区与摄影',
+  },
+  {
+    moduleCode: 'wonder_observatory',
+    moduleType: 'wonder',
+    label: '星穹观象台',
+    shortLabel: '观象台',
+    description: '【拓荒编年史】深度总览全宇宙探索统计、各大陆进度、习惯热力与每日随机顿悟记忆回响！',
+    previewPath: '/assets/sprites/build-wonder.png',
+    cost: { aether: 100, stardust: 60, obsidian: 40 },
+    emitsLight: 'warm',
+    visualScale: 1.5,
+    functionalKind: 'observatory',
+    functionBadge: '拓荒编年史 · 顿悟回响',
+  },
+  {
+    moduleCode: 'structure_oriental_pavilion',
+    moduleType: 'structure',
+    label: '东方蓝图藏经阁',
+    shortLabel: '藏经阁',
+    description: '【文明图鉴】可叠建 1～4 层！层数越高解锁的可掉落文明图纸越多（1层灯塔 / 2层城邦 / 3层奇观 / 4层全卷加成）。',
+    previewPath: '/assets/sprites/build-pavilion.png',
+    cost: { aether: 55, stardust: 36 },
+    stackable: true,
+    emitsLight: 'warm',
+    functionalKind: 'blueprint_codex',
+    functionBadge: '藏经阁 · 叠高解锁全套图纸',
   },
   {
     moduleCode: 'structure_scholar_cabin',
@@ -113,31 +692,40 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     functionalKind: 'alchemy',
     functionBadge: '资源互换工坊',
   },
+
+  // ==================== 主岛新奇特色建筑（想象力扩展） ====================
   {
-    moduleCode: 'structure_oriental_pavilion',
+    moduleCode: 'structure_windmill_mill',
     moduleType: 'structure',
-    label: '东方蓝图藏经阁',
-    shortLabel: '藏经阁',
-    description: '【文明图鉴】可叠建多层飞檐楼阁，查阅 8 大文明风格建筑图纸的收集与解锁线索。',
-    previewPath: '/assets/sprites/build-pavilion.png',
-    cost: { aether: 55, stardust: 36 },
-    stackable: true,
+    label: '星风磨坊工坊',
+    shortLabel: '风车工坊',
+    description: '绘本风石木风车工坊，白帆随海风轻转，为主岛田园增添鲜活生机。',
+    previewPath: '/assets/sprites/build-windmill.png',
+    cost: { aether: 50, stardust: 28 },
     emitsLight: 'warm',
-    functionalKind: 'blueprint_codex',
-    functionBadge: '文明图纸图鉴',
+    visualScale: 1.22,
   },
   {
-    moduleCode: 'wonder_observatory',
-    moduleType: 'wonder',
-    label: '星穹观象台',
-    shortLabel: '观象台',
-    description: '【星象回顾】汇总全宇宙探索星象报告，并可每日随机重温一条过往顿悟笔记（间隔记忆）！',
-    previewPath: '/assets/sprites/build-wonder.png',
-    cost: { aether: 100, stardust: 60, obsidian: 40 },
+    moduleCode: 'structure_balloon_mooring',
+    moduleType: 'structure',
+    label: '热气球系泊塔',
+    shortLabel: '热气球塔',
+    description: '木石黄铜系泊高台与晴空蓝金热气球，象征随时可以再次起航的好奇心。',
+    previewPath: '/assets/sprites/build-balloon-tower.png',
+    cost: { aether: 65, stardust: 40, obsidian: 15 },
     emitsLight: 'warm',
-    visualScale: 1.5,
-    functionalKind: 'observatory',
-    functionBadge: '星象报告与顿悟回响',
+    visualScale: 1.28,
+  },
+  {
+    moduleCode: 'structure_treehouse_study',
+    moduleType: 'structure',
+    label: '林间树屋书斋',
+    shortLabel: '树屋书斋',
+    description: '栖息于百年古橡树冠中的秘密木屋书房，挂着一盏永不熄灭的温暖提灯。',
+    previewPath: '/assets/sprites/build-treehouse.png',
+    cost: { aether: 58, stardust: 38 },
+    emitsLight: 'warm',
+    visualScale: 1.28,
   },
 
   // ==================== 景观植被与光源 ====================
@@ -152,6 +740,38 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     emitsLight: 'emerald',
   },
   {
+    moduleCode: 'nature_sakura_arbor',
+    moduleType: 'nature',
+    label: '樱花花架亭',
+    shortLabel: '樱花亭',
+    description: '爬满繁茂落樱的曲线木花架，檐下悬挂两盏暖橙纸灯笼，适合点缀海湾小径。',
+    previewPath: '/assets/sprites/build-sakura-arbor.png',
+    cost: { aether: 35, stardust: 28 },
+    emitsLight: 'warm',
+    visualScale: 1.15,
+  },
+  {
+    moduleCode: 'nature_starlight_fountain',
+    moduleType: 'nature',
+    label: '星泉许愿池',
+    shortLabel: '星泉池',
+    description: '雕花砂岩圆池盛满发光以太碧泉，中央矗立黄铜浑天星仪。',
+    previewPath: '/assets/sprites/build-fountain.png',
+    cost: { aether: 45, stardust: 32 },
+    emitsLight: 'cyan',
+    visualScale: 1.12,
+  },
+  {
+    moduleCode: 'nature_sundial_plaza',
+    moduleType: 'nature',
+    label: '日晷花园广场',
+    shortLabel: '日晷广场',
+    description: '八角手绘石砖与古铜天文日晷，角落丛生野花，镌刻流逝的专注时光。',
+    previewPath: '/assets/sprites/build-sundial.png',
+    cost: { aether: 36, stardust: 24, obsidian: 12 },
+    visualScale: 1.12,
+  },
+  {
     moduleCode: 'light_firefly_lantern',
     moduleType: 'light',
     label: '萤火虫石灯笼',
@@ -162,99 +782,33 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     emitsLight: 'warm',
     visualScale: 0.5,
   },
+  {
+    moduleCode: 'light_hearth_camp',
+    moduleType: 'light',
+    label: '篝火露营地',
+    shortLabel: '露营篝火',
+    description: '温暖的帆布探险帐篷、噼啪作响的石圈篝火与黄铜水壶，守护每个夜晚。',
+    previewPath: '/assets/sprites/build-hearth-camp.png',
+    cost: { aether: 30, stardust: 20, obsidian: 10 },
+    emitsLight: 'warm',
+    visualScale: 1.1,
+  },
 
-  // ==================== 八大文明风格专属解锁建筑（探索对应大陆获得图纸） ====================
-  {
-    moduleCode: 'civ_clockwork_foundry',
-    moduleType: 'wonder',
-    label: '黄铜齿轮工坊',
-    shortLabel: '齿轮工坊',
-    description: '黄铜齿轮风大陆专属图纸：精密齿轮穹顶与蒸汽锻炉，探索黄铜齿轮风大陆解锁。',
-    previewPath: '/assets/civs/clockwork-wonder.png',
-    cost: { aether: 85, stardust: 48, obsidian: 36 },
-    emitsLight: 'warm',
-    requiredCivStyle: 'clockwork',
-  },
-  {
-    moduleCode: 'civ_arcane_spire',
-    moduleType: 'wonder',
-    label: '秘法浮空星塔',
-    shortLabel: '秘法星塔',
-    description: '秘法浮空风大陆专属图纸：悬浮紫晶与奥术星环尖塔，探索秘法浮空风大陆解锁。',
-    previewPath: '/assets/civs/arcane-wonder.png',
-    cost: { aether: 85, stardust: 60, obsidian: 30 },
-    emitsLight: 'cyan',
-    requiredCivStyle: 'arcane',
-  },
-  {
-    moduleCode: 'civ_oriental_sanctuary',
-    moduleType: 'wonder',
-    label: '东方飞檐星阁',
-    shortLabel: '飞檐星阁',
-    description: '东方古建筑风大陆专属图纸：重檐琉璃高阁，探索东方古建筑风大陆解锁。',
-    previewPath: '/assets/civs/oriental-wonder.png',
-    cost: { aether: 85, stardust: 55, obsidian: 36 },
-    emitsLight: 'warm',
-    requiredCivStyle: 'oriental',
-  },
-  {
-    moduleCode: 'civ_cyber_matrix',
-    moduleType: 'wonder',
-    label: '赛博全息算力塔',
-    shortLabel: '全息塔',
-    description: '赛博电路风大陆专属图纸：霓虹光路与全息星核方碑，探索赛博电路风大陆解锁。',
-    previewPath: '/assets/civs/cyber-wonder.png',
-    cost: { aether: 92, stardust: 55, obsidian: 36 },
-    emitsLight: 'cyan',
-    requiredCivStyle: 'cyber',
-  },
-  {
-    moduleCode: 'civ_classical_pantheon',
-    moduleType: 'wonder',
-    label: '古典大理石学园',
-    shortLabel: '大理石殿',
-    description: '古典大理石风大陆专属图纸：雪白柱廊与星辉神庙穹顶，探索古典大理石风大陆解锁。',
-    previewPath: '/assets/civs/classical-wonder.png',
-    cost: { aether: 85, stardust: 55, obsidian: 36 },
-    emitsLight: 'warm',
-    requiredCivStyle: 'classical',
-  },
-  {
-    moduleCode: 'civ_abyssal_sanctum',
-    moduleType: 'wonder',
-    label: '深渊荧光潮汐亭',
-    shortLabel: '荧光潮亭',
-    description: '深渊荧光风大陆专属图纸：深海发光珊瑚与幽蓝水母尖顶，探索深渊荧光风大陆解锁。',
-    previewPath: '/assets/civs/abyssal-wonder.png',
-    cost: { aether: 85, stardust: 60, obsidian: 30 },
-    emitsLight: 'emerald',
-    requiredCivStyle: 'abyssal',
-  },
-  {
-    moduleCode: 'civ_orbital_array',
-    moduleType: 'wonder',
-    label: '星环轨道观星站',
-    shortLabel: '轨道星站',
-    description: '星环轨道风大陆专属图纸：环形重力盘与深空射电阵列，探索星环轨道风大陆解锁。',
-    previewPath: '/assets/civs/orbital-wonder.png',
-    cost: { aether: 100, stardust: 62, obsidian: 45 },
-    emitsLight: 'cyan',
-    requiredCivStyle: 'orbital',
-  },
-  {
-    moduleCode: 'civ_nordic_megalith',
-    moduleType: 'wonder',
-    label: '北欧符文巨石阵',
-    shortLabel: '符文石阵',
-    description: '北欧秘境巨石风大陆专属图纸：铭刻微光卢恩符文的极北圣石，探索北欧巨石风大陆解锁。',
-    previewPath: '/assets/civs/nordic-wonder.png',
-    cost: { aether: 80, stardust: 48, obsidian: 52 },
-    emitsLight: 'cyan',
-    requiredCivStyle: 'nordic',
-  },
+  // ==================== 八大文明 × 三类建筑图纸（24 张，随藏经阁高度分阶解锁） ====================
+  ...CIV_BEACON_BLUEPRINTS,
+  ...CIV_CITY_BLUEPRINTS,
+  ...CIV_WONDER_BLUEPRINTS,
+
+  // ==================== 八大文明大陆通关免费纪念碑（8 座） ====================
+  ...CONTINENT_MONUMENT_BLUEPRINTS,
 ];
 
+/** 24 张可通过探索大陆与远航解锁的文明建筑图纸（灯塔/城邦/奇观） */
 export const CIVILIZATION_BLUEPRINTS: readonly BuildingBlueprintDef[] =
+  BUILDING_CATALOG.filter((item) => Boolean(item.requiredCivStyle) && !item.isMonument);
+
+/** 全部 32 张文明关联建筑（含 24 张文明图纸 + 8 座通关纪念碑） */
+export const ALL_CIV_AND_MONUMENT_BLUEPRINTS: readonly BuildingBlueprintDef[] =
   BUILDING_CATALOG.filter((item) => Boolean(item.requiredCivStyle));
 
 export function getBlueprintDef(moduleCode: string): BuildingBlueprintDef | undefined {
@@ -266,16 +820,61 @@ export function getBuildingVisualScale(moduleCode: string): number {
   return getBlueprintDef(moduleCode)?.visualScale ?? 1;
 }
 
+/** 获取主岛当前「东方蓝图藏经阁」的最高堆叠层数（未建造时返回 0；1~4 层分别对应不同图纸掉落权限） */
+export function getMaxPavilionLevel(buildings: readonly HomelandBuilding[]): number {
+  let maxLvl = 0;
+  for (const b of buildings) {
+    if (!b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'structure_oriental_pavilion') {
+      maxLvl = Math.max(maxLvl, Math.max(1, b.stackLevel));
+    }
+  }
+  return maxLvl;
+}
+
+/** 根据当前藏经阁层数，返回可掉落的文明图纸阶位上限（0~1层=灯塔，2层=灯塔+城邦，3~4层=灯塔+城邦+奇观） */
+export function getPavilionUnlockTier(pavilionLevel: number): number {
+  return Math.max(1, Math.min(4, pavilionLevel));
+}
+
+/** 获取某文明风格在当前藏经阁层数下，可参与掉落的全部文明图纸列表（按灯塔 → 城邦 → 奇观顺序） */
+export function getCivBlueprintsForStyle(
+  style: CivilizationStyle,
+  maxPavilionTier: number = 3,
+): readonly BuildingBlueprintDef[] {
+  return CIVILIZATION_BLUEPRINTS.filter(
+    (item) =>
+      item.requiredCivStyle === style &&
+      (item.requiredPavilionLevel ?? 1) <= Math.max(1, maxPavilionTier),
+  );
+}
+
+/** 获取指定文明风格的大陆通关免费纪念碑定义 */
+export function getMonumentBlueprintForStyle(
+  style: CivilizationStyle,
+): BuildingBlueprintDef | undefined {
+  return CONTINENT_MONUMENT_BLUEPRINTS.find((item) => item.requiredCivStyle === style);
+}
+
 export function getCivBlueprintForStyle(
   style: CivilizationStyle,
 ): BuildingBlueprintDef | undefined {
-  return BUILDING_CATALOG.find((item) => item.requiredCivStyle === style);
+  return CIV_WONDER_BLUEPRINTS.find((item) => item.requiredCivStyle === style);
 }
 
 export function isBlueprintUnlocked(
   def: BuildingBlueprintDef,
   unlockedBlueprints: readonly UnlockedBlueprint[],
+  clearedContinents?: readonly ClearedContinentRecord[],
 ): boolean {
+  if (def.isMonument) {
+    if (unlockedBlueprints.some((bp) => bp.moduleCode === def.moduleCode)) {
+      return true;
+    }
+    if (def.requiredCivStyle && clearedContinents) {
+      return clearedContinents.some((cc) => cc.civilizationStyle === def.requiredCivStyle);
+    }
+    return false;
+  }
   if (!def.requiredCivStyle) {
     return true;
   }
@@ -289,6 +888,318 @@ export function canAffordCost(
   return (
     resources.aether >= (cost.aether ?? 0) &&
     resources.stardust >= (cost.stardust ?? 0) &&
-    resources.obsidian >= (cost.obsidian ?? 0)
+    resources.obsidian >= (cost.obsidian ?? 0) &&
+    (resources.insightShards ?? 0) >= (cost.insightShards ?? 0)
   );
+}
+
+/** 合并两份资源花费（例如新建道路端点 + 连接段长度费） */
+export function mergeResourceCosts(
+  a: Readonly<Partial<ResourceInventory>>,
+  b: Readonly<Partial<ResourceInventory>>,
+): Readonly<Partial<ResourceInventory>> {
+  return {
+    aether: (a.aether ?? 0) + (b.aether ?? 0),
+    stardust: (a.stardust ?? 0) + (b.stardust ?? 0),
+    obsidian: (a.obsidian ?? 0) + (b.obsidian ?? 0),
+  };
+}
+
+/** 根据道路/城墙细分子蓝图与连接段像素长度计算连接段费用（每 LINK_SEGMENT_UNIT_PX 向上取整为 1 单位，最少 1 单位） */
+export function computeHomelandLinkCost(
+  moduleCode: string,
+  distancePx: number,
+): Readonly<Partial<ResourceInventory>> {
+  const def = getBlueprintDef(moduleCode);
+  const unit = def?.linkUnitCost ?? (def?.moduleType === 'wall' ? { obsidian: 10 } : { aether: 8 });
+  const units = Math.max(1, Math.ceil(Math.max(1, distancePx) / LINK_SEGMENT_UNIT_PX));
+  return {
+    aether: (unit.aether ?? 0) * units,
+    stardust: (unit.stardust ?? 0) * units,
+    obsidian: (unit.obsidian ?? 0) * units,
+  };
+}
+
+/** 格式化资源花费为简洁中文字符串（如 `18以太·6星尘`） */
+export function formatResourceCostShort(cost: Readonly<Partial<ResourceInventory>>): string {
+  const parts: string[] = [];
+  if (cost.aether) parts.push(`${cost.aether}以太`);
+  if (cost.stardust) parts.push(`${cost.stardust}星尘`);
+  if (cost.obsidian) parts.push(`${cost.obsidian}黑曜`);
+  if (cost.insightShards) parts.push(`${cost.insightShards}顿悟碎片`);
+  return parts.length > 0 ? parts.join('·') : '免费';
+}
+
+/** 获取单座建筑提供的人口上限加成（其他大陆城邦/文明建筑：城邦 +2，奇观 +3，灯塔 +1） */
+export function getBuildingPopulationBonus(def: BuildingBlueprintDef | undefined): number {
+  if (!def) return 0;
+  if (typeof def.populationCapBonus === 'number') {
+    return def.populationCapBonus;
+  }
+  if (def.requiredCivStyle && !def.isMonument) {
+    if (def.civTier === 'city') return 2;
+    if (def.civTier === 'wonder') return 3;
+    if (def.civTier === 'beacon') return 1;
+  }
+  return 0;
+}
+
+/** 计算当前母港的居民人口上限及明细 */
+export function computeHomelandPopulationCap(buildings: readonly HomelandBuilding[]): {
+  readonly baseCap: number;
+  readonly civBonus: number;
+  readonly totalCap: number;
+  readonly contributingCount: number;
+} {
+  let civBonus = 0;
+  let contributingCount = 0;
+  for (const b of buildings) {
+    if (b.isDeleted || b.locationId !== 'homeland') continue;
+    const bonus = getBuildingPopulationBonus(getBlueprintDef(b.moduleCode));
+    if (bonus > 0) {
+      civBonus += bonus;
+      contributingCount += 1;
+    }
+  }
+  return {
+    baseCap: BASE_POPULATION_CAP,
+    civBonus,
+    totalCap: BASE_POPULATION_CAP + civBonus,
+    contributingCount,
+  };
+}
+
+export interface CitizenOutfitMeta {
+  readonly id: CitizenOutfit;
+  readonly label: string;
+  readonly defaultRole: string;
+  readonly avatarPath: string;
+  /** 若绑定文明风格，则在主岛建成任意该文明风格的建筑/纪念碑后自动解锁 */
+  readonly requiredCivStyle?: CivilizationStyle;
+  readonly presetNames: readonly string[];
+}
+
+export const CITIZEN_OUTFIT_CATALOG: readonly CitizenOutfitMeta[] = [
+  {
+    id: 'scholar',
+    label: '星海学者',
+    defaultRole: '观星学徒',
+    avatarPath: '/assets/sprites/citizen-scholar-3.png',
+    presetNames: ['星野', '林岚', '云深', '知微'],
+  },
+  {
+    id: 'artisan',
+    label: '母港工匠',
+    defaultRole: '木石工匠',
+    avatarPath: '/assets/sprites/citizen-artisan-3.png',
+    presetNames: ['阿木', '石青', '南风', '陶然'],
+  },
+  {
+    id: 'botanist',
+    label: '草木旅人',
+    defaultRole: '草木学者',
+    avatarPath: '/assets/sprites/citizen-botanist-3.png',
+    presetNames: ['清露', '扶桑', '鹿鸣', '青禾'],
+  },
+  {
+    id: 'civ_clockwork',
+    label: '发条技师',
+    defaultRole: '齿轮匠师',
+    avatarPath: '/assets/sprites/citizen-civ_clockwork-3.png',
+    requiredCivStyle: 'clockwork',
+    presetNames: ['铜钟', '阿轮', '铁枢', '汽笛'],
+  },
+  {
+    id: 'civ_arcane',
+    label: '奥术星徒',
+    defaultRole: '秘法学徒',
+    avatarPath: '/assets/sprites/citizen-civ_arcane-3.png',
+    requiredCivStyle: 'arcane',
+    presetNames: ['紫曜', '星澜', '霜穹', '灵语'],
+  },
+  {
+    id: 'civ_oriental',
+    label: '青衫书生',
+    defaultRole: '东方墨客',
+    avatarPath: '/assets/sprites/citizen-civ_oriental-3.png',
+    requiredCivStyle: 'oriental',
+    presetNames: ['墨白', '竹轩', '听雨', '松风'],
+  },
+  {
+    id: 'civ_cyber',
+    label: '全息领航员',
+    defaultRole: '光路骇客',
+    avatarPath: '/assets/sprites/citizen-civ_cyber-3.png',
+    requiredCivStyle: 'cyber',
+    presetNames: ['零光', '脉冲', '霓岚', '讯影'],
+  },
+  {
+    id: 'civ_classical',
+    label: '桂冠哲人',
+    defaultRole: '柱廊学者',
+    avatarPath: '/assets/sprites/citizen-civ_classical-3.png',
+    requiredCivStyle: 'classical',
+    presetNames: ['雅颂', '晨光', '橄榄', '白石'],
+  },
+  {
+    id: 'civ_abyssal',
+    label: '潮汐采珠师',
+    defaultRole: '荧光旅人',
+    avatarPath: '/assets/sprites/citizen-civ_abyssal-3.png',
+    requiredCivStyle: 'abyssal',
+    presetNames: ['汐月', '珊瑚', '微澜', '珠贝'],
+  },
+  {
+    id: 'civ_orbital',
+    label: '轨道宇航员',
+    defaultRole: '星环航员',
+    avatarPath: '/assets/sprites/citizen-civ_orbital-3.png',
+    requiredCivStyle: 'orbital',
+    presetNames: ['航星', '天穹', '轨影', '星梭'],
+  },
+  {
+    id: 'civ_nordic',
+    label: '符文旅人',
+    defaultRole: '冰原行者',
+    avatarPath: '/assets/sprites/citizen-civ_nordic-3.png',
+    requiredCivStyle: 'nordic',
+    presetNames: ['雪松', '卢恩', '霜岚', '北辰'],
+  },
+];
+
+export function getCitizenOutfitMeta(outfit: CitizenOutfit): CitizenOutfitMeta {
+  return (
+    CITIZEN_OUTFIT_CATALOG.find((m) => m.id === outfit) ?? CITIZEN_OUTFIT_CATALOG[0]!
+  );
+}
+
+/**
+ * 获取当前主岛已解锁可招募的居民服饰集合：
+ * - 3 种基础母港服饰始终可用；
+ * - 在主岛建有任意某文明风格建筑（灯塔/城邦/奇观/通关纪念碑）时，自动解锁该文明专属移民外观！
+ */
+export function getUnlockedCitizenOutfits(
+  buildings: readonly HomelandBuilding[],
+): readonly CitizenOutfit[] {
+  const builtCivStyles = new Set<CivilizationStyle>();
+  for (const b of buildings) {
+    if (b.isDeleted || b.locationId !== 'homeland') continue;
+    const def = getBlueprintDef(b.moduleCode);
+    if (def?.requiredCivStyle) {
+      builtCivStyles.add(def.requiredCivStyle);
+    }
+  }
+  return CITIZEN_OUTFIT_CATALOG.filter(
+    (meta) => !meta.requiredCivStyle || builtCivStyles.has(meta.requiredCivStyle),
+  ).map((meta) => meta.id);
+}
+
+/** 根据居民经验值计算等级、学伴称号与升级进度 */
+export function getCitizenLevelInfo(rawExp: number | undefined): {
+  readonly exp: number;
+  readonly level: number;
+  readonly title: string;
+  readonly currentFloorExp: number;
+  readonly nextLevelExp: number;
+  readonly progressPct: number;
+} {
+  const exp = Math.max(0, Math.floor(rawExp ?? 0));
+  const thresholds = [0, 60, 150, 280, 450, 660, 900, 1180];
+  const titles = [
+    '初识学伴',
+    '见习同行者',
+    '星海伴读生',
+    '资深研学者',
+    '守塔大学士',
+    '星穹大贤者',
+    '群岛传奇伴侣',
+    '永恒星海学者',
+  ];
+
+  let level = 1;
+  let currentFloorExp = 0;
+  let nextLevelExp = 60;
+
+  for (let i = 1; i < thresholds.length; i += 1) {
+    if (exp >= thresholds[i]!) {
+      level = i + 1;
+      currentFloorExp = thresholds[i]!;
+      nextLevelExp = thresholds[i + 1] ?? thresholds[i]! + 260;
+    } else {
+      nextLevelExp = thresholds[i]!;
+      break;
+    }
+  }
+  if (level >= thresholds.length) {
+    const extraLevels = Math.floor((exp - thresholds[thresholds.length - 1]!) / 260);
+    level = thresholds.length + extraLevels;
+    currentFloorExp = thresholds[thresholds.length - 1]! + extraLevels * 260;
+    nextLevelExp = currentFloorExp + 260;
+  }
+
+  const span = Math.max(1, nextLevelExp - currentFloorExp);
+  const progressPct = Math.min(100, Math.max(0, Math.round(((exp - currentFloorExp) / span) * 100)));
+  const title = titles[Math.min(level - 1, titles.length - 1)]!;
+
+  return { exp, level, title, currentFloorExp, nextLevelExp, progressPct };
+}
+
+/** 根据居民亲密值计算默契阶位（1~5 颗心，永不衰减） */
+export function getCitizenAffinityInfo(rawAffinity: number | undefined): {
+  readonly affinity: number;
+  readonly tier: number;
+  readonly hearts: number;
+  readonly label: string;
+  readonly nextThreshold: number | null;
+  readonly progressPct: number;
+} {
+  const affinity = Math.max(0, Math.floor(rawAffinity ?? 0));
+  const tiers: readonly { readonly min: number; readonly label: string; readonly hearts: number }[] = [
+    { min: 0, label: '初遇之交', hearts: 1 },
+    { min: 25, label: '并肩同路', hearts: 2 },
+    { min: 70, label: '默契知己', hearts: 3 },
+    { min: 150, label: '星海挚友', hearts: 4 },
+    { min: 280, label: '灵魂共鸣', hearts: 5 },
+  ];
+
+  let idx = 0;
+  for (let i = 1; i < tiers.length; i += 1) {
+    if (affinity >= tiers[i]!.min) {
+      idx = i;
+    }
+  }
+  const curr = tiers[idx]!;
+  const next = tiers[idx + 1] ?? null;
+  const progressPct = next
+    ? Math.min(
+        100,
+        Math.max(0, Math.round(((affinity - curr.min) / Math.max(1, next.min - curr.min)) * 100)),
+      )
+    : 100;
+
+  return {
+    affinity,
+    tier: idx + 1,
+    hearts: curr.hearts,
+    label: curr.label,
+    nextThreshold: next ? next.min : null,
+    progressPct,
+  };
+}
+
+/** 计算一次专注会话为伴读伙伴带来的经验值与亲密值成长 */
+export function computeCompanionFocusGrowth(
+  elapsedSeconds: number,
+  ahaCount: number,
+  resolved: boolean,
+): { readonly earnedExp: number; readonly earnedAffinity: number } {
+  if (elapsedSeconds < 5) {
+    return { earnedExp: 0, earnedAffinity: 0 };
+  }
+  const mins = elapsedSeconds / 60;
+  const earnedExp =
+    Math.max(1, Math.round(mins * 2)) + ahaCount * 6 + (resolved ? 10 : 0);
+  const earnedAffinity =
+    Math.max(1, Math.round(mins * 0.85)) + ahaCount * 2 + (resolved ? 4 : 0);
+  return { earnedExp, earnedAffinity };
 }

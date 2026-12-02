@@ -50,7 +50,28 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
 
   const [filter, setFilter] = useState<'active' | 'urgent' | 'completed'>('active');
 
-  const sorted = useMemo(() => sortBountiesByUrgency(bounties), [bounties]);
+  const sorted = useMemo(() => {
+    const activeContinentIds = new Set(
+      continents.filter((c) => !c.isDeleted).map((c) => c.id),
+    );
+    const activeNodeIds = new Set(
+      nodes
+        .filter((n) => !n.isDeleted && activeContinentIds.has(n.continentId))
+        .map((n) => n.id),
+    );
+    const activeChapterIds = new Set(
+      chapters
+        .filter((ch) => !ch.isDeleted && activeContinentIds.has(ch.continentId))
+        .map((ch) => ch.id),
+    );
+    const validBounties = bounties.filter(
+      (b) =>
+        !b.isDeleted &&
+        ((Boolean(b.cityNodeId) && activeNodeIds.has(b.cityNodeId)) ||
+          (Boolean(b.chapterId) && activeChapterIds.has(b.chapterId!))),
+    );
+    return sortBountiesByUrgency(validBounties);
+  }, [bounties, continents, chapters, nodes]);
 
   if (!open) {
     return null;

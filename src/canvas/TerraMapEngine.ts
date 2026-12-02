@@ -1113,10 +1113,10 @@ export class TerraMapEngine {
     if (isExplored) {
       const biomeLabel = BIOME_META[ruin.biomeType].label;
       const plate = createNameplatePill(
-        ruin.opened ? `${ruin.title}（已开启）` : `✦ ${ruin.title} · 宝箱遗迹`,
+        ruin.opened ? `${ruin.title}（已开启）` : `✦ ${ruin.title} · 稀有宝箱`,
         ruin.opened ? 0x64748b : TERRA_PALETTE.amberGold,
         !ruin.opened,
-        ruin.opened ? biomeLabel : `${biomeLabel} · 点击开启宝箱`,
+        ruin.opened ? biomeLabel : `${biomeLabel} · 消耗 1 顿悟碎片开启`,
       );
       plate.position.set(0, 34);
       plate.alpha = ruin.opened ? 0.72 : 0.96;

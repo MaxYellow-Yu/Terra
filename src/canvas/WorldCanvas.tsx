@@ -43,6 +43,7 @@ export function WorldCanvas() {
   const pendingChapterToPlaceId = useWorldStore((s) => s.pendingChapterToPlaceId);
   const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
   const latestRuinLoot = useWorldStore((s) => s.latestRuinLoot);
+  const ruinFeedback = useWorldStore((s) => s.ruinFeedback);
 
   const setInteractionMode = useWorldStore((s) => s.setInteractionMode);
   const setBeaconDraftRadius = useWorldStore((s) => s.setBeaconDraftRadius);
@@ -55,6 +56,13 @@ export function WorldCanvas() {
   const clearPendingChapterToPlace = useWorldStore((s) => s.clearPendingChapterToPlace);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const clearRuinLootModal = useWorldStore((s) => s.clearRuinLootModal);
+  const clearRuinFeedback = useWorldStore((s) => s.clearRuinFeedback);
+
+  useEffect(() => {
+    if (!ruinFeedback) return;
+    const t = window.setTimeout(() => clearRuinFeedback(), 4500);
+    return () => window.clearTimeout(t);
+  }, [ruinFeedback, clearRuinFeedback]);
 
   const [pendingNode, setPendingNode] = useState<PendingNodeDraft | null>(null);
   const [nodeTitle, setNodeTitle] = useState('');
@@ -564,6 +572,13 @@ export function WorldCanvas() {
         </div>
       )}
 
+      {/* 大陆遗迹宝箱提示条（顿悟碎片不足或发掘稀有宝箱时显示） */}
+      {ruinFeedback && (
+        <div className="pointer-events-auto fixed left-1/2 top-16 z-40 max-w-[92vw] -translate-x-1/2 rounded-full border border-[#C084FC]/45 bg-[#120E24]/92 px-4 py-2 text-center text-xs font-medium text-[#F3E8FF] shadow-[0_10px_34px_rgba(0,0,0,0.65)] backdrop-blur-md">
+          {ruinFeedback}
+        </div>
+      )}
+
       {/* 古老遗迹宝箱开箱弹窗 */}
       {latestRuinLoot && (
         <div
@@ -584,7 +599,7 @@ export function WorldCanvas() {
             </div>
 
             <div className="mt-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#FCD34D]">
-              古老遗迹已开启 · {latestRuinLoot.ruinTitle}
+              古老遗迹已开启 · {latestRuinLoot.ruinTitle} · 已消耗 1 枚顿悟碎片
             </div>
             <h3 className="mt-1 flex items-center justify-center gap-1.5 text-base font-bold text-[#FEF3C7]">
               <Gift className="h-4 w-4 text-[#F59E0B]" />

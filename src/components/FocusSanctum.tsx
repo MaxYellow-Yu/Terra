@@ -6,17 +6,34 @@ import {
   EyeOff,
   Flame,
   Gift,
+  Heart,
   Lightbulb,
   Moon,
   ScrollText,
   Shield,
   Sparkles,
+  Star,
   Sun,
   X,
 } from 'lucide-react';
+import {
+  computeCompanionFocusGrowth,
+  getCitizenAffinityInfo,
+  getCitizenLevelInfo,
+  getCitizenOutfitMeta,
+} from '@/db/buildingCatalog';
 import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import type { FocusSettlementSummary } from '@/db/mockStore';
+
+const EMPTY_CITIZENS: readonly never[] = [];
+const COMPANION_FOCUS_WHISPERS: readonly string[] = [
+  '我在灯塔下安静陪着你，不必着急。',
+  '一步一步慢慢推演就好，我帮你看守星火。',
+  '专注时的星光特别温柔，继续保持这份节奏吧。',
+  '哪怕只是理清一个小念头，也很值得庆祝。',
+  '待会儿探索完，我们回主岛喝杯热茶吧。',
+];
 
 const TAKEOFF_SECONDS = 5 * 60; // 5 分钟无压起飞缓冲
 const RING_RADIUS = 108;
@@ -120,10 +137,17 @@ function BountyChestIllustration({ opened }: { readonly opened: boolean }) {
  */
 export function FocusSanctum() {
   const focusSession = useWorldStore((s) => s.focusSession);
+  const citizens = useWorldStore((s) => s.citizens ?? EMPTY_CITIZENS);
+  const studyCompanionId = useWorldStore((s) => s.studyCompanionId ?? null);
   const tickFocusSession = useWorldStore((s) => s.tickFocusSession);
   const captureFocusBrainDump = useWorldStore((s) => s.captureFocusBrainDump);
   const captureFocusAhaNote = useWorldStore((s) => s.captureFocusAhaNote);
   const settleFocusSession = useWorldStore((s) => s.settleFocusSession);
+
+  const studyCompanion = studyCompanionId
+    ? citizens.find((c) => c.id === studyCompanionId) ?? null
+    : null;
+  const [companionWhisperIdx, setCompanionWhisperIdx] = useState(0);
 
   const brainDumpInputRef = useRef<HTMLInputElement | null>(null);
   const ahaInputRef = useRef<HTMLInputElement | null>(null);
@@ -355,6 +379,35 @@ export function FocusSanctum() {
                 </div>
               )}
 
+              {bountyChestSummary.companionReport && (
+                <div className="flex items-center gap-3 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 p-3 text-left">
+                  <img
+                    src={getCitizenOutfitMeta(bountyChestSummary.companionReport.outfit).avatarPath}
+                    alt={bountyChestSummary.companionReport.citizenName}
+                    className="h-11 w-11 shrink-0 rounded-xl border border-[#F59E0B]/35 bg-[#070B16] object-contain p-0.5"
+                  />
+                  <div className="min-w-0 flex-1 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#FEF3C7]">
+                      <span>伴读伙伴「{bountyChestSummary.companionReport.citizenName}」</span>
+                      <span className="text-[#38BDF8]">
+                        +{bountyChestSummary.companionReport.earnedExp} 经验
+                      </span>
+                      <span className="text-rose-300">
+                        +{bountyChestSummary.companionReport.earnedAffinity} 亲密
+                      </span>
+                      {bountyChestSummary.companionReport.leveledUp && (
+                        <span className="rounded-full bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-bold text-[#070B16]">
+                          升至 Lv.{bountyChestSummary.companionReport.newLevel}！
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[#FDE68A]/80">
+                      “{bountyChestSummary.companionReport.encouragement}”
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -381,30 +434,64 @@ export function FocusSanctum() {
       return null;
     }
     return (
-      <div className="pointer-events-auto fixed bottom-22 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-[#38BDF8]/35 bg-[#0B1120]/92 px-4 py-2.5 text-xs text-[#F4EFE6] backdrop-blur-xl shadow-[0_12px_40px_rgba(0,0,0,0.6)]">
-        <Sparkles className="h-4 w-4 shrink-0 text-[#38BDF8]" />
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="font-medium">
-            {postExitToast.resolved
-              ? '探索圆满结算，灯塔已照亮迷雾'
-              : '已保存全部思考资产，祝你自由休息'}
-          </span>
-          <span className="text-[11px] text-[#38BDF8]">+{postExitToast.earnedAether} 以太</span>
-          <span className="text-[11px] text-[#F59E0B]">+{postExitToast.earnedStardust} 星尘</span>
-          <span className="text-[11px] text-slate-300">+{postExitToast.earnedObsidian} 黑曜石</span>
-          {postExitToast.ahaNotesAdded > 0 && (
-            <span className="text-[11px] text-[#FDE68A]">
-              新增 {postExitToast.ahaNotesAdded} 座塔周建筑
+      <div className="pointer-events-auto fixed bottom-22 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 flex-col gap-2 rounded-2xl border border-[#38BDF8]/35 bg-[#0B1120]/94 px-4 py-3 text-xs text-[#F4EFE6] backdrop-blur-xl shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
+        <div className="flex items-center gap-3">
+          <Sparkles className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-medium">
+              {postExitToast.resolved
+                ? '探索圆满结算，灯塔已照亮迷雾'
+                : '已保存全部思考资产，祝你自由休息'}
             </span>
-          )}
+            <span className="text-[11px] text-[#38BDF8]">+{postExitToast.earnedAether} 以太</span>
+            <span className="text-[11px] text-[#F59E0B]">+{postExitToast.earnedStardust} 星尘</span>
+            <span className="text-[11px] text-slate-300">+{postExitToast.earnedObsidian} 黑曜石</span>
+            {postExitToast.ahaNotesAdded > 0 && (
+              <span className="text-[11px] text-[#E9D5FF]">
+                +{postExitToast.ahaNotesAdded} 顿悟碎片 · 新增 {postExitToast.ahaNotesAdded} 座塔周建筑
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPostExitToast(null)}
+            className="ml-auto rounded p-0.5 text-[#F4EFE6]/50 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setPostExitToast(null)}
-          className="rounded p-0.5 text-[#F4EFE6]/50 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+
+        {postExitToast.companionReport && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-2">
+            <img
+              src={getCitizenOutfitMeta(postExitToast.companionReport.outfit).avatarPath}
+              alt={postExitToast.companionReport.citizenName}
+              className="h-9 w-9 shrink-0 rounded-lg border border-[#F59E0B]/35 bg-[#070B16] object-contain p-0.5"
+            />
+            <div className="min-w-0 flex-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-[#FEF3C7]">
+                  伴读「{postExitToast.companionReport.citizenName}」
+                </span>
+                <span className="font-mono text-[#38BDF8]">
+                  +{postExitToast.companionReport.earnedExp} EXP
+                </span>
+                <span className="inline-flex items-center gap-0.5 font-mono text-rose-300">
+                  <Heart className="h-2.5 w-2.5 fill-rose-400 text-rose-400" />
+                  +{postExitToast.companionReport.earnedAffinity} 亲密（{postExitToast.companionReport.affinityLabel}）
+                </span>
+                {postExitToast.companionReport.leveledUp && (
+                  <span className="rounded-full bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-bold text-[#070B16]">
+                    晋升 Lv.{postExitToast.companionReport.newLevel} {postExitToast.companionReport.levelTitle}！
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[10.5px] text-[#FDE68A]/85">
+                “{postExitToast.companionReport.encouragement}”
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -576,6 +663,61 @@ export function FocusSanctum() {
               {whisperBanner}
             </div>
           )}
+
+          {/* 专注伴读伙伴静谧陪伴卡片（实时预览本次累计成长，点击可轻换一句鼓励语） */}
+          {studyCompanion && (() => {
+            const cMeta = getCitizenOutfitMeta(studyCompanion.outfit);
+            const lvl = getCitizenLevelInfo(studyCompanion.exp);
+            const aff = getCitizenAffinityInfo(studyCompanion.affinity);
+            const liveGrowth = computeCompanionFocusGrowth(
+              focusSession.elapsedSeconds,
+              focusSession.pendingAhaNotes.length,
+              false,
+            );
+            const whisperText =
+              COMPANION_FOCUS_WHISPERS[companionWhisperIdx % COMPANION_FOCUS_WHISPERS.length]!;
+
+            return (
+              <button
+                type="button"
+                onClick={() => setCompanionWhisperIdx((v) => v + 1)}
+                title="点击听伴读伙伴轻声说一句话"
+                className="mt-1 flex max-w-md items-center gap-3 rounded-2xl border border-[#F59E0B]/28 bg-[#0D1426]/82 px-3.5 py-2 text-left backdrop-blur-xl transition hover:border-[#F59E0B]/50 hover:bg-[#111B33]/90"
+              >
+                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/35 bg-[#070B16] shadow-[0_0_16px_rgba(245,158,11,0.18)]">
+                  <img
+                    src={cMeta.avatarPath}
+                    alt={studyCompanion.name}
+                    className="h-10 w-10 object-contain"
+                  />
+                  <span className="absolute -bottom-1 -right-1 rounded-full bg-[#F59E0B] px-1 py-0.5 font-mono text-[8px] font-bold text-[#070B16]">
+                    Lv.{lvl.level}
+                  </span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="inline-flex items-center gap-0.5 font-semibold text-[#FEF3C7]">
+                      <Star className="h-2.5 w-2.5 fill-[#F59E0B] text-[#F59E0B]" />
+                      {studyCompanion.name}
+                    </span>
+                    <span className="text-[10px] text-[#7DD3FC]">{lvl.title}</span>
+                    <span className="inline-flex items-center gap-0.5 text-[10px] text-rose-300">
+                      <Heart className="h-2.5 w-2.5 fill-rose-400 text-rose-400" />
+                      {aff.affinity}
+                    </span>
+                    {liveGrowth.earnedExp > 0 && (
+                      <span className="rounded-full bg-emerald-500/18 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-300">
+                        本次 +{liveGrowth.earnedExp} EXP · +{liveGrowth.earnedAffinity} 亲密
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-[10.5px] text-[#F4EFE6]/68">
+                    “{whisperText}”
+                  </div>
+                </div>
+              </button>
+            );
+          })()}
         </div>
       </main>
 

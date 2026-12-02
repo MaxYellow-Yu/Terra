@@ -1,4 +1,4 @@
-import { Container, Graphics, Texture } from 'pixi.js';
+import { Container, Graphics, Sprite, Texture } from 'pixi.js';
 import type { HomelandBuilding } from '@/types/world';
 import {
   getBuildingWorldPosition,
@@ -551,6 +551,233 @@ export function createHandInkedWallSegment(
   return wrap;
 }
 
+let cachedDirtPathTexture: Texture | null = null;
+
+/**
+ * 在离屏 Canvas 上通过「统一实心路径遮罩 + 连续高斯羽化 + source-atop 水彩土粒」绘制黄土小径：
+ * - 全部小径节点与连段先合并为 100% 不透明的单一连续路径，彻底消除节点衔接处半透明叠色接缝；
+ * - 再用连续高斯模糊分层晕染（草土柔边 → 暖黄沙土 → 中心明黄水彩土心），边缘与草地连续平滑过渡，零透明度突变！
+ */
+function createSeamlessDirtPathSprite(
+  dirtEdges: readonly FreeformConnectionEdge[],
+  dirtNodes: readonly HomelandBuilding[],
+): Sprite | null {
+  if (cachedDirtPathTexture) {
+    cachedDirtPathTexture.destroy(true);
+    cachedDirtPathTexture = null;
+  }
+  if (dirtEdges.length === 0 && dirtNodes.length === 0) {
+    return null;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const includePt = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  for (const e of dirtEdges) {
+    includePt(e.ax, e.ay);
+    includePt(e.bx, e.by);
+  }
+  for (const n of dirtNodes) {
+    const p = getBuildingWorldPosition(n);
+    includePt(p.x, p.y);
+  }
+
+  const pad = 42;
+  minX = Math.floor(minX - pad);
+  minY = Math.floor(minY - pad);
+  maxX = Math.ceil(maxX + pad);
+  maxY = Math.ceil(maxY + pad);
+
+  const worldW = Math.max(16, maxX - minX);
+  const worldH = Math.max(16, maxY - minY);
+  const maxCanvasSide = 2048;
+  const scale = Math.min(1.5, maxCanvasSide / Math.max(worldW, worldH));
+  const cw = Math.max(16, Math.ceil(worldW * scale));
+  const ch = Math.max(16, Math.ceil(worldH * scale));
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = cw;
+  outCanvas.height = ch;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) {
+    return null;
+  }
+
+  // 辅助画布：先画统一 100% 不透明路径轮廓，再作为整体一次性高斯模糊输出，确保交叉口和节点零叠色接缝
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = cw;
+  maskCanvas.height = ch;
+  const maskCtx = maskCanvas.getContext('2d');
+  if (!maskCtx) {
+    return null;
+  }
+
+  const toLocalX = (wx: number) => (wx - minX) * scale;
+  const toLocalY = (wy: number) => (wy - minY) * scale;
+
+  /** 绘制整张小径网络为统一 100% 不透明单色实心路径（带极轻微自然手绘微曲，避免生硬直线） */
+  const renderUnifiedSolidPath = (
+    ctx: CanvasRenderingContext2D,
+    colorCss: string,
+    widthWorld: number,
+  ) => {
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.save();
+    ctx.fillStyle = colorCss;
+    ctx.strokeStyle = colorCss;
+    ctx.lineWidth = widthWorld * scale;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let eIdx = 0; eIdx < dirtEdges.length; eIdx += 1) {
+      const e = dirtEdges[eIdx]!;
+      const dx = e.bx - e.ax;
+      const dy = e.by - e.ay;
+      const dist = Math.hypot(dx, dy);
+      ctx.beginPath();
+      ctx.moveTo(toLocalX(e.ax), toLocalY(e.ay));
+      if (dist >= 22) {
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const steps = Math.max(2, Math.round(dist / 20));
+        const seed = eIdx * 577 + Math.round(e.ax * 3 + e.ay * 5);
+        for (let i = 1; i < steps; i += 1) {
+          const t = i / steps;
+          const sway = Math.sin(t * Math.PI) * (hashInt(seed + i * 19) - 0.5) * 3.4;
+          const px = e.ax + dx * t + nx * sway;
+          const py = e.ay + dy * t + ny * sway;
+          ctx.lineTo(toLocalX(px), toLocalY(py));
+        }
+      }
+      ctx.lineTo(toLocalX(e.bx), toLocalY(e.by));
+      ctx.stroke();
+    }
+
+    const r = widthWorld * 0.5 * scale;
+    for (const node of dirtNodes) {
+      const p = getBuildingWorldPosition(node);
+      ctx.beginPath();
+      ctx.arc(toLocalX(p.x), toLocalY(p.y), r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  // 分 4 层连续高斯羽化（从宽柔草土过渡到中心温暖明黄，每层均由统一实心遮罩模糊而成，零阶梯突变）
+  const featherLayers: readonly {
+    readonly color: string;
+    readonly width: number;
+    readonly blurWorld: number;
+    readonly alpha: number;
+  }[] = [
+    { color: '#7e8645', width: 15.5, blurWorld: 7.5, alpha: 0.58 },
+    { color: '#b49a4f', width: 12.6, blurWorld: 5.2, alpha: 0.78 },
+    { color: '#d4b35f', width: 9.8, blurWorld: 3.2, alpha: 0.9 },
+    { color: '#e6cb7b', width: 6.4, blurWorld: 1.9, alpha: 0.94 },
+  ];
+
+  for (const layer of featherLayers) {
+    renderUnifiedSolidPath(maskCtx, layer.color, layer.width);
+    outCtx.save();
+    outCtx.globalAlpha = layer.alpha;
+    outCtx.filter = `blur(${(layer.blurWorld * scale).toFixed(2)}px)`;
+    outCtx.drawImage(maskCanvas, 0, 0);
+    outCtx.restore();
+  }
+
+  // 在已羽化的连续土路 Alpha 内部（source-atop）轻洒柔和泥土水彩斑与细碎小土石，自动继承边缘渐隐
+  outCtx.save();
+  outCtx.globalCompositeOperation = 'source-atop';
+
+  const drawOrganicSoilTexture = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    seedBase: number,
+  ) => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 4) return;
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const steps = Math.max(2, Math.round(dist / 7.5));
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const px = ax + dx * t;
+      const py = ay + dy * t;
+      const s = seedBase + i * 47;
+
+      // 柔和土色明暗水彩晕斑（极低透明度叠加，营造真实踩实黄土质感）
+      const side = (hashInt(s + 1) - 0.5) * 8.5;
+      const rx = (2.6 + hashInt(s + 2) * 3.0) * scale;
+      const ry = (1.9 + hashInt(s + 3) * 2.2) * scale;
+      const cx = toLocalX(px + nx * side);
+      const cy = toLocalY(py + ny * side);
+      const grad = outCtx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+      const warmTint = hashInt(s + 4) > 0.45 ? '244, 223, 152' : '188, 146, 74';
+      grad.addColorStop(0, `rgba(${warmTint}, 0.28)`);
+      grad.addColorStop(1, `rgba(${warmTint}, 0)`);
+      outCtx.fillStyle = grad;
+      outCtx.beginPath();
+      outCtx.arc(cx, cy, Math.max(rx, ry), 0, Math.PI * 2);
+      outCtx.fill();
+
+      // 偶发细腻温润小砾石（仅在路面内柔和显现）
+      if (hashInt(s + 5) > 0.66) {
+        const pebSide = (hashInt(s + 6) - 0.5) * 7.5;
+        const pr = (0.85 + hashInt(s + 7) * 0.65) * scale;
+        outCtx.fillStyle =
+          hashInt(s + 8) > 0.5 ? 'rgba(176, 134, 66, 0.42)' : 'rgba(246, 231, 178, 0.45)';
+        outCtx.beginPath();
+        outCtx.ellipse(
+          toLocalX(px + nx * pebSide),
+          toLocalY(py + ny * pebSide),
+          pr * 1.25,
+          pr * 0.85,
+          hashInt(s + 9) * Math.PI,
+          0,
+          Math.PI * 2,
+        );
+        outCtx.fill();
+      }
+    }
+  };
+
+  for (let eIdx = 0; eIdx < dirtEdges.length; eIdx += 1) {
+    const e = dirtEdges[eIdx]!;
+    drawOrganicSoilTexture(
+      e.ax,
+      e.ay,
+      e.bx,
+      e.by,
+      eIdx * 821 + Math.round(e.ax + e.ay),
+    );
+  }
+  for (let nIdx = 0; nIdx < dirtNodes.length; nIdx += 1) {
+    const p = getBuildingWorldPosition(dirtNodes[nIdx]!);
+    drawOrganicSoilTexture(p.x - 4, p.y, p.x + 4, p.y, nIdx * 313 + Math.round(p.x + p.y));
+  }
+  outCtx.restore();
+
+  const texture = Texture.from(outCanvas);
+  cachedDirtPathTexture = texture;
+  const sprite = new Sprite(texture);
+  sprite.position.set(minX, minY);
+  sprite.width = worldW;
+  sprite.height = worldH;
+  return sprite;
+}
+
 /**
  * 绘制自然融入草坪的「手绘水彩鹅卵石路 & 悬浮以太光轨网络」：
  * - 每块石板均填充手绘水彩石灰岩纸纹 + 极细圆角褐色墨线（0.55px）+ 立体微倒角阴影与暖高光；
@@ -574,22 +801,41 @@ export function buildHandInkedRoadNetwork(
   const cobbleTex = getPainterlyGrainTexture('cobble');
   const g = new Graphics();
 
+  const dirtEdges: FreeformConnectionEdge[] = [];
   const stoneEdges: FreeformConnectionEdge[] = [];
   const railEdges: FreeformConnectionEdge[] = [];
   for (const edge of roadNet.edges) {
     const isRail =
       edge.a.moduleCode === 'road_floating_rail' ||
       edge.b.moduleCode === 'road_floating_rail';
+    const isDirt =
+      !isRail &&
+      (edge.a.moduleCode === 'road_dirt_path' || edge.b.moduleCode === 'road_dirt_path') &&
+      !(edge.a.moduleCode === 'road_glow_stone' && edge.b.moduleCode === 'road_glow_stone');
     if (isRail) {
       railEdges.push(edge);
+    } else if (isDirt) {
+      dirtEdges.push(edge);
     } else {
       stoneEdges.push(edge);
     }
   }
 
   // ==========================================================================
+  // 0. 黄土小径：离屏统一遮罩 + 连续高斯羽化柔边，零透明度突变、零节点接缝
+  // ==========================================================================
+  const dirtNodes = roads.filter((r) => r.moduleCode === 'road_dirt_path');
+  const dirtSprite = createSeamlessDirtPathSprite(dirtEdges, dirtNodes);
+  if (dirtSprite) {
+    container.addChild(dirtSprite);
+  }
+
+  // ==========================================================================
   // A. 发光石板路：柔和羽化草土过渡 + 水彩石灰岩鹅卵石 + 极细手绘墨线
   // ==========================================================================
+  const stoneNodes = roads.filter(
+    (r) => r.moduleCode !== 'road_floating_rail' && r.moduleCode !== 'road_dirt_path',
+  );
   const vergePasses: readonly { width: number; color: number; alpha: number }[] = [
     { width: 28, color: 0x2a3726, alpha: 0.06 },
     { width: 22, color: 0x333f2b, alpha: 0.1 },
@@ -606,8 +852,7 @@ export function buildHandInkedRoadNetwork(
           cap: 'round',
         });
     }
-    for (const road of roads) {
-      if (road.moduleCode === 'road_floating_rail') continue;
+    for (const road of stoneNodes) {
       const pos = getBuildingWorldPosition(road);
       g.circle(pos.x, pos.y + 0.8, pass.width * 0.5).fill({
         color: pass.color,
@@ -625,8 +870,7 @@ export function buildHandInkedRoadNetwork(
       .lineTo(edge.bx, edge.by)
       .stroke({ width: 8.5, color: 0x99e9f2, alpha: 0.16, cap: 'round' });
   }
-  for (const road of roads) {
-    if (road.moduleCode === 'road_floating_rail') continue;
+  for (const road of stoneNodes) {
     const pos = getBuildingWorldPosition(road);
     g.circle(pos.x, pos.y, 7).fill({ color: 0x56645d, alpha: 0.3 });
     g.circle(pos.x, pos.y, 4.5).fill({ color: 0x99e9f2, alpha: 0.16 });
@@ -729,9 +973,8 @@ export function buildHandInkedRoadNetwork(
     }
   }
 
-  for (let rIdx = 0; rIdx < roads.length; rIdx += 1) {
-    const road = roads[rIdx]!;
-    if (road.moduleCode === 'road_floating_rail') continue;
+  for (let rIdx = 0; rIdx < stoneNodes.length; rIdx += 1) {
+    const road = stoneNodes[rIdx]!;
     const pos = getBuildingWorldPosition(road);
     const seed = rIdx * 541 + Math.round(pos.x * 3 + pos.y * 5);
 

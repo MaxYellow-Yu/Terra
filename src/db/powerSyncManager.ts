@@ -8,6 +8,7 @@ import type {
   BuildingModuleType,
   CityBounty,
   CivilizationStyle,
+  ClearedContinentRecord,
   Continent,
   ContinentRuin,
   CourseChapter,
@@ -17,6 +18,7 @@ import type {
   HabitLog,
   HabitState,
   HomelandBuilding,
+  HomelandCitizen,
   HomelandLink,
   MuseumExhibit,
   MuseumWing,
@@ -147,9 +149,37 @@ interface ExtraSyncEnvelope {
   readonly lastObservatoryEchoDate?: string | null;
   readonly lastPhysicalMilestoneDate?: string | null;
   readonly activeFocusSession?: FocusSession | null;
+  readonly clearedContinents?: readonly ClearedContinentRecord[];
+  readonly citizens?: readonly HomelandCitizen[];
+  readonly studyCompanionId?: string | null;
+  readonly insightShards?: number;
+  readonly linkExtras?: Readonly<
+    Record<
+      string,
+      {
+        readonly moduleCode?: string;
+        readonly lengthCost?: Readonly<Partial<ResourceInventory>>;
+      }
+    >
+  >;
 }
 
 function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
+  const linkExtras: Record<
+    string,
+    {
+      readonly moduleCode?: string;
+      readonly lengthCost?: Readonly<Partial<ResourceInventory>>;
+    }
+  > = {};
+  for (const l of snapshot.homelandLinks ?? []) {
+    if (l.moduleCode || l.lengthCost) {
+      linkExtras[l.id] = {
+        moduleCode: l.moduleCode,
+        lengthCost: l.lengthCost,
+      };
+    }
+  }
   return {
     customHabits: snapshot.customHabits,
     museumWings: snapshot.museumWings,
@@ -158,6 +188,11 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
     lastPhysicalMilestoneDate: snapshot.habitState.lastPhysicalMilestoneDate ?? null,
     activeFocusSession: snapshot.activeFocusSession ?? null,
+    clearedContinents: snapshot.clearedContinents ?? [],
+    citizens: snapshot.citizens ?? [],
+    studyCompanionId: snapshot.studyCompanionId ?? null,
+    insightShards: snapshot.habitState.resources.insightShards ?? 0,
+    linkExtras,
   };
 }
 
@@ -199,6 +234,9 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
     me: snapshot.museumExhibits ?? [],
     tc: snapshot.timeCapsules ?? [],
     oe: snapshot.lastObservatoryEchoDate ?? null,
+    cc: snapshot.clearedContinents ?? [],
+    cz: snapshot.citizens ?? [],
+    sc: snapshot.studyCompanionId ?? null,
     fs: activeFocusCore,
   });
 }
@@ -298,6 +336,10 @@ function remapDemoIdsForUser(snapshot: WorldSnapshot, userId: string): WorldSnap
       ...ub,
       id: mapId(ub.id),
       userId,
+    })),
+    clearedContinents: (snapshot.clearedContinents ?? []).map((cc) => ({
+      ...cc,
+      continentId: mapId(cc.continentId),
     })),
     activeFocusSession: snapshot.activeFocusSession
       ? {
@@ -584,6 +626,8 @@ function assembleSnapshotFromTables(
           aether: asNum(hs.aether, 120),
           stardust: asNum(hs.stardust, 60),
           obsidian: asNum(hs.obsidian, 40),
+          insightShards:
+            extraEnvelope?.insightShards ?? fallback.habitState.resources.insightShards ?? 0,
         },
         updatedAt: asStr(hs.updated_at, nowIso),
       }
@@ -609,13 +653,24 @@ function assembleSnapshotFromTables(
     nodes,
     obelisks,
     buildings,
-    homelandLinks,
+    homelandLinks: homelandLinks.map((l) => {
+      const extra = extraEnvelope?.linkExtras?.[l.id];
+      return extra
+        ? { ...l, moduleCode: extra.moduleCode, lengthCost: extra.lengthCost }
+        : l;
+    }),
     bounties,
     habitState,
     customHabits: extraEnvelope?.customHabits ?? fallback.customHabits,
     habitLogs,
     unlockedBlueprints:
       unlockedBlueprints.length > 0 ? unlockedBlueprints : fallback.unlockedBlueprints,
+    clearedContinents: extraEnvelope?.clearedContinents ?? fallback.clearedContinents ?? [],
+    citizens: extraEnvelope?.citizens ?? fallback.citizens ?? [],
+    studyCompanionId:
+      extraEnvelope?.studyCompanionId !== undefined
+        ? extraEnvelope.studyCompanionId
+        : (fallback.studyCompanionId ?? null),
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,
@@ -1683,17 +1738,18 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
   // 无论首次网络是否波动，先挂载本地自动推送监听器
   ensureStoreAutoPushSubscriber();
 
-  useMockWorldStore.getState().setSyncStatus({
-    syncState: 'connecting',
-    syncChannel: '正在连接 Supabase 云端...',
-    syncError: null,
-  });
-
   try {
+    // 严格先等待本地 IndexedDB / LocalStorage 水合完成，再调用 setSyncStatus，避免未水合前触发 persist 写入
     await waitForStoreHydration();
     if (activeUserId !== userId) {
       return;
     }
+
+    useMockWorldStore.getState().setSyncStatus({
+      syncState: 'connecting',
+      syncChannel: '正在连接 Supabase 云端...',
+      syncError: null,
+    });
 
     const localSnapshot = useMockWorldStore.getState().extractSnapshot();
     const pulled = await pullFromSupabaseDirect(client, userId, localSnapshot);

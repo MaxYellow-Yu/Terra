@@ -1,5 +1,10 @@
 import { Assets, Texture } from 'pixi.js';
-import type { BiomeType, BuildingModuleType, CivilizationStyle } from '@/types/world';
+import type {
+  BiomeType,
+  BuildingModuleType,
+  CitizenOutfit,
+  CivilizationStyle,
+} from '@/types/world';
 import { preloadBiomeGroundTextures } from './biomeGenerator';
 
 export interface StackableBuildingTextures {
@@ -13,6 +18,7 @@ export interface CivilizationStyleSprites {
   readonly beacon: Texture;
   readonly wonder: Texture;
   readonly obelisk: Texture;
+  readonly monument: Texture;
 }
 
 const ALL_CIVILIZATION_STYLES: readonly CivilizationStyle[] = [
@@ -24,6 +30,20 @@ const ALL_CIVILIZATION_STYLES: readonly CivilizationStyle[] = [
   'abyssal',
   'orbital',
   'nordic',
+];
+
+const ALL_CITIZEN_OUTFITS: readonly CitizenOutfit[] = [
+  'scholar',
+  'artisan',
+  'botanist',
+  'civ_clockwork',
+  'civ_arcane',
+  'civ_oriental',
+  'civ_cyber',
+  'civ_classical',
+  'civ_abyssal',
+  'civ_orbital',
+  'civ_nordic',
 ];
 
 export interface TerraSpriteAtlas {
@@ -49,9 +69,12 @@ export interface TerraSpriteAtlas {
   readonly obeliskPillar: Texture;
   readonly obeliskSigil: Texture;
 
-  // Homeland 习惯代谢动态精灵（星辉灵兽 & 探索者帆船）
+  // Homeland 习惯代谢动态精灵（星辉灵兽 & 探索者帆船 & 居民 4 帧连续步行动画）
   readonly spiritDeer: Texture;
   readonly explorerShip: Texture;
+  readonly citizenFrames: Readonly<
+    Record<CitizenOutfit, readonly [Texture, Texture, Texture, Texture]>
+  >;
 
   // 外部大陆随机古老遗迹宝箱精灵（未开启 / 已探索）
   readonly ruinChest: Texture;
@@ -164,6 +187,16 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
     stackGreenhouseTop,
     stackCabinBase,
     stackPavilionBase,
+    buildHarborDock,
+    buildWindmill,
+    buildBalloonTower,
+    buildTreehouse,
+    buildFountain,
+    buildSundial,
+    buildHearthCamp,
+    buildSakuraArbor,
+    buildCitizenHall,
+    buildDirtPath,
   ] = await Promise.all([
     Assets.load<Texture>('/assets/homeland-island.png'),
     Assets.load<Texture>('/assets/sprites/node-wonder.png'),
@@ -202,22 +235,50 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
     Assets.load<Texture>('/assets/sprites/stack-greenhouse-top.png'),
     Assets.load<Texture>('/assets/sprites/stack-cabin-base.png'),
     Assets.load<Texture>('/assets/sprites/stack-pavilion-base.png'),
+    Assets.load<Texture>('/assets/sprites/build-harbor-dock.png'),
+    Assets.load<Texture>('/assets/sprites/build-windmill.png'),
+    Assets.load<Texture>('/assets/sprites/build-balloon-tower.png'),
+    Assets.load<Texture>('/assets/sprites/build-treehouse.png'),
+    Assets.load<Texture>('/assets/sprites/build-fountain.png'),
+    Assets.load<Texture>('/assets/sprites/build-sundial.png'),
+    Assets.load<Texture>('/assets/sprites/build-hearth-camp.png'),
+    Assets.load<Texture>('/assets/sprites/build-sakura-arbor.png'),
+    Assets.load<Texture>('/assets/sprites/build-citizen-hall.png'),
+    Assets.load<Texture>('/assets/sprites/build-dirt-path.png'),
     preloadBiomeGroundTextures(),
   ]);
 
-  // 并行加载八大文明风格专属的悬浮岛与城市/灯塔/奇观/传送石碑纯透明 PNG 贴图
+  // 并行加载全部 11 套居民（3 套基础 + 8 大文明专属移民）的 4 帧连续步行序列帧
+  const citizenFrameEntries = await Promise.all(
+    ALL_CITIZEN_OUTFITS.map(async (outfit) => {
+      const [f0, f1, f2, f3] = await Promise.all([
+        Assets.load<Texture>(`/assets/sprites/citizen-${outfit}-0.png`),
+        Assets.load<Texture>(`/assets/sprites/citizen-${outfit}-1.png`),
+        Assets.load<Texture>(`/assets/sprites/citizen-${outfit}-2.png`),
+        Assets.load<Texture>(`/assets/sprites/citizen-${outfit}-3.png`),
+      ]);
+      return [outfit, [f0, f1, f2, f3] as const] as const;
+    }),
+  );
+  const citizenFrames = Object.fromEntries(citizenFrameEntries) as Record<
+    CitizenOutfit,
+    readonly [Texture, Texture, Texture, Texture]
+  >;
+
+  // 并行加载八大文明风格专属的悬浮岛与城市/灯塔/奇观/传送石碑/通关纪念碑纯透明 PNG 贴图
   const civEntries = await Promise.all(
     ALL_CIVILIZATION_STYLES.map(async (style) => {
-      const [floatingIsland, city, beacon, wonder, obelisk] = await Promise.all([
+      const [floatingIsland, city, beacon, wonder, obelisk, monument] = await Promise.all([
         Assets.load<Texture>(`/assets/civs/island-${style}.png`),
         Assets.load<Texture>(`/assets/civs/${style}-city.png`),
         Assets.load<Texture>(`/assets/civs/${style}-beacon.png`),
         Assets.load<Texture>(`/assets/civs/${style}-wonder.png`),
         Assets.load<Texture>(`/assets/civs/${style}-obelisk.png`),
+        Assets.load<Texture>(`/assets/civs/${style}-monument.png`),
       ]);
       return [
         style,
-        { floatingIsland, city, beacon, wonder, obelisk } as CivilizationStyleSprites,
+        { floatingIsland, city, beacon, wonder, obelisk, monument } as CivilizationStyleSprites,
       ] as const;
     }),
   );
@@ -255,6 +316,7 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
     obeliskSigil,
     spiritDeer,
     explorerShip,
+    citizenFrames,
     ruinChest,
     ruinOpened,
     buildings: {
@@ -266,20 +328,49 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
       wonder: buildWonder,
     },
     buildingByCode: {
+      road_dirt_path: buildDirtPath,
       road_glow_stone: buildRoad,
       road_floating_rail: buildRail,
       road_floating_bridge: buildRail,
       wall_obsidian: buildWall,
+      wonder_harbor_dock: buildHarborDock,
+      wonder_citizen_hall: buildCitizenHall,
       structure_glass_greenhouse: buildStructure,
       structure_scholar_cabin: buildCabin,
       structure_oriental_pavilion: buildPavilion,
+      structure_windmill_mill: buildWindmill,
+      structure_balloon_mooring: buildBalloonTower,
+      structure_treehouse_study: buildTreehouse,
       nature_luminous_willow: buildNature,
+      nature_sakura_arbor: buildSakuraArbor,
+      nature_starlight_fountain: buildFountain,
+      nature_sundial_plaza: buildSundial,
       nature_pine_grove: floraPine,
       light_firefly_lantern: buildLight,
+      light_hearth_camp: buildHearthCamp,
       light_aether_pedestal: buildLight,
       wonder_observatory: buildWonder,
       wonder_grand_library: buildWonder,
       wonder_museum: civStyles.classical.city,
+      // 八大文明灯塔图纸（藏经阁 ≥ 1 层）
+      civ_clockwork_beacon: civStyles.clockwork.beacon,
+      civ_arcane_beacon: civStyles.arcane.beacon,
+      civ_oriental_beacon: civStyles.oriental.beacon,
+      civ_cyber_beacon: civStyles.cyber.beacon,
+      civ_classical_beacon: civStyles.classical.beacon,
+      civ_abyssal_beacon: civStyles.abyssal.beacon,
+      civ_orbital_beacon: civStyles.orbital.beacon,
+      civ_nordic_beacon: civStyles.nordic.beacon,
+      // 八大文明城邦图纸（藏经阁 ≥ 2 层）
+      civ_clockwork_city: civStyles.clockwork.city,
+      civ_arcane_city: civStyles.arcane.city,
+      civ_oriental_city: civStyles.oriental.city,
+      civ_cyber_city: civStyles.cyber.city,
+      civ_classical_city: civStyles.classical.city,
+      civ_abyssal_city: civStyles.abyssal.city,
+      civ_orbital_city: civStyles.orbital.city,
+      civ_nordic_city: civStyles.nordic.city,
+      // 八大文明奇观图纸（藏经阁 ≥ 3 层）
       civ_clockwork_foundry: civStyles.clockwork.wonder,
       civ_arcane_spire: civStyles.arcane.wonder,
       civ_oriental_sanctuary: civStyles.oriental.wonder,
@@ -288,6 +379,15 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
       civ_abyssal_sanctum: civStyles.abyssal.wonder,
       civ_orbital_array: civStyles.orbital.wonder,
       civ_nordic_megalith: civStyles.nordic.wonder,
+      // 八大文明大陆通关免费纪念碑
+      monument_clockwork: civStyles.clockwork.monument,
+      monument_arcane: civStyles.arcane.monument,
+      monument_oriental: civStyles.oriental.monument,
+      monument_cyber: civStyles.cyber.monument,
+      monument_classical: civStyles.classical.monument,
+      monument_abyssal: civStyles.abyssal.monument,
+      monument_orbital: civStyles.orbital.monument,
+      monument_nordic: civStyles.nordic.monument,
     },
     stackLayers: {
       structure_glass_greenhouse: {

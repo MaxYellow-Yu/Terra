@@ -343,6 +343,8 @@ export interface HomelandBuilding extends SyncMetadata {
   readonly stackLevel: number;
   /** 可选纪念碑或时间胶囊自定义刻字 */
   readonly customInscription?: string;
+  /** 若为大陆通关免费纪念碑，绑定的已通关大陆 ID */
+  readonly monumentContinentId?: EntityId;
 }
 
 // ============================================================================
@@ -439,7 +441,7 @@ export type FleetStatus = 'docked' | 'sailing' | 'returned';
 /** 身体生机期状态：黄金生机期(+25%掉落) / 常规状态 / 静谧冬眠态(开图半径70%) */
 export type VitalityStatus = 'golden' | 'steady' | 'hibernating';
 
-/** 三大核心同源基建资源 */
+/** 核心同源基建资源（含顿悟碎片：每记录 1 条顿悟获得 1 枚，用于开启大陆宝箱） */
 export interface ResourceInventory {
   /** 以太结晶：点亮灯塔、创造输出与奇观建造的核心能量 */
   readonly aether: number;
@@ -447,6 +449,8 @@ export interface ResourceInventory {
   readonly stardust: number;
   /** 黑曜石碎块：格挡走神杂念与完成作业赏金掉落的防御建材 */
   readonly obsidian: number;
+  /** 顿悟碎片：记录顿悟笔记产出，开启大陆遗迹宝箱需消耗 1 枚 */
+  readonly insightShards?: number;
 }
 
 /** 习惯代谢与全局成长状态 */
@@ -505,7 +509,11 @@ export interface HabitLog {
 }
 
 /** 已解锁建筑蓝图 */
-export type BlueprintUnlockSource = 'initial' | 'city_bounty' | 'fleet_expedition';
+export type BlueprintUnlockSource =
+  | 'initial'
+  | 'city_bounty'
+  | 'fleet_expedition'
+  | 'continent_clear';
 
 export interface UnlockedBlueprint {
   readonly id: EntityId;
@@ -556,12 +564,50 @@ export interface FocusSession {
   readonly pendingAhaNotes: readonly FocusDraftNote[];
 }
 
-/** 母港道路或城墙的显式连接段（不再自动连接，由玩家建造时依次点选衔接并支持单独删除） */
+/** 母港道路或城墙的显式连接段（不再自动连接，由玩家建造时依次点选衔接并支持单独删除；按连接长度付费并全额返还） */
 export interface HomelandLink {
   readonly id: EntityId;
   readonly kind: 'road' | 'wall';
   readonly fromId: EntityId;
   readonly toId: EntityId;
+  /** 该连接段建造时的细分子蓝图编码（如 road_dirt_path / road_glow_stone / road_floating_rail / wall_obsidian） */
+  readonly moduleCode?: string;
+  /** 按连接段长度实际扣除的材料（删除连接段或端点时全额返还） */
+  readonly lengthCost?: Readonly<Partial<ResourceInventory>>;
+  readonly createdAt: ISODateString;
+}
+
+/** 母港居民服饰外观类型（3 种基础母港居民 + 8 大文明专属移民外观） */
+export type CitizenOutfit =
+  | 'scholar'
+  | 'artisan'
+  | 'botanist'
+  | 'civ_clockwork'
+  | 'civ_arcane'
+  | 'civ_oriental'
+  | 'civ_cyber'
+  | 'civ_classical'
+  | 'civ_abyssal'
+  | 'civ_orbital'
+  | 'civ_nordic';
+
+/** 在母港岛屿上自由漫步生活的居民（含经验值、亲密值与同行专注统计） */
+export interface HomelandCitizen {
+  readonly id: EntityId;
+  readonly name: string;
+  readonly role: string;
+  readonly outfit: CitizenOutfit;
+  /** 居民出生/归属驿馆锚点坐标 */
+  readonly homeX: number;
+  readonly homeY: number;
+  /** 累计同行专注经验值（决定等级与学伴称号） */
+  readonly exp?: number;
+  /** 亲密值 / 默契度（随并肩专注稳步增长，永不衰减） */
+  readonly affinity?: number;
+  /** 与开拓者共同专注累计总秒数 */
+  readonly focusSecondsTogether?: number;
+  /** 与开拓者共同完成的专注次数 */
+  readonly focusSessionsTogether?: number;
   readonly createdAt: ISODateString;
 }
 
@@ -608,6 +654,18 @@ export interface TimeCapsuleLetter {
   readonly openedAt: ISODateString | null;
 }
 
+/** 通关整片科目大陆后颁发的荣誉纪念记录（用于解锁免费纪念碑与拓荒编年史） */
+export interface ClearedContinentRecord {
+  readonly continentId: EntityId;
+  readonly continentName: string;
+  readonly civilizationStyle: CivilizationStyle;
+  readonly biomeType: BiomeType;
+  readonly clearedAt: ISODateString;
+  readonly totalFocusSeconds: number;
+  readonly litNodeCount: number;
+  readonly completedBountyCount: number;
+}
+
 /** 可完整持久化与同步的世界状态快照 */
 export interface WorldSnapshot {
   readonly schemaVersion: number;
@@ -626,6 +684,10 @@ export interface WorldSnapshot {
   readonly customHabits?: readonly CustomHabitItem[];
   readonly habitLogs: readonly HabitLog[];
   readonly unlockedBlueprints: readonly UnlockedBlueprint[];
+  readonly clearedContinents?: readonly ClearedContinentRecord[];
+  readonly citizens?: readonly HomelandCitizen[];
+  /** 当前在「拓荒驿馆」选定的专注伴读伙伴居民 ID */
+  readonly studyCompanionId?: EntityId | null;
   readonly museumWings?: readonly MuseumWing[];
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];

@@ -32,9 +32,11 @@ function formatCountdownToReturn(returnIso: string | null): string {
  * - 脑力习惯：每个圆点对应一条自定义项目，当日完成全部后帆船自动启航，24:00 自动返航带回奖励；
  * - 点击右上角设置图标可直达「设置 → 习惯事件设置」自由增删习惯项目。
  */
+const EMPTY_CUSTOM_HABITS: readonly never[] = [];
+
 export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}) {
   const habitState = useWorldStore((s) => s.habitState);
-  const customHabits = useWorldStore((s) => s.customHabits ?? []);
+  const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
   const toggleCustomHabitToday = useWorldStore((s) => s.toggleCustomHabitToday);
   const openFleetBlindBox = useWorldStore((s) => s.openFleetBlindBox);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);

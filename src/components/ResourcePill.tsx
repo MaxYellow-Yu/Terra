@@ -71,15 +71,41 @@ function ObsidianShardIcon() {
   );
 }
 
+/** 顿悟碎片（紫金星棱晶：每记录 1 条顿悟产出 1 枚，用于开启大陆宝箱） */
+function InsightShardIcon() {
+  return (
+    <svg viewBox="0 0 32 32" className="h-5 w-5 lg:h-7 lg:w-7 drop-shadow-[0_0_8px_rgba(192,132,252,0.7)]" aria-hidden="true">
+      <defs>
+        <linearGradient id="insightShardGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#F5D0FE" />
+          <stop offset="48%" stopColor="#C084FC" />
+          <stop offset="100%" stopColor="#7E22CE" />
+        </linearGradient>
+      </defs>
+      <polygon
+        points="16,3 25,13 16,29 7,13"
+        fill="url(#insightShardGrad)"
+        stroke="#3B0764"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+      <polygon points="16,5 20.5,13 16,25 11.5,13" fill="#FAE8FF" fillOpacity="0.4" />
+      <circle cx="24" cy="7" r="1.4" fill="#FDE68A" />
+      <circle cx="8" cy="23" r="1.1" fill="#E9D5FF" />
+    </svg>
+  );
+}
+
 /**
  * 左上角资源胶囊（复刻概念图深空玻璃药丸）
  */
 export function ResourcePill() {
   const resources = useWorldStore((s) => s.habitState.resources);
+  const insightShards = resources.insightShards ?? 0;
 
   return (
     <div
-      className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/82 px-2.5 py-1.5 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] lg:gap-5 lg:bg-[#0F1729]/78 lg:px-4 lg:py-2.5"
+      className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/82 px-2.5 py-1.5 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] lg:gap-4 lg:bg-[#0F1729]/78 lg:px-4 lg:py-2.5"
       aria-label="同源基建资源"
     >
       <div className="flex items-center gap-1 lg:gap-2" title="以太结晶：点亮灯塔与探索产出的核心能量">
@@ -100,6 +126,16 @@ export function ResourcePill() {
         <ObsidianShardIcon />
         <span className="font-mono text-xs font-medium tracking-wide text-[#F4EFE6] lg:text-sm">
           {resources.obsidian}
+        </span>
+      </div>
+
+      <div
+        className="flex items-center gap-1 border-l border-[#F4EFE6]/14 pl-2 lg:gap-1.5 lg:pl-3"
+        title="顿悟碎片：每记录 1 条顿悟获得 1 枚，开启大陆遗迹宝箱需消耗 1 枚"
+      >
+        <InsightShardIcon />
+        <span className="font-mono text-xs font-medium tracking-wide text-[#F3E8FF] lg:text-sm">
+          {insightShards}
         </span>
       </div>
     </div>

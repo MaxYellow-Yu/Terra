@@ -1,6 +1,6 @@
 [package]
 name = "terra"
-version = "0.1.0"
+version = "0.1.1"
 description = "拓荒 (Terra) - 开放世界探索 + 模块化沙盒基建 + 低压心流工作台"
 authors = ["Terra Pioneer"]
 edition = "2021"

@@ -73,11 +73,15 @@ const RUIN_TITLES: readonly string[] = [
   '微光石碑废墟',
 ];
 
-/** 为任意非 Homeland 大陆随机刷新若干处古老遗迹（避开原点，分布于有效陆地范围） */
+/**
+ * 为任意非 Homeland 大陆低概率随机刷新古老遗迹宝箱（宝箱稀少珍贵）：
+ * - 每个候选点仅 14% 概率刷出宝箱，单座大陆初始最多 2 处（常见 0~1 处）；
+ * - 探索点亮新节点时亦有极低概率在附近发掘出隐藏遗迹。
+ */
 export function generateRuinsForContinent(
   continentId: EntityId,
   primaryBiome: BiomeType,
-  count: number = 4,
+  maxCount: number = 2,
 ): ContinentRuin[] {
   const result: ContinentRuin[] = [];
   const candidateSpots: readonly { x: number; y: number }[] = [
@@ -89,13 +93,16 @@ export function generateRuinsForContinent(
     { x: 155, y: 205 },
   ];
 
-  // 基于 continentId 计算确定性起始偏移，同时加轻微随机扰动
   let hash = 0;
   for (let i = 0; i < continentId.length; i += 1) {
     hash = (hash * 31 + continentId.charCodeAt(i)) >>> 0;
   }
 
-  for (let i = 0; i < count; i += 1) {
+  for (let i = 0; i < candidateSpots.length && result.length < maxCount; i += 1) {
+    // 极低出现概率（14%）
+    if (Math.random() >= 0.14) {
+      continue;
+    }
     const base = candidateSpots[(hash + i) % candidateSpots.length]!;
     const jitterX = Math.round(((hash * (i + 3)) % 46) - 23);
     const jitterY = Math.round(((hash * (i + 7)) % 38) - 19);
@@ -631,6 +638,23 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
       updatedAt: nowIso,
       isDeleted: false,
     },
+    {
+      id: '7a100000-0000-4000-8000-000000000009',
+      userId: DEMO_IDS.USER,
+      locationId: 'homeland',
+      gridX: -136,
+      gridY: 78,
+      x: -136,
+      y: 78,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_harbor_dock',
+      label: '星海船坞',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: oneDayAgoIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    },
   ];
 
   const chapters: readonly CourseChapter[] = [
@@ -736,52 +760,12 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
       openedAt: null,
     },
     {
-      id: 'b2000000-0000-4000-8000-000000000002',
-      continentId: DEMO_IDS.CONTINENT_CS,
-      title: '星尘铭文祭坛',
-      biomeType: 'stardust_crater',
-      x: 35,
-      y: -130,
-      opened: false,
-      openedAt: null,
-    },
-    {
-      id: 'b2000000-0000-4000-8000-000000000003',
-      continentId: DEMO_IDS.CONTINENT_CS,
-      title: '熔岩黑曜石古窖',
-      biomeType: 'lava_obsidian',
-      x: -60,
-      y: 205,
-      opened: false,
-      openedAt: null,
-    },
-    {
-      id: 'b2000000-0000-4000-8000-000000000004',
-      continentId: DEMO_IDS.CONTINENT_CS,
-      title: '永冻晶体遗室',
-      biomeType: 'permafrost_crystal',
-      x: 375,
-      y: -140,
-      opened: false,
-      openedAt: null,
-    },
-    {
       id: 'b2000000-0000-4000-8000-000000000005',
       continentId: DEMO_IDS.CONTINENT_ALGO,
       title: '秘法星象观测井',
       biomeType: 'stardust_crater',
       x: -45,
       y: -125,
-      opened: false,
-      openedAt: null,
-    },
-    {
-      id: 'b2000000-0000-4000-8000-000000000006',
-      continentId: DEMO_IDS.CONTINENT_ALGO,
-      title: '失落图论石碑废墟',
-      biomeType: 'sakura_valley',
-      x: 245,
-      y: -85,
       opened: false,
       openedAt: null,
     },
@@ -882,6 +866,7 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
       aether: 145,
       stardust: 68,
       obsidian: 42,
+      insightShards: 0,
     },
     updatedAt: nowIso,
   };
@@ -1021,6 +1006,9 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
     customHabits: defaultCustomHabits,
     habitLogs,
     unlockedBlueprints,
+    clearedContinents: [],
+    citizens: [],
+    studyCompanionId: null,
     museumWings: [...DEFAULT_MUSEUM_WINGS],
     museumExhibits: [...createSeedMuseumExhibits(nowIso)],
     timeCapsules: defaultTimeCapsules,

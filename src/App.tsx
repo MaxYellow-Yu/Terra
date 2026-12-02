@@ -117,11 +117,12 @@ export function App() {
     }
   }, [isInSanctum, focusAnchorTitle]);
 
-  // 2.5 定时巡检习惯生命周期：24:00 帆船自动返航、黄金生机到期与极低概率随机刷出多只星辉灵兽
+  // 2.5 定时巡检习惯生命周期：仅在水合完成后运行，避免冷启动瞬间未水合种子提前触发写入
   useEffect(() => {
-    useWorldStore.getState().tickHabitLifecycle();
     const timer = window.setInterval(() => {
-      useWorldStore.getState().tickHabitLifecycle();
+      if (useWorldStore.getState().hasHydrated) {
+        useWorldStore.getState().tickHabitLifecycle();
+      }
     }, 20_000);
     return () => window.clearInterval(timer);
   }, []);

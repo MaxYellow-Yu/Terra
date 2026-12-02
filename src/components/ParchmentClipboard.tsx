@@ -260,8 +260,12 @@ export function ParchmentClipboard({
   // ==========================================================================
   if (worldView.kind === 'overview') {
     const visibleContinents = continents.filter((c) => !c.isDeleted);
-    const totalLit = nodes.filter((n) => !n.isDeleted && n.status === 'lit').length;
-    const totalNodes = nodes.filter((n) => !n.isDeleted).length;
+    const activeContinentIds = new Set(visibleContinents.map((c) => c.id));
+    const activeWorldNodes = nodes.filter(
+      (n) => !n.isDeleted && activeContinentIds.has(n.continentId),
+    );
+    const totalLit = activeWorldNodes.filter((n) => n.status === 'lit').length;
+    const totalNodes = activeWorldNodes.length;
 
     return renderClipboardFrame(
       <div className="relative space-y-3">
@@ -376,6 +380,19 @@ export function ParchmentClipboard({
                     终点：({toB.x ?? toB.gridX}, {toB.y ?? toB.gridY})
                   </div>
                 )}
+                {selectedLink.lengthCost && (
+                  <div className="mt-0.5 text-[10.5px] font-semibold text-[#6B4A23]">
+                    连接段建造费：
+                    {[
+                      selectedLink.lengthCost.aether ? `${selectedLink.lengthCost.aether} 以太` : '',
+                      selectedLink.lengthCost.stardust ? `${selectedLink.lengthCost.stardust} 星尘` : '',
+                      selectedLink.lengthCost.obsidian ? `${selectedLink.lengthCost.obsidian} 黑曜` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '免费'}
+                    （删除将全额返还）
+                  </div>
+                )}
               </div>
 
               <button
@@ -421,6 +438,11 @@ export function ParchmentClipboard({
                   {isStackable ? ` · 第 ${selectedBuilding.stackLevel} / 4 层` : ''}
                 </div>
                 <div>朝向：{selectedBuilding.rotation}°</div>
+                {selectedBuilding.customInscription && (
+                  <div className="mt-1 rounded bg-[#F5E7C4]/85 px-1.5 py-1 text-[10px] font-semibold text-[#78350F]">
+                    ✦ {selectedBuilding.customInscription}
+                  </div>
+                )}
                 {bpDef?.description && (
                   <div className="mt-1 text-[10px] leading-snug text-[#6B4F2E]">
                     {bpDef.description}
@@ -476,13 +498,20 @@ export function ParchmentClipboard({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => removeBuilding(selectedBuilding.id)}
-                className="flex w-full items-center justify-center gap-1 rounded-lg border border-red-900/35 bg-red-900/10 py-1.5 text-[11px] font-medium text-red-950 hover:bg-red-900/20"
-              >
-                <Trash2 className="h-3 w-3" /> 收回建筑（全额返还材料）
-              </button>
+              {bpDef?.isPrebuiltCore ? (
+                <div className="rounded-lg border border-[#8C6839]/35 bg-[#DEC592]/50 px-2.5 py-1.5 text-center text-[10px] font-medium text-[#5C4428]">
+                  预生成核心港口 · 可移动至任意海陆衔接处（不可拆除）
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => removeBuilding(selectedBuilding.id)}
+                  className="flex w-full items-center justify-center gap-1 rounded-lg border border-red-900/35 bg-red-900/10 py-1.5 text-[11px] font-medium text-red-950 hover:bg-red-900/20"
+                >
+                  <Trash2 className="h-3 w-3" />{' '}
+                  {bpDef?.isMonument ? '收起纪念碑' : '收回建筑（全额返还材料）'}
+                </button>
+              )}
             </div>
           );
         })() : (

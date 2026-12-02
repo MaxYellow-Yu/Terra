@@ -3,13 +3,15 @@ import { Hammer, Lock, Moon, RotateCw, Sparkles, Sun, X } from 'lucide-react';
 import {
   BUILDING_CATALOG,
   canAffordCost,
+  getBuildingPopulationBonus,
+  getMaxPavilionLevel,
   isBlueprintUnlocked,
   type BuildingBlueprintDef,
 } from '@/db/buildingCatalog';
 import { useWorldStore } from '@/store/useWorldStore';
 import { CIVILIZATION_STYLE_META, type BuildingModuleType } from '@/types/world';
 
-type BuilderCategory = 'all' | 'civ_style' | BuildingModuleType;
+type BuilderCategory = 'all' | 'civ_style' | 'monument' | BuildingModuleType;
 
 const CATEGORY_TABS: readonly {
   readonly id: BuilderCategory;
@@ -20,7 +22,8 @@ const CATEGORY_TABS: readonly {
   { id: 'wall', label: '城墙' },
   { id: 'structure', label: '建筑' },
   { id: 'civ_style', label: '文明图纸' },
-  { id: 'nature', label: '植被' },
+  { id: 'monument', label: '通关纪念碑' },
+  { id: 'nature', label: '景观' },
   { id: 'light', label: '光源' },
   { id: 'wonder', label: '奇观' },
 ];
@@ -30,7 +33,7 @@ function formatCompactCost(def: BuildingBlueprintDef): string {
   if (def.cost.aether) parts.push(`${def.cost.aether}以太`);
   if (def.cost.stardust) parts.push(`${def.cost.stardust}星尘`);
   if (def.cost.obsidian) parts.push(`${def.cost.obsidian}黑曜`);
-  return parts.join('·');
+  return parts.length > 0 ? parts.join('·') : '免费';
 }
 
 /**
@@ -39,12 +42,16 @@ function formatCompactCost(def: BuildingBlueprintDef): string {
  * - 支持基础构件、五大特殊功能建筑（博物院/时光邮局/炼金温室/蓝图藏经阁/观象台）以及八大文明风格图纸解锁建造；
  * - 未解锁的文明风格图纸展示清晰锁态与获取线索（探索对应风格大陆开宝箱或完成赏金）。
  */
+const EMPTY_CLEARED_CONTINENTS: readonly never[] = [];
+
 export function SandboxBuilder() {
   const [collapsed, setCollapsed] = useState(false);
   const [activeCategory, setActiveCategory] = useState<BuilderCategory>('all');
 
   const resources = useWorldStore((s) => s.habitState.resources);
+  const buildings = useWorldStore((s) => s.buildings);
   const unlockedBlueprints = useWorldStore((s) => s.unlockedBlueprints);
+  const clearedContinents = useWorldStore((s) => s.clearedContinents ?? EMPTY_CLEARED_CONTINENTS);
   const activeBuildBrush = useWorldStore((s) => s.activeBuildBrush);
   const buildRotation = useWorldStore((s) => s.buildRotation);
   const isNightMode = useWorldStore((s) => s.isNightMode);
@@ -86,12 +93,23 @@ export function SandboxBuilder() {
     return () => window.clearTimeout(timer);
   }, [lastBuildFeedback, clearBuildFeedback]);
 
+  const pavilionLevel = getMaxPavilionLevel(buildings);
+
   const filteredModules = BUILDING_CATALOG.filter((item) => {
-    if (activeCategory === 'all') return true;
-    if (activeCategory === 'structure') {
-      return item.moduleType === 'structure' || Boolean(item.functionalKind);
+    if (item.isPrebuiltCore) return false;
+    // 严格藏经阁层数门控：藏经阁有几层，底部建造栏就仅展示并允许建造对应层数的文明图纸建筑
+    if (item.requiredCivStyle && !item.isMonument) {
+      const reqLvl = item.requiredPavilionLevel ?? 1;
+      if (pavilionLevel < reqLvl) {
+        return false;
+      }
     }
-    if (activeCategory === 'civ_style') return Boolean(item.requiredCivStyle);
+    if (activeCategory === 'all') return true;
+    if (activeCategory === 'monument') return Boolean(item.isMonument);
+    if (activeCategory === 'civ_style') return Boolean(item.requiredCivStyle) && !item.isMonument;
+    if (activeCategory === 'structure') {
+      return (item.moduleType === 'structure' || Boolean(item.functionalKind)) && !item.isMonument;
+    }
     return item.moduleType === activeCategory;
   });
 
@@ -100,13 +118,24 @@ export function SandboxBuilder() {
     : null;
 
   const handleToggleBrush = (def: BuildingBlueprintDef) => {
-    if (!isBlueprintUnlocked(def, unlockedBlueprints)) {
+    if (!isBlueprintUnlocked(def, unlockedBlueprints, clearedContinents)) {
       const styleLabel = def.requiredCivStyle
         ? CIVILIZATION_STYLE_META[def.requiredCivStyle].label
         : '对应风格';
-      setBuildFeedback(
-        `「${def.label}」图纸尚未解锁：前往「${styleLabel}」大陆开启古老宝箱或完成城邦赏金即可获得！`,
-      );
+      if (def.isMonument) {
+        setBuildFeedback(
+          `「${def.label}」为大陆通关免费纪念碑：通关任意一座「${styleLabel}」大陆后自动解锁并免费建造！`,
+        );
+      } else {
+        const reqLvl = def.requiredPavilionLevel ?? 1;
+        const levelHint =
+          pavilionLevel < reqLvl
+            ? `需先将「东方蓝图藏经阁」加盖至 ${reqLvl} 层（当前 ${pavilionLevel} 层），再`
+            : '请';
+        setBuildFeedback(
+          `「${def.label}」图纸尚未解锁：${levelHint}前往「${styleLabel}」大陆开宝箱、完成赏金或远航探索获得！`,
+        );
+      }
       return;
     }
     if (activeBuildBrush?.moduleCode === def.moduleCode) {
@@ -147,7 +176,9 @@ export function SandboxBuilder() {
               <strong className="text-[#38BDF8]">{selectedDef.label}</strong>
               <span className="hidden text-[#F4EFE6]/75 sm:inline">{selectedDef.description}</span>
               <span className="rounded bg-[#F4EFE6]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#FDE68A]">
-                朝向 {buildRotation}° · 点击主岛落位
+                {selectedDef.autoTile
+                  ? '连接段按长度计费 · 点击主岛落位'
+                  : `朝向 ${buildRotation}° · 点击主岛落位`}
               </span>
             </>
           ) : null}
@@ -226,9 +257,10 @@ export function SandboxBuilder() {
         {/* 模块化构件按钮行 */}
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {filteredModules.map((def) => {
-            const unlocked = isBlueprintUnlocked(def, unlockedBlueprints);
+            const unlocked = isBlueprintUnlocked(def, unlockedBlueprints, clearedContinents);
             const isSelected = activeBuildBrush?.moduleCode === def.moduleCode;
             const affordable = unlocked && canAffordCost(resources, def.cost);
+            const popBonus = getBuildingPopulationBonus(def);
 
             return (
               <button
@@ -237,7 +269,7 @@ export function SandboxBuilder() {
                 onClick={() => handleToggleBrush(def)}
                 title={
                   unlocked
-                    ? `${def.label}（${formatCompactCost(def)}）· ${def.description}`
+                    ? `${def.label}（${formatCompactCost(def)}${popBonus > 0 ? ` · 人口上限+${popBonus}` : ''}）· ${def.description}`
                     : `未解锁 · ${def.description}`
                 }
                 className={`group relative flex w-[72px] shrink-0 flex-col items-center rounded-xl border px-1.5 py-1.5 transition-all ${
@@ -250,6 +282,14 @@ export function SandboxBuilder() {
                         : 'border-[#F4EFE6]/8 bg-[#121927]/60 text-[#F4EFE6]/45 opacity-65'
                 }`}
               >
+                {popBonus > 0 && (
+                  <span
+                    className="absolute left-1 top-1 rounded bg-emerald-500/25 px-1 py-0.5 text-[7.5px] font-bold leading-none text-emerald-200"
+                    title={`建造后母港居民人口上限 +${popBonus}`}
+                  >
+                    +{popBonus}人
+                  </span>
+                )}
                 {!unlocked ? (
                   <Lock className="absolute right-1 top-1 h-2.5 w-2.5 text-[#F59E0B]" />
                 ) : def.functionalKind ? (

@@ -8,9 +8,12 @@ import {
   type AhaNote,
   type BiomeType,
   type BountyDifficulty,
+  type CitizenOutfit,
   type CityBounty,
   type CivilizationStyle,
+  type ClearedContinentRecord,
   type Continent,
+  type ContinentRuin,
   type CourseChapter,
   type CustomHabitItem,
   type EntityId,
@@ -19,6 +22,7 @@ import {
   type HabitLog,
   type HabitState,
   type HomelandBuilding,
+  type HomelandCitizen,
   type HomelandLink,
   type HomelandSpirit,
   type MuseumExhibit,
@@ -47,10 +51,23 @@ import {
 } from './seedData';
 import {
   canAffordCost,
+  CITIZEN_RECRUIT_COST,
   CIVILIZATION_BLUEPRINTS,
+  computeCompanionFocusGrowth,
+  computeHomelandLinkCost,
+  computeHomelandPopulationCap,
+  formatResourceCostShort,
   getBlueprintDef,
-  getCivBlueprintForStyle,
+  getCitizenAffinityInfo,
+  getCitizenLevelInfo,
+  getCitizenOutfitMeta,
+  getCivBlueprintsForStyle,
+  getMaxPavilionLevel,
+  getMonumentBlueprintForStyle,
+  getPavilionUnlockTier,
+  getUnlockedCitizenOutfits,
   isBlueprintUnlocked,
+  mergeResourceCosts,
 } from './buildingCatalog';
 import {
   createSeedMuseumExhibits,
@@ -65,10 +82,15 @@ import {
   validateHomelandLinkClearance,
 } from '@/canvas/autoTile';
 import {
+  DEFAULT_HARBOR_DOCK_POS,
   getHomelandExpansionZones,
+  sampleHomelandCoastline,
   sampleHomelandTerrain,
 } from '@/canvas/biomeGenerator';
-import { terraStorageAdapter } from './storageAdapter';
+import {
+  terraStorageAdapter,
+  unlockTerraPersistWrites,
+} from './storageAdapter';
 
 const STORAGE_KEY = 'terra-world-snapshot-v5';
 const TAKEOFF_DURATION_SECONDS = 5 * 60; // 5 分钟无压起飞阶段
@@ -261,6 +283,7 @@ export interface WorldUIState {
   readonly latestFleetLoot: FleetBlindBoxReward | null;
   readonly latestSpiritReward: SpiritHarvestReward | null;
   readonly latestRuinLoot: RuinTreasureReward | null;
+  readonly ruinFeedback: string | null;
   readonly lastBuildFeedback: string | null;
   readonly cameraFlyRequest: CameraFlyRequest | null;
   readonly chainDiscoveryEvent: ChainDiscoveryEvent | null;
@@ -270,6 +293,20 @@ export interface WorldUIState {
   readonly syncState: SyncConnectionState;
   readonly syncChannel: string | null;
   readonly syncError: string | null;
+}
+
+export interface CompanionSettlementReport {
+  readonly citizenId: EntityId;
+  readonly citizenName: string;
+  readonly outfit: CitizenOutfit;
+  readonly earnedExp: number;
+  readonly earnedAffinity: number;
+  readonly newLevel: number;
+  readonly levelTitle: string;
+  readonly leveledUp: boolean;
+  readonly newAffinity: number;
+  readonly affinityLabel: string;
+  readonly encouragement: string;
 }
 
 export interface FocusSettlementSummary {
@@ -284,6 +321,7 @@ export interface FocusSettlementSummary {
   readonly earnedObsidian: number;
   readonly discoveredCityTitles: readonly string[];
   readonly unlockedBlueprintName: string | null;
+  readonly companionReport?: CompanionSettlementReport | null;
 }
 
 export interface WorldActions {
@@ -324,6 +362,7 @@ export interface WorldActions {
   clearFleetLootModal(): void;
   clearSpiritReward(): void;
   clearRuinLootModal(): void;
+  clearRuinFeedback(): void;
   requestCameraFlyTo(x: number, y: number, options?: { readonly zoom?: number; readonly isObeliskLeap?: boolean }): void;
   clearChainDiscoveryEvent(): void;
   setHasHydrated(hydrated: boolean): void;
@@ -378,6 +417,7 @@ export interface WorldActions {
     },
   ): WorldNode | null;
   lightNode(nodeId: EntityId): LightNodeResult | null;
+  checkAndRecordContinentClear(continentId: EntityId): ClearedContinentRecord | null;
   addAhaNote(
     nodeId: EntityId,
     content: string,
@@ -457,8 +497,8 @@ export interface WorldActions {
   toggleExhibitFeatured(exhibitId: EntityId): void;
   deleteMuseumExhibit(exhibitId: EntityId): void;
   transmuteResources(
-    from: keyof ResourceInventory,
-    to: keyof ResourceInventory,
+    from: 'aether' | 'stardust' | 'obsidian',
+    to: 'aether' | 'stardust' | 'obsidian',
     inputAmount: number,
     stackLevel: number,
   ): { readonly ok: boolean; readonly outputAmount: number; readonly reason?: string };
@@ -470,6 +510,19 @@ export interface WorldActions {
   openTimeCapsule(capsuleId: EntityId): { readonly ok: boolean; readonly reason?: string };
   deleteTimeCapsule(capsuleId: EntityId): void;
   claimObservatoryEchoBonus(): { readonly ok: boolean; readonly earnedStardust: number };
+
+  // 母港居民系统（拓荒驿馆招募、更名、告别；支持指定已解锁的文明专属移民外观）
+  recruitCitizen(
+    customName?: string,
+    preferredOutfit?: CitizenOutfit,
+  ): {
+    readonly ok: boolean;
+    readonly citizen?: HomelandCitizen;
+    readonly reason?: string;
+  };
+  renameCitizen(citizenId: EntityId, name: string): boolean;
+  dismissCitizen(citizenId: EntityId): void;
+  setStudyCompanion(citizenId: EntityId | null): void;
 
   // 沉浸潜行专注工作台（Focus Sanctum）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
@@ -612,17 +665,6 @@ const AHA_VARIANTS: readonly AhaBuildingVariant[] = [
   'crystal_spire',
 ];
 
-const BOUNTY_BLUEPRINT_POOL: readonly {
-  readonly moduleCode: string;
-  readonly moduleType: HomelandBuilding['moduleType'];
-  readonly name: string;
-}[] = [
-  { moduleCode: 'structure_clockwork_watchtower', moduleType: 'structure', name: '黄铜齿轮学者哨塔' },
-  { moduleCode: 'wonder_brass_astrolabe', moduleType: 'wonder', name: '精密星象仪奇观' },
-  { moduleCode: 'light_prism_refraction_tower', moduleType: 'light', name: '棱镜折射灯塔' },
-  { moduleCode: 'wall_crystal_bastion', moduleType: 'wall', name: '黑曜晶簇防线' },
-];
-
 function applyGoldenBonus(baseAmount: number, habitState: HabitState): number {
   return habitState.vitalityStatus === 'golden' ? Math.round(baseAmount * 1.25) : baseAmount;
 }
@@ -688,6 +730,81 @@ function hydrateFocusSessionFromRemote(
   };
 }
 
+/** 确保主岛始终存在预生成「星海船坞」核心建筑（兼容旧存档自动迁移至西南港湾海岸线） */
+function ensurePrebuiltHarborDock(
+  buildings: readonly HomelandBuilding[],
+  userId: EntityId,
+): readonly HomelandBuilding[] {
+  const hasDock = buildings.some(
+    (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_harbor_dock',
+  );
+  if (hasDock) {
+    return buildings;
+  }
+  const nowIso = new Date().toISOString();
+  const dock: HomelandBuilding = {
+    id: generateUUID(),
+    userId,
+    locationId: 'homeland',
+    gridX: DEFAULT_HARBOR_DOCK_POS.x,
+    gridY: DEFAULT_HARBOR_DOCK_POS.y,
+    x: DEFAULT_HARBOR_DOCK_POS.x,
+    y: DEFAULT_HARBOR_DOCK_POS.y,
+    moduleType: 'wonder',
+    moduleCode: 'wonder_harbor_dock',
+    label: '星海船坞',
+    rotation: 0,
+    stackLevel: 1,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    isDeleted: false,
+  };
+  return [...buildings, dock];
+}
+
+/** 校验指定大陆是否已满足通关条件：至少存在 1 处节点，且该大陆所有章节已安放、所有节点已点亮、所有赏金已完成 */
+function isContinentCleared(
+  continentId: EntityId,
+  state: Pick<WorldSnapshot, 'continents' | 'chapters' | 'nodes' | 'bounties'>,
+): {
+  readonly cleared: boolean;
+  readonly totalFocusSeconds: number;
+  readonly litNodeCount: number;
+  readonly completedBountyCount: number;
+} {
+  const continent = state.continents.find((c) => c.id === continentId && !c.isDeleted);
+  if (!continent) {
+    return { cleared: false, totalFocusSeconds: 0, litNodeCount: 0, completedBountyCount: 0 };
+  }
+  const cChapters = state.chapters.filter((ch) => !ch.isDeleted && ch.continentId === continentId);
+  const cNodes = state.nodes.filter((n) => !n.isDeleted && n.continentId === continentId);
+  if (cNodes.length === 0) {
+    return { cleared: false, totalFocusSeconds: 0, litNodeCount: 0, completedBountyCount: 0 };
+  }
+  const allChaptersPlaced = cChapters.every((ch) => Boolean(ch.placedNodeId));
+  const allNodesLit = cNodes.every((n) => n.status === 'lit');
+
+  const nodeIds = new Set(cNodes.map((n) => n.id));
+  const chapterIds = new Set(cChapters.map((ch) => ch.id));
+  const cBounties = state.bounties.filter(
+    (b) =>
+      !b.isDeleted &&
+      (nodeIds.has(b.cityNodeId) || (Boolean(b.chapterId) && chapterIds.has(b.chapterId!))),
+  );
+  const allBountiesDone = cBounties.every((b) => b.status === 'completed');
+
+  const totalFocusSeconds = cNodes.reduce((acc, n) => acc + n.totalFocusSeconds, 0);
+  const litNodeCount = cNodes.filter((n) => n.status === 'lit').length;
+  const completedBountyCount = cBounties.filter((b) => b.status === 'completed').length;
+
+  return {
+    cleared: allChaptersPlaced && allNodesLit && allBountiesDone,
+    totalFocusSeconds,
+    litNodeCount,
+    completedBountyCount,
+  };
+}
+
 function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
   return {
     schemaVersion: state.schemaVersion,
@@ -706,6 +823,9 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     customHabits: state.customHabits ?? DEFAULT_FALLBACK_HABITS,
     habitLogs: state.habitLogs,
     unlockedBlueprints: state.unlockedBlueprints,
+    clearedContinents: state.clearedContinents ?? [],
+    citizens: state.citizens ?? [],
+    studyCompanionId: state.studyCompanionId ?? null,
     museumWings: state.museumWings ?? DEFAULT_MUSEUM_WINGS,
     museumExhibits: state.museumExhibits ?? [],
     timeCapsules: state.timeCapsules ?? [],
@@ -752,6 +872,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       latestFleetLoot: null,
       latestSpiritReward: null,
       latestRuinLoot: null,
+      ruinFeedback: null,
       lastBuildFeedback: null,
       cameraFlyRequest: null,
       chainDiscoveryEvent: null,
@@ -956,17 +1077,37 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return { ok: false, reason: check.reason };
         }
 
+        const linkDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const linkCost = computeHomelandLinkCost(brush.moduleCode, linkDist);
+        if (!canAffordCost(state.habitState.resources, linkCost)) {
+          const reason = `资源不足：连接段按长度需消耗 ${formatResourceCostShort(linkCost)}`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
         const nowIso = new Date().toISOString();
         const newLink: HomelandLink = {
           id: generateUUID(),
           kind: brush.moduleType,
           fromId: anchor.id,
           toId: target.id,
+          moduleCode: brush.moduleCode,
+          lengthCost: linkCost,
           createdAt: nowIso,
         };
 
         set({
           homelandLinks: [...existingLinks, newLink],
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether - (linkCost.aether ?? 0),
+              stardust: state.habitState.resources.stardust - (linkCost.stardust ?? 0),
+              obsidian: state.habitState.resources.obsidian - (linkCost.obsidian ?? 0),
+            },
+            updatedAt: nowIso,
+          },
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           activeBuildBrush: null,
@@ -974,7 +1115,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           selectedBuildingId: null,
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
-          lastBuildFeedback: `已连接至既有「${target.label ?? target.moduleCode}」并结束本轮建造`,
+          lastBuildFeedback: `已连接至既有「${target.label ?? target.moduleCode}」（连接段消耗 ${formatResourceCostShort(linkCost)}）并结束本轮建造`,
         });
         return { ok: true, terminated: true, createdLink: newLink };
       },
@@ -986,10 +1127,30 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (!target) {
           return;
         }
+        const nowIso = new Date().toISOString();
+        const refund = target.lengthCost ?? {};
+        const refundAether = refund.aether ?? 0;
+        const refundStardust = refund.stardust ?? 0;
+        const refundObsidian = refund.obsidian ?? 0;
+        const hasRefund = refundAether > 0 || refundStardust > 0 || refundObsidian > 0;
         set({
           homelandLinks: existingLinks.filter((l) => l.id !== linkId),
           selectedLinkId: state.selectedLinkId === linkId ? null : state.selectedLinkId,
-          lastBuildFeedback: `已删除该段${target.kind === 'wall' ? '城墙' : '道路'}连接段`,
+          habitState: hasRefund
+            ? {
+                ...state.habitState,
+                resources: {
+                  ...state.habitState.resources,
+                  aether: state.habitState.resources.aether + refundAether,
+                  stardust: state.habitState.resources.stardust + refundStardust,
+                  obsidian: state.habitState.resources.obsidian + refundObsidian,
+                },
+                updatedAt: nowIso,
+              }
+            : state.habitState,
+          lastBuildFeedback: hasRefund
+            ? `已删除该段${target.kind === 'wall' ? '城墙' : '道路'}连接段，返还 ${formatResourceCostShort(refund)}`
+            : `已删除该段${target.kind === 'wall' ? '城墙' : '道路'}连接段`,
         });
       },
 
@@ -1114,6 +1275,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         set({ latestRuinLoot: null });
       },
 
+      clearRuinFeedback: () => {
+        set({ ruinFeedback: null });
+      },
+
       requestCameraFlyTo: (x, y, options) => {
         set({
           cameraFlyRequest: {
@@ -1163,8 +1328,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           isDeleted: false,
         };
 
-        // 为新建科目大陆自动生成随机古老遗迹
-        const newRuins = generateRuinsForContinent(continentId, input.biomeType, 4);
+        // 为新建科目大陆极低概率生成古老遗迹宝箱
+        const newRuins = generateRuinsForContinent(continentId, input.biomeType, 2);
 
         set((state) => ({
           continents: [...state.continents, continent],
@@ -1208,16 +1373,61 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       deleteContinent: (continentId) => {
         const nowIso = new Date().toISOString();
-        set((state) => ({
-          continents: state.continents.map((c) =>
-            c.id === continentId ? { ...c, isDeleted: true, updatedAt: nowIso } : c,
-          ),
-          worldView:
-            state.worldView.kind === 'continent' &&
-            state.worldView.continentId === continentId
-              ? { kind: 'overview' }
-              : state.worldView,
-        }));
+        set((state) => {
+          const removedNodeIds = new Set(
+            state.nodes.filter((n) => n.continentId === continentId).map((n) => n.id),
+          );
+          const removedChapterIds = new Set(
+            state.chapters.filter((ch) => ch.continentId === continentId).map((ch) => ch.id),
+          );
+          const focusOnDeleted = Boolean(
+            state.focusSession.nodeId && removedNodeIds.has(state.focusSession.nodeId),
+          );
+          if (focusOnDeleted) {
+            persistActiveFocusSession(null);
+          }
+          return {
+            continents: state.continents.map((c) =>
+              c.id === continentId ? { ...c, isDeleted: true, updatedAt: nowIso } : c,
+            ),
+            // 级联清理该大陆下的全部章节、城邦/灯塔/奇观节点、作业赏金、传送石碑、遗迹与通关记录，避免残留在天文台编年史中
+            chapters: state.chapters.map((ch) =>
+              ch.continentId === continentId
+                ? { ...ch, isDeleted: true, updatedAt: nowIso }
+                : ch,
+            ),
+            nodes: state.nodes.map((n) =>
+              n.continentId === continentId
+                ? { ...n, isDeleted: true, updatedAt: nowIso }
+                : n,
+            ),
+            bounties: state.bounties.map((b) =>
+              removedNodeIds.has(b.cityNodeId) ||
+              (Boolean(b.chapterId) && removedChapterIds.has(b.chapterId!))
+                ? { ...b, isDeleted: true, updatedAt: nowIso }
+                : b,
+            ),
+            obelisks: state.obelisks.map((ob) =>
+              removedNodeIds.has(ob.nodeAId) || removedNodeIds.has(ob.nodeBId)
+                ? { ...ob, isDeleted: true, updatedAt: nowIso }
+                : ob,
+            ),
+            ruins: state.ruins.filter((r) => r.continentId !== continentId),
+            clearedContinents: (state.clearedContinents ?? []).filter(
+              (cc) => cc.continentId !== continentId,
+            ),
+            selectedNodeId:
+              state.selectedNodeId && removedNodeIds.has(state.selectedNodeId)
+                ? null
+                : state.selectedNodeId,
+            focusSession: focusOnDeleted ? INITIAL_FOCUS_SESSION : state.focusSession,
+            worldView:
+              state.worldView.kind === 'continent' &&
+              state.worldView.continentId === continentId
+                ? { kind: 'overview' }
+                : state.worldView,
+          };
+        });
       },
 
       createChapter: (input) => {
@@ -1385,6 +1595,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return null;
         }
 
+        const currentShards = state.habitState.resources.insightShards ?? 0;
+        if (currentShards < 1) {
+          set({
+            ruinFeedback:
+              '开启大陆宝箱需消耗 1 枚「顿悟碎片」（每记录 1 条顿悟可获得 1 枚顿悟碎片）',
+          });
+          return null;
+        }
+
         const nowIso = new Date().toISOString();
         const earnedAether = applyGoldenBonus(
           16 + Math.floor(Math.random() * 16),
@@ -1415,11 +1634,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           existingTitles,
         );
 
-        // 2. 探索该文明风格大陆开启宝箱时，按长周期收集节奏低概率掉落稀有图纸（预计数月集齐全部图纸）：
-        //    - 本大陆专属文明建筑图纸：8% 掉落概率；
-        //    - 其余稀有建筑图纸池：5% 掉落概率。
+        // 2. 根据主岛「东方蓝图藏经阁」当前高度（1层灯塔 / 2层城邦 / 3层奇观 / 4层跨大陆全卷+3%寻宝灵感）决定可掉落的文明图纸池
         const existingCodes = new Set(state.unlockedBlueprints.map((b) => b.moduleCode));
-        const civBp = getCivBlueprintForStyle(civStyle);
+        const pavilionLevel = getMaxPavilionLevel(state.buildings);
+        const maxTier = getPavilionUnlockTier(pavilionLevel);
+        const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+        const styleCandidates = getCivBlueprintsForStyle(civStyle, maxTier).filter(
+          (bp) => !existingCodes.has(bp.moduleCode),
+        );
         let unlockedBpEntry:
           | {
               readonly moduleCode: string;
@@ -1428,21 +1650,27 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             }
           | null = null;
 
-        if (civBp && !existingCodes.has(civBp.moduleCode)) {
-          if (Math.random() < 0.08) {
+        if (styleCandidates.length > 0) {
+          if (Math.random() < 0.08 + luckBonus) {
+            const picked =
+              styleCandidates[Math.floor(Math.random() * styleCandidates.length)]!;
             unlockedBpEntry = {
-              moduleCode: civBp.moduleCode,
-              moduleType: civBp.moduleType,
-              name: civBp.label,
+              moduleCode: picked.moduleCode,
+              moduleType: picked.moduleType,
+              name: picked.label,
             };
           }
-        } else {
-          const unownedBonus = BOUNTY_BLUEPRINT_POOL.filter(
+        } else if (pavilionLevel >= 4) {
+          const allUnowned = CIVILIZATION_BLUEPRINTS.filter(
             (bp) => !existingCodes.has(bp.moduleCode),
           );
-          if (unownedBonus.length > 0 && Math.random() < 0.05) {
-            unlockedBpEntry =
-              unownedBonus[Math.floor(Math.random() * unownedBonus.length)] ?? null;
+          if (allUnowned.length > 0 && Math.random() < 0.05 + luckBonus) {
+            const picked = allUnowned[Math.floor(Math.random() * allUnowned.length)]!;
+            unlockedBpEntry = {
+              moduleCode: picked.moduleCode,
+              moduleType: picked.moduleType,
+              name: picked.label,
+            };
           }
         }
 
@@ -1466,12 +1694,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + earnedAether,
               stardust: state.habitState.resources.stardust + earnedStardust,
               obsidian: state.habitState.resources.obsidian + earnedObsidian,
+              insightShards: Math.max(0, (state.habitState.resources.insightShards ?? 0) - 1),
             },
             updatedAt: nowIso,
           },
+          ruinFeedback: null,
           museumExhibits: [newExhibit, ...currentExhibits],
           unlockedBlueprints: unlockedBpEntry
             ? [
@@ -1591,11 +1822,41 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const earnedAether = applyGoldenBonus(baseAether, state.habitState);
         const earnedStardust = applyGoldenBonus(baseStardust, state.habitState);
 
+        // 极低概率（10%）在首次点亮节点时于附近地貌发掘出 1 处隐藏宝箱遗迹（每座大陆未开启上限 2 处）
+        let discoveredRuin: ContinentRuin | null = null;
+        if (!alreadyLit) {
+          const unopenedOnContinent = state.ruins.filter(
+            (r) => r.continentId === target.continentId && !r.opened,
+          ).length;
+          if (unopenedOnContinent < 2 && Math.random() < 0.1) {
+            const continent = state.continents.find(
+              (c) => c.id === target.continentId && !c.isDeleted,
+            );
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 75 + Math.random() * 55;
+            discoveredRuin = {
+              id: generateUUID(),
+              continentId: target.continentId,
+              title: '星尘秘藏宝箱',
+              biomeType: continent?.biomeType ?? 'emerald_plains',
+              x: Math.round(target.x + Math.cos(angle) * dist),
+              y: Math.round(target.y + Math.sin(angle) * dist),
+              opened: false,
+              openedAt: null,
+            };
+          }
+        }
+
         set({
           nodes: workingNodes,
+          ruins: discoveredRuin ? [...state.ruins, discoveredRuin] : state.ruins,
+          ruinFeedback: discoveredRuin
+            ? '✦ 探索中意外发掘出一处稀有的大陆宝箱遗迹！（消耗 1 枚顿悟碎片可开启）'
+            : state.ruinFeedback,
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + earnedAether,
               stardust: state.habitState.resources.stardust + earnedStardust,
               obsidian: state.habitState.resources.obsidian,
@@ -1605,12 +1866,74 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           chainDiscoveryEvent: null,
         });
 
+        get().checkAndRecordContinentClear(target.continentId);
+
         return {
           litNode: initialLit,
           discoveredCities: [],
           earnedAether,
           earnedStardust,
         };
+      },
+
+      checkAndRecordContinentClear: (continentId) => {
+        const state = get();
+        const continent = state.continents.find(
+          (c) => c.id === continentId && !c.isDeleted,
+        );
+        if (!continent) {
+          return null;
+        }
+        const existingCleared = state.clearedContinents ?? [];
+        const alreadyCleared = existingCleared.find((cc) => cc.continentId === continentId);
+        const evalResult = isContinentCleared(continentId, state);
+        if (!evalResult.cleared) {
+          return alreadyCleared ?? null;
+        }
+        if (alreadyCleared) {
+          return alreadyCleared;
+        }
+
+        const nowIso = new Date().toISOString();
+        const record: ClearedContinentRecord = {
+          continentId: continent.id,
+          continentName: continent.name,
+          civilizationStyle: continent.civilizationStyle,
+          biomeType: continent.biomeType,
+          clearedAt: nowIso,
+          totalFocusSeconds: evalResult.totalFocusSeconds,
+          litNodeCount: evalResult.litNodeCount,
+          completedBountyCount: evalResult.completedBountyCount,
+        };
+
+        const monumentDef = getMonumentBlueprintForStyle(continent.civilizationStyle);
+        const hasMonumentBp =
+          monumentDef &&
+          state.unlockedBlueprints.some((bp) => bp.moduleCode === monumentDef.moduleCode);
+
+        set({
+          clearedContinents: [record, ...existingCleared],
+          unlockedBlueprints:
+            monumentDef && !hasMonumentBp
+              ? [
+                  ...state.unlockedBlueprints,
+                  {
+                    id: generateUUID(),
+                    userId: state.userId,
+                    moduleCode: monumentDef.moduleCode,
+                    moduleType: monumentDef.moduleType,
+                    name: monumentDef.label,
+                    unlockedVia: 'continent_clear',
+                    unlockedAt: nowIso,
+                  },
+                ]
+              : state.unlockedBlueprints,
+          lastBuildFeedback: monumentDef
+            ? `🎉 恭喜通关「${continent.name}」大陆！已免费解锁「${monumentDef.label}」，可前往母港免费建造！`
+            : `🎉 恭喜通关「${continent.name}」大陆！`,
+        });
+
+        return record;
       },
 
       addAhaNote: (nodeId, content, buildingVariant = 'scholar_pavilion') => {
@@ -1650,6 +1973,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             resources: {
               ...state.habitState.resources,
               stardust: state.habitState.resources.stardust + stardustReward,
+              insightShards: (state.habitState.resources.insightShards ?? 0) + 1,
             },
             updatedAt: nowIso,
           },
@@ -1769,15 +2093,37 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       placeHomelandModule: (worldX, worldY, brush) => {
         const state = get();
         const def = getBlueprintDef(brush.moduleCode);
-        if (def && !isBlueprintUnlocked(def, state.unlockedBlueprints)) {
+        if (def?.isPrebuiltCore) {
+          const existingCore = state.buildings.find(
+            (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === brush.moduleCode,
+          );
+          if (existingCore) {
+            const reason = `主岛已建有「${def.label}」，点击选中后使用「移动位置」即可调整其海岸停泊点`;
+            set({ selectedBuildingId: existingCore.id, lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+        }
+        if (def && !isBlueprintUnlocked(def, state.unlockedBlueprints, state.clearedContinents)) {
           const styleLabel = def.requiredCivStyle
             ? CIVILIZATION_STYLE_META[def.requiredCivStyle].label
             : '对应风格';
-          const reason = `尚未获得「${def.label}」图纸，请前往「${styleLabel}」大陆开启宝箱或完成赏金解锁！`;
+          const reason = def.isMonument
+            ? `尚未解锁「${def.label}」，通关任意一座「${styleLabel}」大陆后即可免费建造！`
+            : `尚未获得「${def.label}」图纸，请提升藏经阁高度并前往「${styleLabel}」大陆探索解锁！`;
           set({ lastBuildFeedback: reason });
           return { ok: false, reason };
         }
-        const cost = def?.cost ?? { aether: 6 };
+        // 严格藏经阁层数门控：藏经阁只有几层，就只能建造对应层数内的文明图纸建筑
+        if (def?.requiredCivStyle && !def.isMonument) {
+          const pavilionLevel = getMaxPavilionLevel(state.buildings);
+          const reqLvl = def.requiredPavilionLevel ?? 1;
+          if (pavilionLevel < reqLvl) {
+            const reason = `「${def.label}」需将「东方蓝图藏经阁」加盖至第 ${reqLvl} 层才可建造（当前 ${pavilionLevel} 层）`;
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+        }
+        const nodeCost = def?.cost ?? { aether: 6 };
 
         const rx = Math.round(worldX);
         const ry = Math.round(worldY);
@@ -1786,7 +2132,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         );
 
         // 0. 链式建造吸附：若点击落在既有同类城墙（44×44 包围盒）或道路节点（24px 内）上，
-        // 直接转交 handleChainNodeClick（起笔 / 切换起点 / 收口连接并终止本轮建造），且收口连接不消耗新建材料！
+        // 直接转交 handleChainNodeClick（起笔 / 切换起点 / 收口连接并终止本轮建造；连接段按长度付费）
         const isChainable = brush.moduleType === 'road' || brush.moduleType === 'wall';
         if (isChainable) {
           const hitExisting = homelandBuildings.find((b) => {
@@ -1805,8 +2151,31 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
-        if (!canAffordCost(state.habitState.resources, cost)) {
-          const reason = '资源不足，前往大陆探索点亮灯塔或收割星辉灵兽获取更多材料';
+        const chainAnchor =
+          isChainable && state.buildChainAnchorId
+            ? homelandBuildings.find(
+                (b) =>
+                  b.id === state.buildChainAnchorId &&
+                  b.moduleType === brush.moduleType,
+              ) ?? null
+            : null;
+
+        // 道路/城墙若存在链式起点，按连接段长度额外计费
+        const chainLinkCost: Readonly<Partial<ResourceInventory>> | null = chainAnchor
+          ? (() => {
+              const ap = getBuildingWorldPosition(chainAnchor);
+              const dist = Math.hypot(rx - ap.x, ry - ap.y);
+              return computeHomelandLinkCost(brush.moduleCode, dist);
+            })()
+          : null;
+        const totalCost = chainLinkCost
+          ? mergeResourceCosts(nodeCost, chainLinkCost)
+          : nodeCost;
+
+        if (!canAffordCost(state.habitState.resources, totalCost)) {
+          const reason = chainLinkCost
+            ? `资源不足：需 ${formatResourceCostShort(totalCost)}（节点 ${formatResourceCostShort(nodeCost)} + 连接段 ${formatResourceCostShort(chainLinkCost)}）`
+            : `资源不足（需 ${formatResourceCostShort(nodeCost)}），前往大陆探索点亮灯塔或收割星辉灵兽获取更多材料`;
           set({ lastBuildFeedback: reason });
           return { ok: false, reason };
         }
@@ -1834,26 +2203,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return { ok: false, reason };
         }
 
-        // 2. 检查地形：发光道路与光轨允许向浅海延伸，其余建筑需落在主岛陆地
-        const terrainSample = sampleHomelandTerrain(rx, ry);
-        const minElev = brush.moduleType === 'road' ? -0.14 : 0.01;
-        if (terrainSample.elevation < minElev) {
-          const reason = '这里是深海水域，请将建筑落在主岛陆地或浅滩海岸';
-          set({ lastBuildFeedback: reason });
-          return { ok: false, reason };
+        // 2. 检查地形：星海船坞须位于海陆衔接处；道路/光轨允许向浅海延伸；其余建筑需落在主岛陆地
+        if (def?.requiresCoastline) {
+          if (!sampleHomelandCoastline(rx, ry).isCoastline) {
+            const reason = `「${def.label}」需放置在主岛任意海陆衔接处（海岸浅滩边缘）`;
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+        } else {
+          const terrainSample = sampleHomelandTerrain(rx, ry);
+          const minElev = brush.moduleType === 'road' ? -0.14 : 0.01;
+          if (terrainSample.elevation < minElev) {
+            const reason = '这里是深海水域，请将建筑落在主岛陆地或浅滩海岸';
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
         }
 
         const nowIso = new Date().toISOString();
         const existingLinks = state.homelandLinks ?? [];
-
-        const chainAnchor =
-          isChainable && state.buildChainAnchorId
-            ? homelandBuildings.find(
-                (b) =>
-                  b.id === state.buildChainAnchorId &&
-                  b.moduleType === brush.moduleType,
-              ) ?? null
-            : null;
 
         // 检查落位点本身是否落在既有连接段小范围内（忽略与当前起点相连的段，由下方角度校验处理）
         const buildingById = new Map<string, HomelandBuilding>();
@@ -1903,10 +2271,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return Math.hypot(pos.x - rx, pos.y - ry) <= 30;
         });
 
-        const nextResources = {
-          aether: state.habitState.resources.aether - (cost.aether ?? 0),
-          stardust: state.habitState.resources.stardust - (cost.stardust ?? 0),
-          obsidian: state.habitState.resources.obsidian - (cost.obsidian ?? 0),
+        const nextResources: ResourceInventory = {
+          ...state.habitState.resources,
+          aether: state.habitState.resources.aether - (totalCost.aether ?? 0),
+          stardust: state.habitState.resources.stardust - (totalCost.stardust ?? 0),
+          obsidian: state.habitState.resources.obsidian - (totalCost.obsidian ?? 0),
         };
 
         // 3. 点击近距离同款可堆叠建筑（如玻璃温室舱）触发垂直堆叠（最多 4 层）
@@ -1950,6 +2319,27 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
+        // 若建造大陆通关纪念碑，自动绑定一座对应文明风格的已通关大陆记录（优先绑定尚未立碑的大陆）
+        let monumentContinentId: EntityId | undefined;
+        let monumentInscription: string | undefined;
+        if (def?.isMonument && def.requiredCivStyle) {
+          const matchingCleared = (state.clearedContinents ?? []).filter(
+            (cc) => cc.civilizationStyle === def.requiredCivStyle,
+          );
+          const alreadyPlacedIds = new Set(
+            homelandBuildings
+              .filter((b) => Boolean(b.monumentContinentId))
+              .map((b) => b.monumentContinentId!),
+          );
+          const chosen =
+            matchingCleared.find((cc) => !alreadyPlacedIds.has(cc.continentId)) ??
+            matchingCleared[0];
+          if (chosen) {
+            monumentContinentId = chosen.continentId;
+            monumentInscription = `于 ${chosen.clearedAt.slice(0, 10)} 通关「${chosen.continentName}」大陆`;
+          }
+        }
+
         const building: HomelandBuilding = {
           id: generateUUID(),
           userId: state.userId,
@@ -1963,6 +2353,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           label: brush.label,
           rotation: state.buildRotation,
           stackLevel: 1,
+          customInscription: monumentInscription,
+          monumentContinentId,
           createdAt: nowIso,
           updatedAt: nowIso,
           isDeleted: false,
@@ -1975,6 +2367,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 kind: brush.moduleType as 'road' | 'wall',
                 fromId: chainAnchor.id,
                 toId: building.id,
+                moduleCode: brush.moduleCode,
+                lengthCost: chainLinkCost ?? undefined,
                 createdAt: nowIso,
               }
             : null;
@@ -1992,9 +2386,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             updatedAt: nowIso,
           },
           lastBuildFeedback: createdLink
-            ? `已新建「${brush.label}」并生成连接段（点击空地继续延伸，点击既有节点收口结束）`
+            ? `已新建「${brush.label}」并铺设连接段（共消耗 ${formatResourceCostShort(totalCost)}，含长度费）`
             : isChainable
-              ? `已落成「${brush.label}」起点（继续点击空地即可铺设连接段）`
+              ? `已落成「${brush.label}」起点（继续点击空地即可按长度铺设连接段）`
               : `已在 (${rx}, ${ry}) 自由落成「${brush.label}」`,
         });
 
@@ -2033,12 +2427,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           (b) => !b.isDeleted && b.locationId === 'homeland' && b.id !== buildingId,
         );
 
+        const targetDef = getBlueprintDef(target.moduleCode);
+        const fogScale = targetDef?.requiresCoastline ? 1.12 : 0.96;
         const unlockedZones = getHomelandExpansionZones(
           state.habitState.islandExpansionCount,
         );
         const isInUnlockedFog =
           unlockedZones.some(
-            (z) => Math.hypot(rx - z.x, ry - z.y) <= z.radius * 0.96,
+            (z) => Math.hypot(rx - z.x, ry - z.y) <= z.radius * fogScale,
           ) ||
           otherBuildings.some((b) => {
             const bDef = getBlueprintDef(b.moduleCode);
@@ -2055,12 +2451,20 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return { ok: false, reason };
         }
 
-        const terrainSample = sampleHomelandTerrain(rx, ry);
-        const minElev = target.moduleType === 'road' ? -0.14 : 0.01;
-        if (terrainSample.elevation < minElev) {
-          const reason = '目标是深海水域，请将建筑移动至主岛陆地';
-          set({ lastBuildFeedback: reason });
-          return { ok: false, reason };
+        if (targetDef?.requiresCoastline) {
+          if (!sampleHomelandCoastline(rx, ry).isCoastline) {
+            const reason = `「${target.label ?? targetDef.label}」必须移动至主岛任意海陆衔接处（海岸线边缘）`;
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+        } else {
+          const terrainSample = sampleHomelandTerrain(rx, ry);
+          const minElev = target.moduleType === 'road' ? -0.14 : 0.01;
+          if (terrainSample.elevation < minElev) {
+            const reason = '目标是深海水域，请将建筑移动至主岛陆地';
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
         }
 
         const nowIso = new Date().toISOString();
@@ -2123,6 +2527,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether - (def.cost.aether ?? 0),
               stardust: state.habitState.resources.stardust - (def.cost.stardust ?? 0),
               obsidian: state.habitState.resources.obsidian - (def.cost.obsidian ?? 0),
@@ -2158,6 +2563,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + refundAether,
               stardust: state.habitState.resources.stardust + refundStardust,
               obsidian: state.habitState.resources.obsidian + refundObsidian,
@@ -2174,22 +2580,37 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (!target) {
           return;
         }
-        const nowIso = new Date().toISOString();
         const def = getBlueprintDef(target.moduleCode);
+        if (def?.isPrebuiltCore) {
+          set({
+            lastBuildFeedback: `「${target.label ?? def.label}」为主岛预生成核心建筑，可自由移动至任意海陆衔接处，不可拆除`,
+          });
+          return;
+        }
+        const nowIso = new Date().toISOString();
         const layers = Math.max(1, target.stackLevel);
-        const refundAether = (def?.cost.aether ?? 0) * layers;
-        const refundStardust = (def?.cost.stardust ?? 0) * layers;
-        const refundObsidian = (def?.cost.obsidian ?? 0) * layers;
+        const existingLinks = state.homelandLinks ?? [];
+        const removedLinks = existingLinks.filter(
+          (l) => l.fromId === buildingId || l.toId === buildingId,
+        );
+        const remainingLinks = existingLinks.filter(
+          (l) => l.fromId !== buildingId && l.toId !== buildingId,
+        );
+
+        let refundAether = (def?.cost.aether ?? 0) * layers;
+        let refundStardust = (def?.cost.stardust ?? 0) * layers;
+        let refundObsidian = (def?.cost.obsidian ?? 0) * layers;
+        for (const link of removedLinks) {
+          refundAether += link.lengthCost?.aether ?? 0;
+          refundStardust += link.lengthCost?.stardust ?? 0;
+          refundObsidian += link.lengthCost?.obsidian ?? 0;
+        }
 
         const refundParts: string[] = [];
         if (refundAether > 0) refundParts.push(`+${refundAether} 以太`);
         if (refundStardust > 0) refundParts.push(`+${refundStardust} 星尘`);
         if (refundObsidian > 0) refundParts.push(`+${refundObsidian} 黑曜石`);
 
-        const existingLinks = state.homelandLinks ?? [];
-        const remainingLinks = existingLinks.filter(
-          (l) => l.fromId !== buildingId && l.toId !== buildingId,
-        );
         const removedSelectedLink =
           state.selectedLinkId &&
           !remainingLinks.some((l) => l.id === state.selectedLinkId);
@@ -2211,6 +2632,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + refundAether,
               stardust: state.habitState.resources.stardust + refundStardust,
               obsidian: state.habitState.resources.obsidian + refundObsidian,
@@ -2328,6 +2750,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nextHabitState: HabitState = {
           ...state.habitState,
           resources: {
+            ...state.habitState.resources,
             aether:
               state.habitState.resources.aether +
               applyGoldenBonus(reward.aether ?? 0, state.habitState),
@@ -2500,6 +2923,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       tickHabitLifecycle: () => {
         const state = get();
+        if (!state.hasHydrated) {
+          return;
+        }
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
         let nextHabitState = state.habitState;
@@ -2702,28 +3128,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const existingTitles = new Set(currentExhibits.map((e) => e.title));
         const fleetCurio = generateFleetVoyageExhibit(existingTitles);
 
-        // 按长周期收集节奏低概率带回未解锁特殊建筑图纸（7% 概率，包含 8 种文明奇观与 4 种稀有图纸，约数月集齐）
+        // 按藏经阁高度开放对应阶位的文明图纸掉落池（7% 基础掉率，满层 4 层藏经阁额外 +3%）
         const existingCodes = new Set(state.unlockedBlueprints.map((b) => b.moduleCode));
-        const allSpecialPool: {
-          readonly moduleCode: string;
-          readonly moduleType: HomelandBuilding['moduleType'];
-          readonly name: string;
-        }[] = [
-          ...CIVILIZATION_BLUEPRINTS.map((bp) => ({
-            moduleCode: bp.moduleCode,
-            moduleType: bp.moduleType,
-            name: bp.label,
-          })),
-          ...BOUNTY_BLUEPRINT_POOL,
-        ];
-        const unownedPool = allSpecialPool.filter(
-          (bp) => !existingCodes.has(bp.moduleCode),
-        );
+        const pavilionLevel = getMaxPavilionLevel(state.buildings);
+        const maxTier = getPavilionUnlockTier(pavilionLevel);
+        const fleetDropRate = 0.07 + (pavilionLevel >= 4 ? 0.03 : 0);
+        const unownedPool = CIVILIZATION_BLUEPRINTS.filter(
+          (bp) =>
+            (bp.requiredPavilionLevel ?? 1) <= maxTier &&
+            !existingCodes.has(bp.moduleCode),
+        ).map((bp) => ({
+          moduleCode: bp.moduleCode,
+          moduleType: bp.moduleType,
+          name: bp.label,
+        }));
         const hiddenCities = state.nodes.filter(
           (n) => !n.isDeleted && n.nodeType === 'city' && n.status === 'hidden',
         );
         const unownedBp =
-          unownedPool.length > 0 && Math.random() < 0.07
+          unownedPool.length > 0 && Math.random() < fleetDropRate
             ? (unownedPool[Math.floor(Math.random() * unownedPool.length)] ?? null)
             : null;
         const giveBlueprint = Boolean(unownedBp);
@@ -2781,6 +3204,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             fleetStatus: 'docked',
             fleetReturnAt: null,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + earnedAether,
               stardust: state.habitState.resources.stardust + earnedStardust,
               obsidian: state.habitState.resources.obsidian + earnedObsidian,
@@ -2986,6 +3410,141 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         return { ok: true, earnedStardust };
       },
 
+      recruitCitizen: (customName, preferredOutfit) => {
+        const state = get();
+        const hall = state.buildings.find(
+          (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_citizen_hall',
+        );
+        if (!hall) {
+          const reason = '请先在主岛建造「拓荒驿馆」，方可招募并接待新居民！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const currentCitizens = state.citizens ?? [];
+        const popCap = computeHomelandPopulationCap(state.buildings);
+        if (currentCitizens.length >= popCap.totalCap) {
+          const reason = `主岛人口已达上限（${currentCitizens.length}/${popCap.totalCap}），在主岛建造其他大陆的城邦/文明建筑可提升人口上限！`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const unlockedOutfits = getUnlockedCitizenOutfits(state.buildings);
+        let chosenOutfit: CitizenOutfit;
+        if (preferredOutfit) {
+          if (!unlockedOutfits.includes(preferredOutfit)) {
+            const meta = getCitizenOutfitMeta(preferredOutfit);
+            const styleLabel = meta.requiredCivStyle
+              ? CIVILIZATION_STYLE_META[meta.requiredCivStyle].label
+              : '对应文明';
+            const reason = `「${meta.label}」尚未解锁：在主岛建造任意一座「${styleLabel}」建筑后即可招募该文明移民！`;
+            set({ lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+          chosenOutfit = preferredOutfit;
+        } else {
+          // 未指定时从已解锁外观中轮换（若已解锁文明移民，优先丰富尚未入驻的文明外观）
+          const existingOutfits = new Set(currentCitizens.map((c) => c.outfit));
+          const unrepresented = unlockedOutfits.filter((o) => !existingOutfits.has(o));
+          const pool = unrepresented.length > 0 ? unrepresented : unlockedOutfits;
+          chosenOutfit = pool[currentCitizens.length % pool.length] ?? 'scholar';
+        }
+
+        if (!canAffordCost(state.habitState.resources, CITIZEN_RECRUIT_COST)) {
+          const reason = `资源不足：招募新居民需消耗 ${formatResourceCostShort(CITIZEN_RECRUIT_COST)}`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const nowIso = new Date().toISOString();
+        const hallPos = getBuildingWorldPosition(hall);
+        const meta = getCitizenOutfitMeta(chosenOutfit);
+        const usedNames = new Set(currentCitizens.map((c) => c.name));
+        const defaultName =
+          meta.presetNames.find((n) => !usedNames.has(n)) ??
+          meta.presetNames[currentCitizens.length % meta.presetNames.length] ??
+          meta.label;
+        const finalName = customName?.trim() || defaultName;
+
+        const citizen: HomelandCitizen = {
+          id: generateUUID(),
+          name: finalName,
+          role: meta.defaultRole,
+          outfit: chosenOutfit,
+          homeX: Math.round(hallPos.x),
+          homeY: Math.round(hallPos.y + 18),
+          exp: 0,
+          affinity: 0,
+          focusSecondsTogether: 0,
+          focusSessionsTogether: 0,
+          createdAt: nowIso,
+        };
+
+        const shouldAutoCompanion = !state.studyCompanionId && currentCitizens.length === 0;
+
+        set({
+          citizens: [...currentCitizens, citizen],
+          studyCompanionId: shouldAutoCompanion ? citizen.id : (state.studyCompanionId ?? null),
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether - (CITIZEN_RECRUIT_COST.aether ?? 0),
+              stardust: state.habitState.resources.stardust - (CITIZEN_RECRUIT_COST.stardust ?? 0),
+              obsidian: state.habitState.resources.obsidian - (CITIZEN_RECRUIT_COST.obsidian ?? 0),
+            },
+            updatedAt: nowIso,
+          },
+          lastBuildFeedback: shouldAutoCompanion
+            ? `新居民「${citizen.name}（${meta.label}）」已入驻主岛，并自动成为你的第一位专注伴读伙伴！`
+            : `新居民「${citizen.name}（${meta.label} · ${citizen.role}）」已入驻主岛！当前人口 ${currentCitizens.length + 1}/${popCap.totalCap}`,
+        });
+
+        return { ok: true, citizen };
+      },
+
+      renameCitizen: (citizenId, name) => {
+        const trimmed = name.trim();
+        if (!trimmed) return false;
+        const state = get();
+        const current = state.citizens ?? [];
+        if (!current.some((c) => c.id === citizenId)) return false;
+        set({
+          citizens: current.map((c) => (c.id === citizenId ? { ...c, name: trimmed } : c)),
+        });
+        return true;
+      },
+
+      dismissCitizen: (citizenId) => {
+        const state = get();
+        const current = state.citizens ?? [];
+        const target = current.find((c) => c.id === citizenId);
+        if (!target) return;
+        set({
+          citizens: current.filter((c) => c.id !== citizenId),
+          studyCompanionId:
+            state.studyCompanionId === citizenId ? null : (state.studyCompanionId ?? null),
+          lastBuildFeedback: `居民「${target.name}」已启程前往远方游历`,
+        });
+      },
+
+      setStudyCompanion: (citizenId) => {
+        const state = get();
+        if (!citizenId) {
+          set({
+            studyCompanionId: null,
+            lastBuildFeedback: '已取消当前专注伴读伙伴，随时可在拓荒驿馆重新指派',
+          });
+          return;
+        }
+        const target = (state.citizens ?? []).find((c) => c.id === citizenId);
+        if (!target) return;
+        set({
+          studyCompanionId: target.id,
+          lastBuildFeedback: `已选定「${target.name}」为专注伴读伙伴！之后的专注时长将转化为 TA 的经验值与亲密值`,
+        });
+      },
+
       harvestSpiritCreature: (spiritId) => {
         const state = get();
         if (state.habitState.vitalityStatus !== 'golden' || state.activeSpirits.length === 0) {
@@ -3019,6 +3578,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...state.habitState,
             resources: {
+              ...state.habitState.resources,
               aether: state.habitState.resources.aether + earnedAether,
               stardust: state.habitState.resources.stardust + earnedStardust,
               obsidian: state.habitState.resources.obsidian + earnedObsidian,
@@ -3208,9 +3768,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           habitState: {
             ...curr.habitState,
             resources: {
+              ...curr.habitState.resources,
               aether: curr.habitState.resources.aether,
               stardust: curr.habitState.resources.stardust + stardustFromAha,
               obsidian: curr.habitState.resources.obsidian + obsidianFromDumps,
+              insightShards: (curr.habitState.resources.insightShards ?? 0) + ahaCount,
             },
             updatedAt: nowIso,
           },
@@ -3280,34 +3842,39 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               const targetContinent = get().continents.find(
                 (c) => c.id === targetNode.continentId && !c.isDeleted,
               );
-              const civBp = targetContinent
-                ? getCivBlueprintForStyle(targetContinent.civilizationStyle)
-                : undefined;
-              const unownedBonusList = BOUNTY_BLUEPRINT_POOL.filter(
-                (bp) => !existingCodes.has(bp.moduleCode),
-              );
-              const candidateBp =
-                civBp && !existingCodes.has(civBp.moduleCode)
-                  ? {
-                      moduleCode: civBp.moduleCode,
-                      moduleType: civBp.moduleType,
-                      name: civBp.label,
-                    }
-                  : unownedBonusList.length > 0
-                    ? (unownedBonusList[Math.floor(Math.random() * unownedBonusList.length)] ?? null)
-                    : null;
+              const pavilionLevel = getMaxPavilionLevel(get().buildings);
+              const maxTier = getPavilionUnlockTier(pavilionLevel);
+              const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+              const styleCandidates = targetContinent
+                ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
+                    (bp) => !existingCodes.has(bp.moduleCode),
+                  )
+                : [];
+              const fallbackAll =
+                pavilionLevel >= 4
+                  ? CIVILIZATION_BLUEPRINTS.filter((bp) => !existingCodes.has(bp.moduleCode))
+                  : [];
+              const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
+              const pickedDef =
+                pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
 
-              // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%），保持数月长期收集节奏
+              // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%，满层藏经阁额外 +3%）
               const bountyBpDropChance =
-                bounty.difficulty === 'epic'
+                (bounty.difficulty === 'epic'
                   ? 0.18
                   : bounty.difficulty === 'hard'
                     ? 0.12
                     : bounty.difficulty === 'easy'
                       ? 0.05
-                      : 0.08;
+                      : 0.08) + luckBonus;
               const rolledBlueprint =
-                candidateBp && Math.random() < bountyBpDropChance ? candidateBp : null;
+                pickedDef && Math.random() < bountyBpDropChance
+                  ? {
+                      moduleCode: pickedDef.moduleCode,
+                      moduleType: pickedDef.moduleType,
+                      name: pickedDef.label,
+                    }
+                  : null;
               unlockedBlueprintName = rolledBlueprint ? rolledBlueprint.name : null;
 
               set((curr) => ({
@@ -3319,6 +3886,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 habitState: {
                   ...curr.habitState,
                   resources: {
+                    ...curr.habitState.resources,
                     aether: curr.habitState.resources.aether + bountyAether,
                     stardust: curr.habitState.resources.stardust + bountyStardust,
                     obsidian: curr.habitState.resources.obsidian + bountyObsidian,
@@ -3340,6 +3908,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                     ]
                   : curr.unlockedBlueprints,
               }));
+
+              get().checkAndRecordContinentClear(targetNode.continentId);
             }
           }
 
@@ -3356,6 +3926,75 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             }
             get().selectNode(latestNode.id);
             get().requestCameraFlyTo(latestNode.x, latestNode.y, { zoom: 1.05 });
+          }
+        }
+
+        // 3. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
+        let companionReport: CompanionSettlementReport | null = null;
+        const latestState = get();
+        const activeCompanionId = latestState.studyCompanionId ?? null;
+        if (activeCompanionId && elapsedSeconds >= 5) {
+          const companion = (latestState.citizens ?? []).find(
+            (c) => c.id === activeCompanionId,
+          );
+          if (companion) {
+            const { earnedExp, earnedAffinity } = computeCompanionFocusGrowth(
+              elapsedSeconds,
+              ahaCount,
+              resolved,
+            );
+            const prevExp = companion.exp ?? 0;
+            const prevAffinity = companion.affinity ?? 0;
+            const nextExp = prevExp + earnedExp;
+            const nextAffinity = prevAffinity + earnedAffinity;
+            const prevLvl = getCitizenLevelInfo(prevExp).level;
+            const nextLvlInfo = getCitizenLevelInfo(nextExp);
+            const nextAffInfo = getCitizenAffinityInfo(nextAffinity);
+            const leveledUp = nextLvlInfo.level > prevLvl;
+
+            const minsDisplay = Math.max(1, Math.round(elapsedSeconds / 60));
+            const quotes = leveledUp
+              ? [
+                  `和你一起专注太充实了，我也晋升为 Lv.${nextLvlInfo.level}「${nextLvlInfo.title}」啦！`,
+                  `感觉自己的学识又精进了一步，谢谢你带我一起探索！`,
+                ]
+              : resolved
+                ? [
+                    `灯塔亮起来的那一刻真美！这 ${minsDisplay} 分钟辛苦啦，快歇歇吧。`,
+                    `又陪你攻克了一道难题，回主岛后请你喝杯热茶！`,
+                  ]
+                : [
+                    `哪怕只是安静并肩坐着，这 ${minsDisplay} 分钟也很珍贵，好好休息吧！`,
+                    `所有灵感都帮你收好了，下次想继续时随时叫我！`,
+                  ];
+
+            set((curr) => ({
+              citizens: (curr.citizens ?? []).map((c) =>
+                c.id === companion.id
+                  ? {
+                      ...c,
+                      exp: nextExp,
+                      affinity: nextAffinity,
+                      focusSecondsTogether: (c.focusSecondsTogether ?? 0) + elapsedSeconds,
+                      focusSessionsTogether: (c.focusSessionsTogether ?? 0) + 1,
+                    }
+                  : c,
+              ),
+            }));
+
+            companionReport = {
+              citizenId: companion.id,
+              citizenName: companion.name,
+              outfit: companion.outfit,
+              earnedExp,
+              earnedAffinity,
+              newLevel: nextLvlInfo.level,
+              levelTitle: nextLvlInfo.title,
+              leveledUp,
+              newAffinity: nextAffinity,
+              affinityLabel: nextAffInfo.label,
+              encouragement: quotes[Math.floor(Math.random() * quotes.length)]!,
+            };
           }
         }
 
@@ -3379,6 +4018,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           earnedObsidian,
           discoveredCityTitles,
           unlockedBlueprintName,
+          companionReport,
         };
       },
 
@@ -3397,10 +4037,19 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           nextFocusSession.phase === 'takeoff' || nextFocusSession.phase === 'cruise';
         persistActiveFocusSession(isRemoteFocusActive ? nextFocusSession : null);
 
+        const nextBuildings = ensurePrebuiltHarborDock(
+          snapshot.buildings,
+          snapshot.userId,
+        );
+
         set((curr) => ({
           ...snapshot,
+          buildings: nextBuildings,
           homelandLinks: snapshot.homelandLinks ?? [],
           customHabits: snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
+          clearedContinents: snapshot.clearedContinents ?? [],
+          citizens: snapshot.citizens ?? [],
+          studyCompanionId: snapshot.studyCompanionId ?? null,
           museumWings: snapshot.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits:
             snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
@@ -3449,11 +4098,52 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       name: STORAGE_KEY,
       storage: createJSONStorage(() => terraStorageAdapter),
       partialize: (state): WorldSnapshot => pickSnapshot(state),
-      onRehydrateStorage: () => (state) => {
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<WorldSnapshot> | null) ?? {};
+        return {
+          ...currentState,
+          ...persisted,
+          customHabits: persisted.customHabits ?? currentState.customHabits ?? DEFAULT_FALLBACK_HABITS,
+          clearedContinents: persisted.clearedContinents ?? currentState.clearedContinents ?? [],
+          citizens: persisted.citizens ?? currentState.citizens ?? [],
+          studyCompanionId:
+            persisted.studyCompanionId !== undefined
+              ? persisted.studyCompanionId
+              : (currentState.studyCompanionId ?? null),
+          museumWings: persisted.museumWings ?? currentState.museumWings ?? DEFAULT_MUSEUM_WINGS,
+          museumExhibits: persisted.museumExhibits ?? currentState.museumExhibits ?? [],
+          timeCapsules: persisted.timeCapsules ?? currentState.timeCapsules ?? [],
+          lastObservatoryEchoDate:
+            persisted.lastObservatoryEchoDate ?? currentState.lastObservatoryEchoDate ?? null,
+        };
+      },
+      onRehydrateStorage: () => (state, error) => {
+        if (error) {
+          console.error(
+            '[TerraPersist] 本地存档水合异常，保持写入保护锁以防覆盖数据:',
+            error,
+          );
+          return;
+        }
+        // 严格在水合合并完成后才解锁存储写入闸门，彻底杜绝未水合种子覆写本地存档
+        unlockTerraPersistWrites();
         state?.setHasHydrated(true);
         state?.tickHabitLifecycle();
-        // 若手机息屏或系统回收 WebView 后重新拉起应用，自动恢复未结算的专注会话并补齐熄屏期间经过时间
         if (state) {
+          // 为既有存档自动补齐预生成的「星海船坞」港口建筑，并检查已通关大陆纪念碑
+          const patchedBuildings = ensurePrebuiltHarborDock(state.buildings, state.userId);
+          if (patchedBuildings !== state.buildings) {
+            useMockWorldStore.setState({ buildings: patchedBuildings });
+          }
+          // 清理残留的孤立已删大陆节点/章节，确保天文台编年史只保留有效大陆统计
+          const activeContinentIds = new Set(
+            state.continents.filter((c) => !c.isDeleted).map((c) => c.id),
+          );
+          for (const cId of activeContinentIds) {
+            useMockWorldStore.getState().checkAndRecordContinentClear(cId);
+          }
+
+          // 若手机息屏或系统回收 WebView 后重新拉起应用，自动恢复未结算的专注会话并补齐熄屏期间经过时间
           const restored = loadPersistedActiveFocusSession(state.nodes);
           if (restored) {
             useMockWorldStore.setState({

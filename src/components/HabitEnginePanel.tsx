@@ -42,10 +42,12 @@ interface HabitEnginePanelProps {
  * 2. 脑力劳动：当日完成全部脑力项目后探索者帆船启航，至 24:00 自动返航并带回随机盲盒奖励；
  * 3. 项目增删统一收口在「设置 → 习惯事件设置」中管理。
  */
+const EMPTY_CUSTOM_HABITS: readonly never[] = [];
+
 export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {}) {
   const worldView = useWorldStore((s) => s.worldView);
   const habitState = useWorldStore((s) => s.habitState);
-  const customHabits = useWorldStore((s) => s.customHabits ?? []);
+  const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
   const activeSpirits = useWorldStore((s) => s.activeSpirits);
   const latestFleetLoot = useWorldStore((s) => s.latestFleetLoot);
 

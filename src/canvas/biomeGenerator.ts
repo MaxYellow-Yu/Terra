@@ -716,6 +716,79 @@ export function isHomelandLandAt(worldX: number, worldY: number): boolean {
   return sampleHomelandTerrain(worldX, worldY).elevation > 0.015;
 }
 
+export interface HomelandCoastlineSample {
+  readonly isCoastline: boolean;
+  readonly waterDirX: number;
+  readonly waterDirY: number;
+}
+
+/**
+ * 检测某坐标是否位于主岛「海陆衔接处」（海岸浅滩边缘），并计算朝向邻近海域的单位方向向量：
+ * 用于星海船坞（wonder_harbor_dock）的放置/移动校验，以及让探索者帆船自动停泊在船坞旁的深水侧。
+ */
+export function sampleHomelandCoastline(
+  worldX: number,
+  worldY: number,
+): HomelandCoastlineSample {
+  const centerElev = sampleHomelandTerrain(worldX, worldY).elevation;
+  let hasLand = centerElev > 0.015;
+  let hasWater = centerElev <= 0.0;
+  let minElev = Number.POSITIVE_INFINITY;
+  let bestWaterDx = -0.82;
+  let bestWaterDy = 0.57;
+
+  const sampleR = 38;
+  for (let i = 0; i < 12; i += 1) {
+    const ang = (Math.PI * 2 * i) / 12;
+    const dx = Math.cos(ang);
+    const dy = Math.sin(ang);
+    const elev = sampleHomelandTerrain(worldX + dx * sampleR, worldY + dy * sampleR).elevation;
+    if (elev > 0.02) {
+      hasLand = true;
+    }
+    if (elev <= 0.0) {
+      hasWater = true;
+    }
+    if (elev < minElev) {
+      minElev = elev;
+      bestWaterDx = dx;
+      bestWaterDy = dy;
+    }
+  }
+
+  const isCoastline =
+    centerElev >= -0.14 && centerElev <= 0.22 && hasLand && hasWater;
+  return {
+    isCoastline,
+    waterDirX: bestWaterDx,
+    waterDirY: bestWaterDy,
+  };
+}
+
+/** 依据星海船坞坐标，自动计算停泊在旁侧水域的探索者帆船锚点与离港航向 */
+export function getShipAnchorForDock(
+  dockX: number,
+  dockY: number,
+): {
+  readonly shipX: number;
+  readonly shipY: number;
+  readonly sailDirX: number;
+  readonly sailDirY: number;
+} {
+  const coast = sampleHomelandCoastline(dockX, dockY);
+  const shipX = Math.round(dockX + coast.waterDirX * 52);
+  const shipY = Math.round(dockY + coast.waterDirY * 42);
+  return {
+    shipX,
+    shipY,
+    sailDirX: coast.waterDirX,
+    sailDirY: coast.waterDirY,
+  };
+}
+
+/** 默认西南避风湾海岸线锚点（供星海船坞初次预生成使用） */
+export const DEFAULT_HARBOR_DOCK_POS = { x: -136, y: 78 } as const;
+
 let cachedHomelandTerrainTexture: Texture | null = null;
 
 export function getOrCreateHomelandTerrainTexture(): Texture {
