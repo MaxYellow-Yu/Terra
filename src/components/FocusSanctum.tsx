@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Compass,
   Eye,
@@ -11,6 +12,7 @@ import {
   Moon,
   ScrollText,
   Shield,
+  Ship,
   Sparkles,
   Star,
   Sun,
@@ -169,6 +171,7 @@ export function FocusSanctum() {
     focusSession.phase === 'takeoff' || focusSession.phase === 'cruise';
   const isCruise = focusSession.phase === 'cruise';
   const isBountyMode = focusSession.bountyId !== null;
+  const isHabitMode = Boolean(focusSession.habitId) && !focusSession.nodeId;
 
   // 专注计时推进 + 息屏/切后台唤醒瞬间按墙钟时间戳补齐时长
   useEffect(() => {
@@ -276,7 +279,11 @@ export function FocusSanctum() {
       setShieldRipples((prev) => prev.filter((id) => id !== rippleId));
     }, 1200);
 
-    showWhisper('元认知格挡 +1 · 杂念已封存至黑洞，结算将化作塔下黑曜石');
+    showWhisper(
+      isHabitMode
+        ? '元认知格挡 +1 · 杂念已封存至黑洞，结算将化作黑曜石'
+        : '元认知格挡 +1 · 杂念已封存至黑洞，结算将化作塔下黑曜石',
+    );
   };
 
   const handleSubmitAha = (e: React.FormEvent) => {
@@ -287,7 +294,11 @@ export function FocusSanctum() {
     }
     captureFocusAhaNote(text);
     setAhaText('');
-    showWhisper('顿悟碎片已沉淀 · 结算将在塔周生长出微缩建筑');
+    showWhisper(
+      isHabitMode
+        ? '顿悟碎片已沉淀 · 结算将转化为灵感星尘与顿悟碎片'
+        : '顿悟碎片已沉淀 · 结算将在塔周生长出微缩建筑',
+    );
   };
 
   const handleSettle = (resolved: boolean) => {
@@ -439,16 +450,22 @@ export function FocusSanctum() {
           <Sparkles className="h-4 w-4 shrink-0 text-[#38BDF8]" />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-medium">
-              {postExitToast.resolved
-                ? '探索圆满结算，灯塔已照亮迷雾'
-                : '已保存全部思考资产，祝你自由休息'}
+              {postExitToast.habitId
+                ? postExitToast.fleetLaunchedNow
+                  ? '探索者帆船已启航！24:00 按专注时长与习惯完成率带回奖励'
+                  : '已计入今日远航专注时长，返航奖品将更丰厚'
+                : postExitToast.resolved
+                  ? '探索圆满结算，灯塔已照亮迷雾'
+                  : '已保存全部思考资产，祝你自由休息'}
             </span>
             <span className="text-[11px] text-[#38BDF8]">+{postExitToast.earnedAether} 以太</span>
             <span className="text-[11px] text-[#F59E0B]">+{postExitToast.earnedStardust} 星尘</span>
             <span className="text-[11px] text-slate-300">+{postExitToast.earnedObsidian} 黑曜石</span>
             {postExitToast.ahaNotesAdded > 0 && (
               <span className="text-[11px] text-[#E9D5FF]">
-                +{postExitToast.ahaNotesAdded} 顿悟碎片 · 新增 {postExitToast.ahaNotesAdded} 座塔周建筑
+                {postExitToast.habitId
+                  ? `+${postExitToast.ahaNotesAdded} 顿悟碎片`
+                  : `+${postExitToast.ahaNotesAdded} 顿悟碎片 · 新增 ${postExitToast.ahaNotesAdded} 座塔周建筑`}
               </span>
             )}
           </div>
@@ -523,13 +540,19 @@ export function FocusSanctum() {
       {/* 顶部栏：常驻好奇心问题锚点 / 作业目标 */}
       <header className="relative z-10 flex items-center justify-between gap-2 px-5 pt-6 sm:px-10 sm:pt-8">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[#F4EFE6]/55">
-          {isBountyMode ? (
+          {isHabitMode ? (
+            <BookOpen className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+          ) : isBountyMode ? (
             <ScrollText className="h-4 w-4 shrink-0 text-[#F59E0B]" />
           ) : (
             <Compass className="h-4 w-4 shrink-0 text-[#38BDF8]" />
           )}
           <span className="truncate tracking-[0.12em]">
-            {isBountyMode ? '城市作业赏金 · 潜行攻坚' : '观测灯塔 · 沉浸潜行'}
+            {isHabitMode
+              ? '脑力习惯 · 沉浸潜行'
+              : isBountyMode
+                ? '城市作业赏金 · 潜行攻坚'
+                : '观测灯塔 · 沉浸潜行'}
           </span>
           <span
             className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] tracking-normal text-[#FDE68A]/85"
@@ -797,7 +820,11 @@ export function FocusSanctum() {
                 onChange={(e) => setAhaText(e.target.value)}
                 onFocus={() => setActiveToolHighlight('aha')}
                 onBlur={() => setActiveToolHighlight('none')}
-                placeholder="记下推导结论或灵感，结算长出塔周建筑..."
+                placeholder={
+                  isHabitMode
+                    ? '记下此刻的灵感或体悟，结算转化为星尘与顿悟碎片...'
+                    : '记下推导结论或灵感，结算长出塔周建筑...'
+                }
                 className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/32 focus:outline-none"
               />
               <button
@@ -822,9 +849,11 @@ export function FocusSanctum() {
                   探索结算仪式
                 </div>
                 <h2 className="mt-1 text-base font-semibold text-[#F4EFE6]">
-                  {isBountyMode
-                    ? '这项城市作业赏金是否已完成？'
-                    : '本次探索的好奇心问题是否已解决？'}
+                  {isHabitMode
+                    ? '本次脑力习惯专注是否已完成今日打卡？'
+                    : isBountyMode
+                      ? '这项城市作业赏金是否已完成？'
+                      : '本次探索的好奇心问题是否已解决？'}
                 </h2>
               </div>
               <button
@@ -849,13 +878,17 @@ export function FocusSanctum() {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-[#F4EFE6]/50">塔周顿悟建筑</div>
+                <div className="text-[10px] text-[#F4EFE6]/50">
+                  {isHabitMode ? '顿悟碎片' : '塔周顿悟建筑'}
+                </div>
                 <div className="mt-0.5 text-xs font-semibold text-[#F59E0B]">
-                  +{focusSession.pendingAhaNotes.length} 座
+                  +{focusSession.pendingAhaNotes.length} {isHabitMode ? '枚' : '座'}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-[#F4EFE6]/50">塔下格挡遗骸</div>
+                <div className="text-[10px] text-[#F4EFE6]/50">
+                  {isHabitMode ? '格挡黑曜石' : '塔下格挡遗骸'}
+                </div>
                 <div className="mt-0.5 text-xs font-semibold text-[#38BDF8]">
                   +{focusSession.pendingBrainDumps.length} 枚
                 </div>
@@ -867,12 +900,17 @@ export function FocusSanctum() {
                 type="button"
                 onClick={() => handleSettle(true)}
                 className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                  isBountyMode
+                  isHabitMode || isBountyMode
                     ? 'bg-gradient-to-r from-[#D97706] to-[#F59E0B] text-[#1A120B] hover:brightness-110'
                     : 'bg-[#38BDF8] text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] hover:bg-[#7DD3FC]'
                 }`}
               >
-                {isBountyMode ? (
+                {isHabitMode ? (
+                  <>
+                    <Ship className="h-4 w-4" />
+                    <span>完成该习惯 · 令探索者帆船启航并累积航程</span>
+                  </>
+                ) : isBountyMode ? (
                   <>
                     <Gift className="h-4 w-4" />
                     <span>作业已完成 · 开启城邦盲盒宝箱</span>
@@ -891,7 +929,11 @@ export function FocusSanctum() {
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#F4EFE6]/14 bg-[#F4EFE6]/[0.05] py-2.5 text-xs font-medium text-[#F4EFE6]/82 transition hover:bg-[#F4EFE6]/10 hover:text-white"
               >
                 <Moon className="h-3.5 w-3.5 text-[#F4EFE6]/65" />
-                <span>暂未完全解决 · 保留全部沉淀并自由休息</span>
+                <span>
+                  {isHabitMode
+                    ? '先休息 · 保留专注时长并令帆船启航'
+                    : '暂未完全解决 · 保留全部沉淀并自由休息'}
+                </span>
               </button>
             </div>
           </div>

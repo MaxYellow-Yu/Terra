@@ -228,6 +228,12 @@ export interface FleetBlindBoxReward {
   readonly treasureContinentId?: EntityId;
   readonly exhibitTitle?: string;
   readonly exhibitSymbol?: string;
+  /** 本次航程的习惯专注时长（分钟） */
+  readonly voyageFocusMinutes?: number;
+  /** 本次航程完成习惯占全部习惯的百分比（0~100） */
+  readonly voyageCompletionPercent?: number;
+  /** 本次航程最终综合收获倍率 */
+  readonly voyageMultiplier?: number;
 }
 
 export interface SpiritHarvestReward {
@@ -310,8 +316,10 @@ export interface CompanionSettlementReport {
 }
 
 export interface FocusSettlementSummary {
-  readonly nodeId: EntityId;
+  readonly nodeId: EntityId | null;
   readonly bountyId: EntityId | null;
+  readonly habitId?: EntityId | null;
+  readonly fleetLaunchedNow?: boolean;
   readonly resolved: boolean;
   readonly elapsedSeconds: number;
   readonly ahaNotesAdded: number;
@@ -524,8 +532,9 @@ export interface WorldActions {
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
 
-  // 沉浸潜行专注工作台（Focus Sanctum）
+  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金 & 脑力习惯事件）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
+  startHabitFocusSession(habitId: EntityId): void;
   tickFocusSession(deltaSeconds?: number): void;
   captureFocusBrainDump(content: string): void;
   captureFocusAhaNote(content: string): void;
@@ -543,6 +552,7 @@ export type MockWorldStoreState = WorldSnapshot & WorldUIState & WorldActions;
 const INITIAL_FOCUS_SESSION: FocusSession = {
   nodeId: null,
   bountyId: null,
+  habitId: null,
   anchorTitle: '',
   phase: 'idle',
   startedAt: null,
@@ -551,6 +561,46 @@ const INITIAL_FOCUS_SESSION: FocusSession = {
   pendingBrainDumps: [],
   pendingAhaNotes: [],
 };
+
+/**
+ * 计算探索者帆船返航奖品倍率：
+ * - 专注时长因子：0分钟 = 0.65x，15分钟 = 1.15x，30分钟 = 1.65x，50分钟+ = 2.30x；
+ * - 习惯完成率因子（已完成习惯事件 / 全部习惯事件）：0% = 0.55x，50% = 1.025x，100% = 1.50x；
+ * - 综合倍率 = 专注时长因子 × 习惯完成率因子（最高约 3.45x）。
+ */
+export function computeFleetVoyageMultiplier(
+  focusSeconds: number,
+  completionRatio: number,
+): {
+  readonly focusMinutes: number;
+  readonly completionPercent: number;
+  readonly focusFactor: number;
+  readonly completionFactor: number;
+  readonly multiplier: number;
+} {
+  const safeSec = Math.max(0, focusSeconds);
+  const focusMinutes = safeSec / 60;
+  const clampedRatio = Math.max(0, Math.min(1, completionRatio));
+  const focusFactor = 0.65 + Math.min(1.65, focusMinutes / 30);
+  const completionFactor = 0.55 + clampedRatio * 0.95;
+  const multiplier = Number((focusFactor * completionFactor).toFixed(2));
+  return {
+    focusMinutes,
+    completionPercent: Math.round(clampedRatio * 100),
+    focusFactor: Number(focusFactor.toFixed(2)),
+    completionFactor: Number(completionFactor.toFixed(2)),
+    multiplier,
+  };
+}
+
+function computeTodayHabitCompletionRatio(
+  habits: readonly CustomHabitItem[],
+  todayStr: string,
+): number {
+  if (habits.length === 0) return 1;
+  const doneCount = habits.filter((h) => h.lastCompletedDate === todayStr).length;
+  return doneCount / habits.length;
+}
 
 const ACTIVE_FOCUS_STORAGE_KEY = 'terra-active-focus-session-v1';
 const MAX_RESTORE_FOCUS_AGE_MS = 24 * 60 * 60 * 1000;
@@ -582,7 +632,7 @@ function persistActiveFocusSession(session: FocusSession | null): void {
   try {
     if (
       !session ||
-      !session.nodeId ||
+      (!session.nodeId && !session.habitId) ||
       (session.phase !== 'takeoff' && session.phase !== 'cruise')
     ) {
       window.localStorage.removeItem(ACTIVE_FOCUS_STORAGE_KEY);
@@ -596,6 +646,7 @@ function persistActiveFocusSession(session: FocusSession | null): void {
 
 function loadPersistedActiveFocusSession(
   nodes: readonly WorldNode[],
+  customHabits: readonly CustomHabitItem[],
 ): FocusSession | null {
   if (typeof window === 'undefined') {
     return null;
@@ -606,9 +657,11 @@ function loadPersistedActiveFocusSession(
       return null;
     }
     const parsed = JSON.parse(raw) as Partial<FocusSession>;
+    const hasNode = typeof parsed?.nodeId === 'string' && parsed.nodeId.length > 0;
+    const hasHabit = typeof parsed?.habitId === 'string' && parsed.habitId.length > 0;
     if (
       !parsed ||
-      typeof parsed.nodeId !== 'string' ||
+      (!hasNode && !hasHabit) ||
       typeof parsed.startedAt !== 'string' ||
       (parsed.phase !== 'takeoff' && parsed.phase !== 'cruise')
     ) {
@@ -617,17 +670,21 @@ function loadPersistedActiveFocusSession(
     }
     const startedMs = Date.parse(parsed.startedAt);
     const nowMs = Date.now();
+    const targetValid = hasNode
+      ? nodes.some((n) => n.id === parsed.nodeId && !n.isDeleted)
+      : customHabits.some((h) => h.id === parsed.habitId);
     if (
       Number.isNaN(startedMs) ||
       nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
-      !nodes.some((n) => n.id === parsed.nodeId && !n.isDeleted)
+      !targetValid
     ) {
       window.localStorage.removeItem(ACTIVE_FOCUS_STORAGE_KEY);
       return null;
     }
     const baseSession: FocusSession = {
-      nodeId: parsed.nodeId,
+      nodeId: hasNode ? parsed.nodeId! : null,
       bountyId: typeof parsed.bountyId === 'string' ? parsed.bountyId : null,
+      habitId: hasHabit ? parsed.habitId! : null,
       anchorTitle: typeof parsed.anchorTitle === 'string' ? parsed.anchorTitle : '',
       phase: parsed.phase,
       startedAt: parsed.startedAt,
@@ -676,7 +733,7 @@ function applyGoldenBonus(baseAmount: number, habitState: HabitState): number {
  */
 function normalizeFocusSessionForSync(session: FocusSession): FocusSession | null {
   if (
-    !session.nodeId ||
+    (!session.nodeId && !session.habitId) ||
     !session.startedAt ||
     (session.phase !== 'takeoff' && session.phase !== 'cruise')
   ) {
@@ -685,6 +742,7 @@ function normalizeFocusSessionForSync(session: FocusSession): FocusSession | nul
   return {
     nodeId: session.nodeId,
     bountyId: session.bountyId,
+    habitId: session.habitId ?? null,
     anchorTitle: session.anchorTitle,
     phase: 'takeoff',
     startedAt: session.startedAt,
@@ -698,10 +756,11 @@ function normalizeFocusSessionForSync(session: FocusSession): FocusSession | nul
 function hydrateFocusSessionFromRemote(
   remote: FocusSession | null | undefined,
   nodes: readonly WorldNode[],
+  customHabits: readonly CustomHabitItem[],
 ): FocusSession {
   if (
     !remote ||
-    !remote.nodeId ||
+    (!remote.nodeId && !remote.habitId) ||
     !remote.startedAt ||
     (remote.phase !== 'takeoff' && remote.phase !== 'cruise')
   ) {
@@ -709,17 +768,21 @@ function hydrateFocusSessionFromRemote(
   }
   const startedMs = Date.parse(remote.startedAt);
   const nowMs = Date.now();
+  const targetValid = remote.nodeId
+    ? nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
+    : customHabits.some((h) => h.id === remote.habitId);
   if (
     Number.isNaN(startedMs) ||
     nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
-    !nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
+    !targetValid
   ) {
     return INITIAL_FOCUS_SESSION;
   }
   const syncedElapsed = computeFocusElapsedSeconds(remote, nowMs);
   return {
-    nodeId: remote.nodeId,
+    nodeId: remote.nodeId ?? null,
     bountyId: remote.bountyId ?? null,
+    habitId: remote.habitId ?? null,
     anchorTitle: remote.anchorTitle || '',
     phase: syncedElapsed >= TAKEOFF_DURATION_SECONDS ? 'cruise' : 'takeoff',
     startedAt: remote.startedAt,
@@ -2861,6 +2924,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           nextLogs = [log, ...state.habitLogs];
         }
 
+        const nextCompletionRatio = computeTodayHabitCompletionRatio(nextHabits, todayStr);
+
         if (target.category === 'physical' && nextDone) {
           // 体力习惯：当日只要完成任意 1 项，即可激活 24 小时黄金生机期并计入主岛开拓进度（每日最多计入 1 次）
           const expiresIso = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
@@ -2887,6 +2952,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             exerciseStreakCounter: nextCounter,
             lastPhysicalMilestoneDate: nextMilestoneDate,
             islandExpansionCount: nextExpansion,
+            ...(state.habitState.fleetStatus === 'sailing'
+              ? { fleetCompletionRatio: nextCompletionRatio, fleetVoyageDate: todayStr }
+              : {}),
             updatedAt: nowIso,
           };
 
@@ -2904,13 +2972,34 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ...state.habitState,
               fleetStatus: 'sailing',
               fleetReturnAt: getEndOfTodayIso(now),
+              fleetFocusSeconds:
+                state.habitState.fleetVoyageDate === todayStr
+                  ? (state.habitState.fleetFocusSeconds ?? 0)
+                  : 0,
+              fleetCompletionRatio: nextCompletionRatio,
+              fleetVoyageDate: todayStr,
               updatedAt: nowIso,
             };
-            feedback = '今日全部脑力劳动已完成！探索者帆船已启航，将于 24:00 自动返航并带回随机奖励。';
-          } else if (!allMentalDone) {
+            feedback = '今日全部脑力习惯已完成！探索者帆船已启航，将于 24:00 按专注时长与习惯完成率带回奖励。';
+          } else if (state.habitState.fleetStatus === 'sailing') {
+            nextHabitState = {
+              ...state.habitState,
+              fleetCompletionRatio: nextCompletionRatio,
+              fleetVoyageDate: todayStr,
+              updatedAt: nowIso,
+            };
+            feedback = `已完成脑力项目「${target.name}」，今日习惯完成率提升至 ${Math.round(nextCompletionRatio * 100)}%，帆船返航收获增加！`;
+          } else {
             const doneCount = mentalItems.filter((h) => h.lastCompletedDate === todayStr).length;
-            feedback = `已完成脑力项目「${target.name}」（${doneCount}/${mentalItems.length}），全部完成后帆船将自动启航`;
+            feedback = `已完成脑力项目「${target.name}」（${doneCount}/${mentalItems.length}），专注任意脑力习惯或完成全部即可令帆船启航`;
           }
+        } else if (state.habitState.fleetStatus === 'sailing') {
+          nextHabitState = {
+            ...state.habitState,
+            fleetCompletionRatio: nextCompletionRatio,
+            fleetVoyageDate: todayStr,
+            updatedAt: nowIso,
+          };
         }
 
         set({
@@ -3118,21 +3207,40 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (state.habitState.fleetStatus !== 'returned') {
           return null;
         }
-        const nowIso = new Date().toISOString();
-        const earnedAether = applyGoldenBonus(22, state.habitState);
-        const earnedStardust = applyGoldenBonus(20, state.habitState);
-        const earnedObsidian = applyGoldenBonus(10, state.habitState);
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const todayStr = getLocalDateString(now);
+
+        // 根据本次航程的「习惯专注时长」与「完成习惯事件占全部习惯的百分比」动态结算奖品规模
+        const voyageFocusSec = state.habitState.fleetFocusSeconds ?? 0;
+        const fallbackRatio = computeTodayHabitCompletionRatio(
+          state.customHabits ?? DEFAULT_FALLBACK_HABITS,
+          todayStr,
+        );
+        const voyageRatio =
+          typeof state.habitState.fleetCompletionRatio === 'number'
+            ? state.habitState.fleetCompletionRatio
+            : fallbackRatio;
+        const voyage = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
+
+        const baseAether = Math.max(8, Math.round((18 + Math.random() * 8) * voyage.multiplier));
+        const baseStardust = Math.max(6, Math.round((16 + Math.random() * 6) * voyage.multiplier));
+        const baseObsidian = Math.max(4, Math.round((9 + Math.random() * 5) * voyage.multiplier));
+        const earnedAether = applyGoldenBonus(baseAether, state.habitState);
+        const earnedStardust = applyGoldenBonus(baseStardust, state.habitState);
+        const earnedObsidian = applyGoldenBonus(baseObsidian, state.habitState);
 
         // 每次帆船返航必带回 1 件「星海远航奇物」自动入藏「拓荒博物院 · 星海远航厅」
         const currentExhibits = state.museumExhibits ?? [];
         const existingTitles = new Set(currentExhibits.map((e) => e.title));
         const fleetCurio = generateFleetVoyageExhibit(existingTitles);
 
-        // 按藏经阁高度开放对应阶位的文明图纸掉落池（7% 基础掉率，满层 4 层藏经阁额外 +3%）
+        // 按藏经阁高度开放对应阶位的文明图纸掉落池，并结合本次航程倍率微幅浮动
         const existingCodes = new Set(state.unlockedBlueprints.map((b) => b.moduleCode));
         const pavilionLevel = getMaxPavilionLevel(state.buildings);
         const maxTier = getPavilionUnlockTier(pavilionLevel);
-        const fleetDropRate = 0.07 + (pavilionLevel >= 4 ? 0.03 : 0);
+        const scaledBaseDrop = 0.065 * Math.min(1.85, Math.max(0.55, voyage.multiplier));
+        const fleetDropRate = scaledBaseDrop + (pavilionLevel >= 4 ? 0.03 : 0);
         const unownedPool = CIVILIZATION_BLUEPRINTS.filter(
           (bp) =>
             (bp.requiredPavilionLevel ?? 1) <= maxTier &&
@@ -3153,6 +3261,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         let reward: FleetBlindBoxReward;
         let nextBlueprints = state.unlockedBlueprints;
+        const focusMinsRounded = Math.round(voyage.focusMinutes);
 
         if (giveBlueprint && unownedBp) {
           nextBlueprints = [
@@ -3177,6 +3286,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             unlockedBlueprintName: unownedBp.name,
             exhibitTitle: fleetCurio.title,
             exhibitSymbol: fleetCurio.iconSymbol,
+            voyageFocusMinutes: focusMinsRounded,
+            voyageCompletionPercent: voyage.completionPercent,
+            voyageMultiplier: voyage.multiplier,
           };
         } else {
           const clueTarget = hiddenCities[0];
@@ -3195,6 +3307,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             treasureContinentId: clueContinent?.id,
             exhibitTitle: fleetCurio.title,
             exhibitSymbol: fleetCurio.iconSymbol,
+            voyageFocusMinutes: focusMinsRounded,
+            voyageCompletionPercent: voyage.completionPercent,
+            voyageMultiplier: voyage.multiplier,
           };
         }
 
@@ -3203,6 +3318,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ...state.habitState,
             fleetStatus: 'docked',
             fleetReturnAt: null,
+            fleetFocusSeconds: 0,
+            fleetCompletionRatio: undefined,
+            fleetVoyageDate: null,
             resources: {
               ...state.habitState.resources,
               aether: state.habitState.resources.aether + earnedAether,
@@ -3606,6 +3724,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nextSession: FocusSession = {
           nodeId,
           bountyId: bounty?.id ?? null,
+          habitId: null,
           anchorTitle: bounty ? bounty.title : node.title,
           phase: 'takeoff',
           startedAt: new Date().toISOString(),
@@ -3618,6 +3737,35 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         set({
           selectedNodeId: nodeId,
+          inspectedEcology: null,
+          focusSession: nextSession,
+        });
+      },
+
+      startHabitFocusSession: (habitId) => {
+        const state = get();
+        const list = state.customHabits ?? DEFAULT_FALLBACK_HABITS;
+        const habit = list.find((h) => h.id === habitId);
+        if (!habit) {
+          return;
+        }
+
+        const nextSession: FocusSession = {
+          nodeId: null,
+          bountyId: null,
+          habitId: habit.id,
+          anchorTitle: habit.name,
+          phase: 'takeoff',
+          startedAt: new Date().toISOString(),
+          elapsedSeconds: 0,
+          sessionDistractionsBlocked: 0,
+          pendingBrainDumps: [],
+          pendingAhaNotes: [],
+        };
+        persistActiveFocusSession(nextSession);
+
+        set({
+          activeFunctionalBuildingId: null,
           inspectedEcology: null,
           focusSession: nextSession,
         });
@@ -3711,6 +3859,207 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       settleFocusSession: (resolved) => {
         const state = get();
         const session = state.focusSession;
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const todayStr = getLocalDateString(now);
+        const ahaCount = session.pendingAhaNotes.length;
+        const dumpCount = session.pendingBrainDumps.length;
+        // 结算瞬间按真实墙钟时间重算最终专注时长，确保刚亮屏立刻结算也不丢一秒
+        const elapsedSeconds = computeFocusElapsedSeconds(session);
+
+        const applyCompanionSettlement = (): CompanionSettlementReport | null => {
+          const latestState = get();
+          const activeCompanionId = latestState.studyCompanionId ?? null;
+          if (!activeCompanionId || elapsedSeconds < 5) {
+            return null;
+          }
+          const companion = (latestState.citizens ?? []).find(
+            (c) => c.id === activeCompanionId,
+          );
+          if (!companion) {
+            return null;
+          }
+          const { earnedExp, earnedAffinity } = computeCompanionFocusGrowth(
+            elapsedSeconds,
+            ahaCount,
+            resolved,
+          );
+          const prevExp = companion.exp ?? 0;
+          const prevAffinity = companion.affinity ?? 0;
+          const nextExp = prevExp + earnedExp;
+          const nextAffinity = prevAffinity + earnedAffinity;
+          const prevLvl = getCitizenLevelInfo(prevExp).level;
+          const nextLvlInfo = getCitizenLevelInfo(nextExp);
+          const nextAffInfo = getCitizenAffinityInfo(nextAffinity);
+          const leveledUp = nextLvlInfo.level > prevLvl;
+
+          const minsDisplay = Math.max(1, Math.round(elapsedSeconds / 60));
+          const quotes = leveledUp
+            ? [
+                `和你一起专注太充实了，我也晋升为 Lv.${nextLvlInfo.level}「${nextLvlInfo.title}」啦！`,
+                `感觉自己的学识又精进了一步，谢谢你带我一起探索！`,
+              ]
+            : resolved
+              ? [
+                  `这一段 ${minsDisplay} 分钟的专注太棒啦，回主岛后请你喝杯热茶！`,
+                  `又并肩完成了一项探索目标，真为你开心！`,
+                ]
+              : [
+                  `哪怕只是安静并肩坐着，这 ${minsDisplay} 分钟也很珍贵，好好休息吧！`,
+                  `所有灵感都帮你收好了，下次想继续时随时叫我！`,
+                ];
+
+          set((curr) => ({
+            citizens: (curr.citizens ?? []).map((c) =>
+              c.id === companion.id
+                ? {
+                    ...c,
+                    exp: nextExp,
+                    affinity: nextAffinity,
+                    focusSecondsTogether: (c.focusSecondsTogether ?? 0) + elapsedSeconds,
+                    focusSessionsTogether: (c.focusSessionsTogether ?? 0) + 1,
+                  }
+                : c,
+            ),
+          }));
+
+          return {
+            citizenId: companion.id,
+            citizenName: companion.name,
+            outfit: companion.outfit,
+            earnedExp,
+            earnedAffinity,
+            newLevel: nextLvlInfo.level,
+            levelTitle: nextLvlInfo.title,
+            leveledUp,
+            newAffinity: nextAffinity,
+            affinityLabel: nextAffInfo.label,
+            encouragement: quotes[Math.floor(Math.random() * quotes.length)]!,
+          };
+        };
+
+        // ====================================================================
+        // 分支 A：脑力习惯专注结算（只要在任意脑力习惯上专注过，帆船即可启航！）
+        // ====================================================================
+        if (session.habitId && !session.nodeId) {
+          const list = state.customHabits ?? DEFAULT_FALLBACK_HABITS;
+          const habit = list.find((h) => h.id === session.habitId);
+          if (!habit) {
+            persistActiveFocusSession(null);
+            set({ focusSession: INITIAL_FOCUS_SESSION });
+            return null;
+          }
+
+          const wasDoneToday = habit.lastCompletedDate === todayStr;
+          const markDoneNow = resolved && !wasDoneToday;
+          const nextHabits: readonly CustomHabitItem[] = markDoneNow
+            ? list.map((h) =>
+                h.id === habit.id ? { ...h, lastCompletedDate: todayStr } : h,
+              )
+            : list;
+          const nextLogs = markDoneNow
+            ? [
+                {
+                  id: generateUUID(),
+                  userId: state.userId,
+                  category: habit.category,
+                  habitName: habit.name,
+                  loggedDate: todayStr,
+                  createdAt: nowIso,
+                },
+                ...state.habitLogs,
+              ]
+            : state.habitLogs;
+
+          const baseFocusAether =
+            elapsedSeconds >= 10 || resolved
+              ? Math.max(4, Math.min(28, Math.round((elapsedSeconds / 60) * 1.2) + (resolved ? 4 : 0)))
+              : 0;
+          const earnedAether = applyGoldenBonus(baseFocusAether, state.habitState);
+          const earnedStardust = applyGoldenBonus(ahaCount * 8, state.habitState);
+          const earnedObsidian = applyGoldenBonus(dumpCount * 4, state.habitState);
+
+          const nextCompletionRatio = computeTodayHabitCompletionRatio(nextHabits, todayStr);
+          const prevFleetStatus = state.habitState.fleetStatus;
+          const canUpdateVoyage = prevFleetStatus !== 'returned';
+          const prevVoyageFocus =
+            state.habitState.fleetVoyageDate === todayStr
+              ? (state.habitState.fleetFocusSeconds ?? 0)
+              : 0;
+          const nextFleetFocusSeconds = canUpdateVoyage
+            ? prevVoyageFocus + elapsedSeconds
+            : (state.habitState.fleetFocusSeconds ?? 0);
+          const fleetLaunchedNow =
+            prevFleetStatus === 'docked' && (elapsedSeconds >= 1 || resolved);
+          const nextFleetStatus = fleetLaunchedNow ? 'sailing' : prevFleetStatus;
+          const nextFleetReturnAt = fleetLaunchedNow
+            ? getEndOfTodayIso(now)
+            : state.habitState.fleetReturnAt;
+
+          const voyagePreview = computeFleetVoyageMultiplier(
+            nextFleetFocusSeconds,
+            nextCompletionRatio,
+          );
+
+          set((curr) => ({
+            customHabits: nextHabits,
+            habitLogs: nextLogs,
+            habitState: {
+              ...curr.habitState,
+              fleetStatus: nextFleetStatus,
+              fleetReturnAt: nextFleetReturnAt,
+              ...(canUpdateVoyage
+                ? {
+                    fleetFocusSeconds: nextFleetFocusSeconds,
+                    fleetCompletionRatio: nextCompletionRatio,
+                    fleetVoyageDate: todayStr,
+                  }
+                : {}),
+              resources: {
+                ...curr.habitState.resources,
+                aether: curr.habitState.resources.aether + earnedAether,
+                stardust: curr.habitState.resources.stardust + earnedStardust,
+                obsidian: curr.habitState.resources.obsidian + earnedObsidian,
+                insightShards: (curr.habitState.resources.insightShards ?? 0) + ahaCount,
+              },
+              updatedAt: nowIso,
+            },
+            lastBuildFeedback: fleetLaunchedNow
+              ? `已在「${habit.name}」完成专注，探索者帆船已启航！（当前专注 ${Math.round(voyagePreview.focusMinutes)}m · 习惯完成 ${voyagePreview.completionPercent}% · 预计倍率 ${voyagePreview.multiplier}x）`
+              : `已累计「${habit.name}」专注时长（当前航程专注 ${Math.round(voyagePreview.focusMinutes)}m · 习惯完成 ${voyagePreview.completionPercent}% · 预计倍率 ${voyagePreview.multiplier}x）`,
+          }));
+
+          const companionReport = applyCompanionSettlement();
+
+          persistActiveFocusSession(null);
+          set({
+            focusSession: {
+              ...INITIAL_FOCUS_SESSION,
+              phase: 'resting',
+            },
+          });
+
+          return {
+            nodeId: null,
+            bountyId: null,
+            habitId: habit.id,
+            fleetLaunchedNow,
+            resolved,
+            elapsedSeconds,
+            ahaNotesAdded: ahaCount,
+            distractionsBlocked: dumpCount,
+            earnedAether,
+            earnedStardust,
+            earnedObsidian,
+            discoveredCityTitles: [],
+            unlockedBlueprintName: null,
+            companionReport,
+          };
+        }
+
+        // ====================================================================
+        // 分支 B：大陆节点 / 城邦赏金专注结算
+        // ====================================================================
         if (!session.nodeId) {
           persistActiveFocusSession(null);
           return null;
@@ -3723,12 +4072,6 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           set({ focusSession: INITIAL_FOCUS_SESSION });
           return null;
         }
-
-        const nowIso = new Date().toISOString();
-        const ahaCount = session.pendingAhaNotes.length;
-        const dumpCount = session.pendingBrainDumps.length;
-        // 结算瞬间按真实墙钟时间重算最终专注时长，确保刚亮屏立刻结算也不丢一秒
-        const elapsedSeconds = computeFocusElapsedSeconds(session);
 
         // 1. 将本次专注期间记录的顿悟碎片与杂念黑洞转化为塔周微缩建筑与塔下怪兽遗骸
         const newAhaNotes: AhaNote[] = session.pendingAhaNotes.map((draft, idx) => ({
@@ -3930,73 +4273,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         // 3. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
-        let companionReport: CompanionSettlementReport | null = null;
-        const latestState = get();
-        const activeCompanionId = latestState.studyCompanionId ?? null;
-        if (activeCompanionId && elapsedSeconds >= 5) {
-          const companion = (latestState.citizens ?? []).find(
-            (c) => c.id === activeCompanionId,
-          );
-          if (companion) {
-            const { earnedExp, earnedAffinity } = computeCompanionFocusGrowth(
-              elapsedSeconds,
-              ahaCount,
-              resolved,
-            );
-            const prevExp = companion.exp ?? 0;
-            const prevAffinity = companion.affinity ?? 0;
-            const nextExp = prevExp + earnedExp;
-            const nextAffinity = prevAffinity + earnedAffinity;
-            const prevLvl = getCitizenLevelInfo(prevExp).level;
-            const nextLvlInfo = getCitizenLevelInfo(nextExp);
-            const nextAffInfo = getCitizenAffinityInfo(nextAffinity);
-            const leveledUp = nextLvlInfo.level > prevLvl;
-
-            const minsDisplay = Math.max(1, Math.round(elapsedSeconds / 60));
-            const quotes = leveledUp
-              ? [
-                  `和你一起专注太充实了，我也晋升为 Lv.${nextLvlInfo.level}「${nextLvlInfo.title}」啦！`,
-                  `感觉自己的学识又精进了一步，谢谢你带我一起探索！`,
-                ]
-              : resolved
-                ? [
-                    `灯塔亮起来的那一刻真美！这 ${minsDisplay} 分钟辛苦啦，快歇歇吧。`,
-                    `又陪你攻克了一道难题，回主岛后请你喝杯热茶！`,
-                  ]
-                : [
-                    `哪怕只是安静并肩坐着，这 ${minsDisplay} 分钟也很珍贵，好好休息吧！`,
-                    `所有灵感都帮你收好了，下次想继续时随时叫我！`,
-                  ];
-
-            set((curr) => ({
-              citizens: (curr.citizens ?? []).map((c) =>
-                c.id === companion.id
-                  ? {
-                      ...c,
-                      exp: nextExp,
-                      affinity: nextAffinity,
-                      focusSecondsTogether: (c.focusSecondsTogether ?? 0) + elapsedSeconds,
-                      focusSessionsTogether: (c.focusSessionsTogether ?? 0) + 1,
-                    }
-                  : c,
-              ),
-            }));
-
-            companionReport = {
-              citizenId: companion.id,
-              citizenName: companion.name,
-              outfit: companion.outfit,
-              earnedExp,
-              earnedAffinity,
-              newLevel: nextLvlInfo.level,
-              levelTitle: nextLvlInfo.title,
-              leveledUp,
-              newAffinity: nextAffinity,
-              affinityLabel: nextAffInfo.label,
-              encouragement: quotes[Math.floor(Math.random() * quotes.length)]!,
-            };
-          }
-        }
+        const companionReport = applyCompanionSettlement();
 
         persistActiveFocusSession(null);
         set({
@@ -4031,7 +4308,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       hydrateFromSnapshot: (snapshot) => {
         const nextFocusSession =
           snapshot.activeFocusSession !== undefined
-            ? hydrateFocusSessionFromRemote(snapshot.activeFocusSession, snapshot.nodes)
+            ? hydrateFocusSessionFromRemote(
+                snapshot.activeFocusSession,
+                snapshot.nodes,
+                snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
+              )
             : get().focusSession;
         const isRemoteFocusActive =
           nextFocusSession.phase === 'takeoff' || nextFocusSession.phase === 'cruise';
@@ -4144,11 +4425,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
 
           // 若手机息屏或系统回收 WebView 后重新拉起应用，自动恢复未结算的专注会话并补齐熄屏期间经过时间
-          const restored = loadPersistedActiveFocusSession(state.nodes);
+          const restored = loadPersistedActiveFocusSession(
+            state.nodes,
+            state.customHabits ?? DEFAULT_FALLBACK_HABITS,
+          );
           if (restored) {
             useMockWorldStore.setState({
               focusSession: restored,
-              selectedNodeId: restored.nodeId,
+              ...(restored.nodeId ? { selectedNodeId: restored.nodeId } : {}),
             });
           }
         }

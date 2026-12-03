@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   Compass,
+  Flame,
   Gift,
   Settings,
   Ship,
@@ -10,7 +11,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { getLocalDateString } from '@/db/mockStore';
+import { computeFleetVoyageMultiplier, getLocalDateString } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 
 function getRemainingGoldenHours(expiresAt: string | null): number {
@@ -52,6 +53,7 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
   const latestFleetLoot = useWorldStore((s) => s.latestFleetLoot);
 
   const toggleCustomHabitToday = useWorldStore((s) => s.toggleCustomHabitToday);
+  const startHabitFocusSession = useWorldStore((s) => s.startHabitFocusSession);
   const openFleetBlindBox = useWorldStore((s) => s.openFleetBlindBox);
   const harvestSpiritCreature = useWorldStore((s) => s.harvestSpiritCreature);
   const clearFleetLootModal = useWorldStore((s) => s.clearFleetLootModal);
@@ -61,7 +63,24 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
   const todayStr = getLocalDateString();
   const physicalItems = customHabits.filter((h) => h.category === 'physical');
   const mentalItems = customHabits.filter((h) => h.category === 'mental');
+  const physicalDoneCount = physicalItems.filter((h) => h.lastCompletedDate === todayStr).length;
   const mentalDoneCount = mentalItems.filter((h) => h.lastCompletedDate === todayStr).length;
+  const allDoneCount = physicalDoneCount + mentalDoneCount;
+  const todayCompletionRatio = customHabits.length > 0 ? allDoneCount / customHabits.length : 1;
+  const voyageFocusSec =
+    habitState.fleetStatus === 'returned' || habitState.fleetVoyageDate === todayStr
+      ? (habitState.fleetFocusSeconds ?? 0)
+      : 0;
+  const voyageRatio =
+    habitState.fleetStatus === 'returned'
+      ? (habitState.fleetCompletionRatio ?? todayCompletionRatio)
+      : habitState.fleetStatus === 'sailing'
+        ? (habitState.fleetVoyageDate === todayStr
+            ? todayCompletionRatio
+            : (habitState.fleetCompletionRatio ?? todayCompletionRatio))
+        : todayCompletionRatio;
+  const voyagePreview = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
+  const voyageFocusMins = Math.round(voyagePreview.focusMinutes);
 
   const isGolden = habitState.vitalityStatus === 'golden';
   const remainingHours = getRemainingGoldenHours(habitState.vitalityExpiresAt);
@@ -190,12 +209,12 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
             </div>
           </section>
 
-          {/* 2. 脑力劳动卡片：完成全部项目后帆船启航，24:00 自动返航 */}
+          {/* 2. 脑力劳动卡片：专注任意项目或完成全部后帆船启航，24:00 按专注时长与全部习惯完成率带回奖励 */}
           <section className="rounded-2xl border border-[#38BDF8]/25 bg-[#0E1627]/84 p-3.5 text-xs text-[#F4EFE6] backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.55)]">
             <div className="flex items-center justify-between gap-1.5">
               <span className="flex items-center gap-1.5 font-semibold text-[#E0F2FE]">
                 <Ship className="h-3.5 w-3.5 text-[#38BDF8]" />
-                脑力劳动 · 需全完成
+                脑力劳动 · 专注即启航
               </span>
               <span className="rounded-full bg-[#38BDF8]/15 px-2 py-0.5 text-[10px] text-[#7DD3FC]">
                 {habitState.fleetStatus === 'returned'
@@ -208,13 +227,13 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
 
             <p className="mt-1.5 text-[10.5px] leading-relaxed text-[#F4EFE6]/65">
               {habitState.fleetStatus === 'returned'
-                ? '探索者帆船已于 24:00 满载归航！点击港口帆船或下方按钮开启随机盲盒。'
+                ? '探索者帆船已满载归航！点击港口帆船或下方按钮开启盲盒。'
                 : habitState.fleetStatus === 'sailing'
                   ? formatReturnCountdown(habitState.fleetReturnAt)
-                  : '完成下方全部今日脑力项目后，帆船自动启航并于 24:00 返航带回奖励。'}
+                  : '在任意脑力习惯上专注一次，帆船即启航；24:00 返航奖品取决于专注时长与全部习惯完成率。'}
             </p>
 
-            {/* 今日脑力打卡清单 */}
+            {/* 今日脑力打卡 + 唤起专注清单 */}
             <div className="mt-2 space-y-1">
               {mentalItems.length === 0 ? (
                 <button
@@ -228,50 +247,84 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
                 mentalItems.map((item) => {
                   const done = item.lastCompletedDate === todayStr;
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => toggleCustomHabitToday(item.id)}
-                      className="flex w-full items-center gap-2 rounded-lg border border-[#F4EFE6]/10 bg-[#080E1C]/75 px-2 py-1.5 text-left transition hover:border-[#F59E0B]/35"
+                      className="flex items-center gap-1.5 rounded-lg border border-[#F4EFE6]/10 bg-[#080E1C]/75 px-2 py-1 transition hover:border-[#F59E0B]/35"
                     >
-                      <span
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                          done
-                            ? 'border-[#F59E0B] bg-[#F59E0B] text-[#070B16]'
-                            : 'border-[#F4EFE6]/30'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => toggleCustomHabitToday(item.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
                       >
-                        {done && <Check className="h-3 w-3 stroke-[3]" />}
-                      </span>
-                      <span
-                        className={`truncate text-[11px] ${
-                          done ? 'text-[#F4EFE6]/45 line-through' : 'text-[#E0F2FE]'
-                        }`}
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                            done
+                              ? 'border-[#F59E0B] bg-[#F59E0B] text-[#070B16]'
+                              : 'border-[#F4EFE6]/30'
+                          }`}
+                        >
+                          {done && <Check className="h-3 w-3 stroke-[3]" />}
+                        </span>
+                        <span
+                          className={`truncate text-[11px] ${
+                            done ? 'text-[#F4EFE6]/45 line-through' : 'text-[#E0F2FE]'
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startHabitFocusSession(item.id)}
+                        title={`进入「${item.name}」专注页面，结束后帆船启航并提升返航收获`}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[#F59E0B]/35 bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FDE68A] transition hover:border-[#F59E0B]/60 hover:bg-[#F59E0B]/28"
                       >
-                        {item.name}
-                      </span>
-                    </button>
+                        <Flame className="h-2.5 w-2.5" />
+                        <span>专注</span>
+                      </button>
+                    </div>
                   );
                 })
               )}
             </div>
 
             {habitState.fleetStatus === 'sailing' && (
-              <div className="mt-2.5 flex items-center justify-center gap-1.5 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 py-1.5 text-[10.5px] font-medium text-[#BAE6FD]">
-                <Clock className="h-3.5 w-3.5 text-[#38BDF8]" />
-                <span>星海远航中 · 24:00 自动返航</span>
+              <div className="mt-2.5 space-y-1 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-2.5 py-2 text-[10px] text-[#BAE6FD]">
+                <div className="flex items-center justify-between font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3 w-3 text-[#38BDF8]" />
+                    星海远航中 · 预计倍率
+                  </span>
+                  <span className="font-mono font-bold text-[#FDE68A]">
+                    {voyagePreview.multiplier.toFixed(2)}x
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[9.5px] text-[#BAE6FD]/80">
+                  <span>习惯专注 {voyageFocusMins} 分钟</span>
+                  <span>全部习惯 {voyagePreview.completionPercent}%</span>
+                </div>
               </div>
             )}
 
             {habitState.fleetStatus === 'returned' && (
-              <button
-                type="button"
-                onClick={() => openFleetBlindBox()}
-                className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] py-2 text-[11.5px] font-semibold text-[#1A120B] shadow-[0_0_20px_rgba(245,158,11,0.38)] transition hover:brightness-110"
-              >
-                <Gift className="h-3.5 w-3.5" />
-                开启探索者返航盲盒
-              </button>
+              <div className="mt-2.5 space-y-1.5">
+                <div className="flex items-center justify-between rounded-lg border border-[#F59E0B]/28 bg-[#F59E0B]/10 px-2.5 py-1 text-[9.5px] text-[#FDE68A]">
+                  <span>
+                    专注 {voyageFocusMins}m · 习惯 {voyagePreview.completionPercent}%
+                  </span>
+                  <span className="font-mono font-bold">
+                    {voyagePreview.multiplier.toFixed(2)}x 收获
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openFleetBlindBox()}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] py-2 text-[11.5px] font-semibold text-[#1A120B] shadow-[0_0_20px_rgba(245,158,11,0.38)] transition hover:brightness-110"
+                >
+                  <Gift className="h-3.5 w-3.5" />
+                  开启探索者返航盲盒
+                </button>
+              </div>
             )}
           </section>
         </aside>
@@ -306,6 +359,19 @@ export function HabitEnginePanel({ inline = false }: HabitEnginePanelProps = {})
             <p className="mt-1.5 text-xs leading-relaxed text-[#F4EFE6]/72">
               {latestFleetLoot.detail}
             </p>
+
+            {/* 航程专注与习惯完成率倍率明细 */}
+            {typeof latestFleetLoot.voyageMultiplier === 'number' && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[#F59E0B]/28 bg-[#F59E0B]/10 px-3 py-1.5 text-[11px] text-[#FDE68A]">
+                <span>习惯专注 {latestFleetLoot.voyageFocusMinutes ?? 0} 分钟</span>
+                <span className="opacity-45">·</span>
+                <span>习惯完成率 {latestFleetLoot.voyageCompletionPercent ?? 0}%</span>
+                <span className="opacity-45">·</span>
+                <span className="font-mono font-bold text-[#FEF3C7]">
+                  综合倍率 {latestFleetLoot.voyageMultiplier.toFixed(2)}x
+                </span>
+              </div>
+            )}
 
             {/* 远航物资掉落 */}
             <div className="mt-4 grid grid-cols-3 gap-2 rounded-2xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.04] p-3">

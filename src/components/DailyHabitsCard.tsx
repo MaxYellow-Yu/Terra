@@ -3,12 +3,13 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Flame,
   Footprints,
   Settings,
   Ship,
   Sparkles,
 } from 'lucide-react';
-import { getLocalDateString } from '@/db/mockStore';
+import { computeFleetVoyageMultiplier, getLocalDateString } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 import type { HabitCategory } from '@/types/world';
 
@@ -29,7 +30,7 @@ function formatCountdownToReturn(returnIso: string | null): string {
 /**
  * 右上角「每日习惯」深空玻璃卡片：
  * - 体力习惯：当日完成任意 1 项即激活 24h 黄金生机与主岛开拓进度；
- * - 脑力习惯：每个圆点对应一条自定义项目，当日完成全部后帆船自动启航，24:00 自动返航带回奖励；
+ * - 脑力习惯：可点击「专注」唤起沉浸专注页面，在任意脑力习惯上专注过帆船即启航，24:00 按专注时长与全部习惯完成率带回奖励；
  * - 点击右上角设置图标可直达「设置 → 习惯事件设置」自由增删习惯项目。
  */
 const EMPTY_CUSTOM_HABITS: readonly never[] = [];
@@ -38,6 +39,7 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
   const habitState = useWorldStore((s) => s.habitState);
   const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
   const toggleCustomHabitToday = useWorldStore((s) => s.toggleCustomHabitToday);
+  const startHabitFocusSession = useWorldStore((s) => s.startHabitFocusSession);
   const openFleetBlindBox = useWorldStore((s) => s.openFleetBlindBox);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
 
@@ -49,6 +51,21 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
   const physicalDoneCount = physicalItems.filter((h) => h.lastCompletedDate === todayStr).length;
   const mentalDoneCount = mentalItems.filter((h) => h.lastCompletedDate === todayStr).length;
   const physicalActivatedToday = physicalDoneCount > 0;
+  const allDoneCount = physicalDoneCount + mentalDoneCount;
+  const todayCompletionRatio = customHabits.length > 0 ? allDoneCount / customHabits.length : 1;
+  const voyageFocusSec =
+    habitState.fleetStatus === 'returned' || habitState.fleetVoyageDate === todayStr
+      ? (habitState.fleetFocusSeconds ?? 0)
+      : 0;
+  const voyageRatio =
+    habitState.fleetStatus === 'returned'
+      ? (habitState.fleetCompletionRatio ?? todayCompletionRatio)
+      : habitState.fleetStatus === 'sailing'
+        ? (habitState.fleetVoyageDate === todayStr
+            ? todayCompletionRatio
+            : (habitState.fleetCompletionRatio ?? todayCompletionRatio))
+        : todayCompletionRatio;
+  const voyagePreview = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
 
   const handleToggleExpand = (cat: HabitCategory) => {
     setExpandedCat((prev) => (prev === cat ? null : cat));
@@ -93,7 +110,7 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
           <span>
             {isPhysical
               ? '完成任意 1 项即激活生机与开拓'
-              : '完成全部项目后帆船启航'}
+              : '专注任意 1 项或全完成即启航'}
           </span>
           <button
             type="button"
@@ -117,31 +134,46 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
             {list.map((item) => {
               const done = item.lastCompletedDate === todayStr;
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  onClick={() => toggleCustomHabitToday(item.id)}
-                  className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-[#F4EFE6]/6"
+                  className="flex items-center gap-1 rounded-lg px-1 py-0.5 transition hover:bg-[#F4EFE6]/6"
                 >
-                  <span
-                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                      done
-                        ? isPhysical
-                          ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
-                          : 'border-[#F59E0B] bg-[#F59E0B] text-[#070B16]'
-                        : 'border-[#F4EFE6]/30 bg-transparent'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => toggleCustomHabitToday(item.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 px-0.5 py-0.5 text-left"
                   >
-                    {done && <Check className="h-3 w-3 stroke-[3]" />}
-                  </span>
-                  <span
-                    className={`truncate text-[11px] ${
-                      done ? 'text-[#F4EFE6]/50 line-through' : 'text-[#F4EFE6]/90'
-                    }`}
-                  >
-                    {item.name}
-                  </span>
-                </button>
+                    <span
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        done
+                          ? isPhysical
+                            ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
+                            : 'border-[#F59E0B] bg-[#F59E0B] text-[#070B16]'
+                          : 'border-[#F4EFE6]/30 bg-transparent'
+                      }`}
+                    >
+                      {done && <Check className="h-3 w-3 stroke-[3]" />}
+                    </span>
+                    <span
+                      className={`truncate text-[11px] ${
+                        done ? 'text-[#F4EFE6]/50 line-through' : 'text-[#F4EFE6]/90'
+                      }`}
+                    >
+                      {item.name}
+                    </span>
+                  </button>
+                  {!isPhysical && (
+                    <button
+                      type="button"
+                      onClick={() => startHabitFocusSession(item.id)}
+                      title={`进入「${item.name}」沉浸专注，结算后帆船启航并提升返航收获`}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#FDE68A] transition hover:border-[#F59E0B]/60 hover:bg-[#F59E0B]/26"
+                    >
+                      <Flame className="h-2.5 w-2.5" />
+                      <span>专注</span>
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -212,13 +244,13 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
           {expandedCat === 'physical' && renderExpandedChecklist('physical')}
         </div>
 
-        {/* 脑力劳动行（全部完成后帆船启航） */}
+        {/* 脑力劳动行（专注任意 1 项或完成全部后帆船启航） */}
         <div>
           <button
             type="button"
             onClick={() => handleToggleExpand('mental')}
             className="group flex w-full items-center justify-between rounded-lg px-1.5 py-1 text-left transition hover:bg-[#F4EFE6]/8"
-            title="点击展开脑力劳动清单（完成全部项目后帆船自动启航）"
+            title="点击展开脑力劳动清单（专注任意 1 项或完成全部即可令帆船启航）"
           >
             <span className="flex items-center gap-1.5 text-xs text-[#F4EFE6]/85 group-hover:text-white">
               <BookOpen className="h-3.5 w-3.5 text-[#F59E0B]" />
@@ -249,10 +281,10 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
           <Ship className="h-3 w-3 shrink-0 text-[#38BDF8]" />
           <span className="truncate">
             {habitState.fleetStatus === 'returned'
-              ? '帆船已返航'
+              ? `帆船已返航 · ${voyagePreview.multiplier.toFixed(2)}x`
               : habitState.fleetStatus === 'sailing'
-                ? formatCountdownToReturn(habitState.fleetReturnAt)
-                : '完成全部脑力启航'}
+                ? `${formatCountdownToReturn(habitState.fleetReturnAt)} · ${voyagePreview.multiplier.toFixed(2)}x`
+                : '任意脑力专注即可启航'}
           </span>
         </span>
         {habitState.fleetStatus === 'returned' ? (

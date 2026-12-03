@@ -148,6 +148,9 @@ interface ExtraSyncEnvelope {
   readonly timeCapsules?: readonly TimeCapsuleLetter[];
   readonly lastObservatoryEchoDate?: string | null;
   readonly lastPhysicalMilestoneDate?: string | null;
+  readonly fleetFocusSeconds?: number;
+  readonly fleetCompletionRatio?: number;
+  readonly fleetVoyageDate?: string | null;
   readonly activeFocusSession?: FocusSession | null;
   readonly clearedContinents?: readonly ClearedContinentRecord[];
   readonly citizens?: readonly HomelandCitizen[];
@@ -187,6 +190,9 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     timeCapsules: snapshot.timeCapsules,
     lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
     lastPhysicalMilestoneDate: snapshot.habitState.lastPhysicalMilestoneDate ?? null,
+    fleetFocusSeconds: snapshot.habitState.fleetFocusSeconds ?? 0,
+    fleetCompletionRatio: snapshot.habitState.fleetCompletionRatio,
+    fleetVoyageDate: snapshot.habitState.fleetVoyageDate ?? null,
     activeFocusSession: snapshot.activeFocusSession ?? null,
     clearedContinents: snapshot.clearedContinents ?? [],
     citizens: snapshot.citizens ?? [],
@@ -202,13 +208,14 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
   void _ignoredUpdatedAt;
   const activeFocusCore =
     snapshot.activeFocusSession &&
-    snapshot.activeFocusSession.nodeId &&
+    (snapshot.activeFocusSession.nodeId || snapshot.activeFocusSession.habitId) &&
     snapshot.activeFocusSession.startedAt &&
     (snapshot.activeFocusSession.phase === 'takeoff' ||
       snapshot.activeFocusSession.phase === 'cruise')
       ? {
           nodeId: snapshot.activeFocusSession.nodeId,
           bountyId: snapshot.activeFocusSession.bountyId,
+          habitId: snapshot.activeFocusSession.habitId ?? null,
           anchorTitle: snapshot.activeFocusSession.anchorTitle,
           startedAt: snapshot.activeFocusSession.startedAt,
           sessionDistractionsBlocked:
@@ -622,6 +629,16 @@ function assembleSnapshotFromTables(
         islandExpansionCount: asNum(hs.island_expansion_count, 1),
         fleetStatus: asStr(hs.fleet_status, 'docked') as FleetStatus,
         fleetReturnAt: asNullableStr(hs.fleet_return_at),
+        fleetFocusSeconds:
+          extraEnvelope?.fleetFocusSeconds ?? fallback.habitState.fleetFocusSeconds ?? 0,
+        fleetCompletionRatio:
+          extraEnvelope?.fleetCompletionRatio !== undefined
+            ? extraEnvelope.fleetCompletionRatio
+            : fallback.habitState.fleetCompletionRatio,
+        fleetVoyageDate:
+          extraEnvelope?.fleetVoyageDate !== undefined
+            ? extraEnvelope.fleetVoyageDate
+            : (fallback.habitState.fleetVoyageDate ?? null),
         resources: {
           aether: asNum(hs.aether, 120),
           stardust: asNum(hs.stardust, 60),

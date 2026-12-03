@@ -52,7 +52,7 @@ import {
   isBlueprintUnlocked,
   type CivBlueprintTier,
 } from '@/db/buildingCatalog';
-import { getLocalDateString } from '@/db/mockStore';
+import { computeFleetVoyageMultiplier, getLocalDateString } from '@/db/mockStore';
 import { DEFAULT_MUSEUM_WINGS } from '@/db/relicCatalog';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
@@ -170,6 +170,7 @@ export function HomelandBuildingModal() {
   const deleteTimeCapsule = useWorldStore((s) => s.deleteTimeCapsule);
   const claimObservatoryEchoBonus = useWorldStore((s) => s.claimObservatoryEchoBonus);
   const toggleCustomHabitToday = useWorldStore((s) => s.toggleCustomHabitToday);
+  const startHabitFocusSession = useWorldStore((s) => s.startHabitFocusSession);
   const openFleetBlindBox = useWorldStore((s) => s.openFleetBlindBox);
   const stackBuilding = useWorldStore((s) => s.stackBuilding);
   const recruitCitizen = useWorldStore((s) => s.recruitCitizen);
@@ -1682,12 +1683,30 @@ export function HomelandBuildingModal() {
           ? '休眠待唤醒'
           : '稳态运转';
 
+    const allDoneToday = physicalDoneToday + mentalDoneToday;
+    const todayCompletionRatio =
+      customHabits.length > 0 ? allDoneToday / customHabits.length : 1;
+    const voyageFocusSec =
+      habitState.fleetStatus === 'returned' || habitState.fleetVoyageDate === todayStr
+        ? (habitState.fleetFocusSeconds ?? 0)
+        : 0;
+    const voyageRatio =
+      habitState.fleetStatus === 'returned'
+        ? (habitState.fleetCompletionRatio ?? todayCompletionRatio)
+        : habitState.fleetStatus === 'sailing'
+          ? (habitState.fleetVoyageDate === todayStr
+              ? todayCompletionRatio
+              : (habitState.fleetCompletionRatio ?? todayCompletionRatio))
+          : todayCompletionRatio;
+    const voyagePreview = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
+    const voyageFocusMins = Math.round(voyagePreview.focusMinutes);
+
     const fleetLabel =
       habitState.fleetStatus === 'returned'
         ? '帆船满载返航 · 可开盲盒'
         : habitState.fleetStatus === 'sailing'
           ? '星海远航中 · 24:00 返航'
-          : '港湾待命 · 完成脑力项目自动启航';
+          : '港湾待命 · 专注任意脑力习惯即启航';
 
     return (
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-5">
@@ -1712,7 +1731,7 @@ export function HomelandBuildingModal() {
               {mentalItems.length}
             </div>
             <div className="mt-1 text-[10px] text-[#7DD3FC]">
-              历史累计完成 {habitLogs.length} 次习惯事件
+              全部习惯完成 {Math.round(todayCompletionRatio * 100)}% · 历史累计 {habitLogs.length} 次
             </div>
           </div>
 
@@ -1722,6 +1741,12 @@ export function HomelandBuildingModal() {
               <div className="mt-1 flex items-center gap-1.5 text-xs font-bold text-[#FEF3C7]">
                 <Ship className="h-4 w-4 text-[#F59E0B]" />
                 <span>{fleetLabel}</span>
+              </div>
+              <div className="mt-1 text-[10px] text-[#FDE68A]/85">
+                习惯专注 {voyageFocusMins} 分钟 · 习惯 {voyagePreview.completionPercent}% · 倍率{' '}
+                <strong className="font-mono text-[#FEF3C7]">
+                  {voyagePreview.multiplier.toFixed(2)}x
+                </strong>
               </div>
             </div>
             {habitState.fleetStatus === 'returned' && (
@@ -1743,7 +1768,7 @@ export function HomelandBuildingModal() {
               <span className="font-bold text-emerald-300">
                 今日体力运动（{physicalDoneToday}/{physicalItems.length}）
               </span>
-              <span className="text-[10px] text-[#94A3B8]">全部完成激活黄金生机</span>
+              <span className="text-[10px] text-[#94A3B8]">完成任意 1 项激活黄金生机</span>
             </div>
             <div className="space-y-1.5">
               {physicalItems.map((item) => {
@@ -1775,28 +1800,46 @@ export function HomelandBuildingModal() {
               <span className="font-bold text-[#7DD3FC]">
                 今日脑力沉淀（{mentalDoneToday}/{mentalItems.length}）
               </span>
-              <span className="text-[10px] text-[#94A3B8]">全部完成帆船自动启航</span>
+              <span className="text-[10px] text-[#94A3B8]">专注任意 1 项帆船即启航</span>
             </div>
             <div className="space-y-1.5">
               {mentalItems.map((item) => {
                 const done = item.lastCompletedDate === todayStr;
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    disabled={done}
-                    onClick={() => toggleCustomHabitToday(item.id)}
-                    className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 transition ${
                       done
                         ? 'border-[#38BDF8]/35 bg-[#38BDF8]/14 text-[#BAE6FD]'
                         : 'border-[#F4EFE6]/12 bg-[#080E1C] text-[#F4EFE6] hover:border-[#38BDF8]/45'
                     }`}
                   >
-                    <span className={done ? 'line-through opacity-80' : ''}>{item.name}</span>
-                    <span className="text-[10px] font-semibold">
-                      {done ? '✓ 已完成' : '点击打卡'}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={done}
+                      onClick={() => toggleCustomHabitToday(item.id)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                    >
+                      <span className={`truncate ${done ? 'line-through opacity-80' : ''}`}>
+                        {item.name}
+                      </span>
+                      <span className="shrink-0 text-[10px] font-semibold">
+                        {done ? '✓ 已完成' : '打卡'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeModal();
+                        startHabitFocusSession(item.id);
+                      }}
+                      title={`进入「${item.name}」沉浸专注，结算后帆船启航并提升返航收获`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2 py-1 text-[10px] font-semibold text-[#FEF3C7] transition hover:border-[#F59E0B]/65 hover:bg-[#F59E0B]/30"
+                    >
+                      <Flame className="h-3 w-3 text-[#F59E0B]" />
+                      <span>专注</span>
+                    </button>
+                  </div>
                 );
               })}
             </div>

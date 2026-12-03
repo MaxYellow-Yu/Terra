@@ -1811,7 +1811,7 @@ export function SettingsModal({
                       <div>
                         <h3 className="text-sm font-bold text-[#FEF3C7]">脑力劳动习惯</h3>
                         <p className="text-[10.5px] text-[#94A3B8]">
-                          今日完成 <strong className="text-[#F59E0B]">全部项目</strong> 后帆船启航，24:00 自动返航带回奖励
+                          在 <strong className="text-[#F59E0B]">任意脑力习惯</strong> 上专注过（或全完成）帆船即启航，24:00 按专注时长与全部习惯完成率带回奖励
                         </p>
                       </div>
                     </div>

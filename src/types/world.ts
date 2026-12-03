@@ -470,6 +470,12 @@ export interface HabitState {
   readonly fleetStatus: FleetStatus;
   /** 远航船队预计返航时间（当日 24:00 本地时间 ISO 字符串） */
   readonly fleetReturnAt: ISODateString | null;
+  /** 本次航程通过脑力习惯专注累计的专注秒数（决定返航奖品倍率） */
+  readonly fleetFocusSeconds?: number;
+  /** 本次航程当日已完成习惯占全部习惯的比例（0~1，跨日保留直至开箱结算） */
+  readonly fleetCompletionRatio?: number;
+  /** 本次航程启航的本地日期 YYYY-MM-DD */
+  readonly fleetVoyageDate?: string | null;
   readonly resources: ResourceInventory;
   readonly updatedAt: ISODateString;
 }
@@ -555,6 +561,8 @@ export interface FocusDraftNote {
 export interface FocusSession {
   readonly nodeId: EntityId | null;
   readonly bountyId: EntityId | null;
+  /** 若为脑力习惯事件唤起的专注会话，记录对应的 CustomHabitItem.id */
+  readonly habitId?: EntityId | null;
   readonly anchorTitle: string;
   readonly phase: FocusPhase;
   readonly startedAt: ISODateString | null;
