@@ -26,7 +26,10 @@ import {
 } from '@/db/buildingCatalog';
 import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
-import type { FocusSettlementSummary } from '@/db/mockStore';
+import {
+  computeFocusDurationReward,
+  type FocusSettlementSummary,
+} from '@/db/mockStore';
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const COMPANION_FOCUS_WHISPERS: readonly string[] = [
@@ -139,6 +142,7 @@ function BountyChestIllustration({ opened }: { readonly opened: boolean }) {
  */
 export function FocusSanctum() {
   const focusSession = useWorldStore((s) => s.focusSession);
+  const habitState = useWorldStore((s) => s.habitState);
   const citizens = useWorldStore((s) => s.citizens ?? EMPTY_CITIZENS);
   const studyCompanionId = useWorldStore((s) => s.studyCompanionId ?? null);
   const tickFocusSession = useWorldStore((s) => s.tickFocusSession);
@@ -245,14 +249,17 @@ export function FocusSanctum() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isActive, showConfirmModal]);
 
-  // 退出后的轻量收获提示 5.5 秒后自动淡出
+  // 退出后的轻量收获提示（深度专注展示 8.5 秒，普通展示 5.5 秒后自动淡出）
   useEffect(() => {
     if (!postExitToast) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      setPostExitToast(null);
-    }, 5500);
+    const timer = window.setTimeout(
+      () => {
+        setPostExitToast(null);
+      },
+      postExitToast.durationQualified ? 8500 : 5500,
+    );
     return () => window.clearTimeout(timer);
   }, [postExitToast]);
 
@@ -362,6 +369,19 @@ export function FocusSanctum() {
               </h3>
 
               {/* 资源掉落清单 */}
+              {bountyChestSummary.durationQualified && bountyChestSummary.flowTierLabel && (
+                <div className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/12 px-3 py-1 text-[11px] text-[#FDE68A]">
+                  <Sparkles className="h-3 w-3 text-[#F59E0B]" />
+                  <span>
+                    连续专注 {Math.max(30, Math.round(bountyChestSummary.elapsedSeconds / 60))} 分钟 ·{' '}
+                    {bountyChestSummary.flowTierLabel}
+                    {bountyChestSummary.flowMultiplier
+                      ? ` (${bountyChestSummary.flowMultiplier.toFixed(2)}x 心流加成)`
+                      : ''}
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2.5 rounded-2xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.04] p-3">
                 <div>
                   <div className="text-[10px] text-[#F4EFE6]/55">以太结晶</div>
@@ -382,6 +402,13 @@ export function FocusSanctum() {
                   </div>
                 </div>
               </div>
+
+              {(bountyChestSummary.earnedInsightShards ?? 0) > 0 && (
+                <div className="rounded-xl border border-purple-400/35 bg-purple-500/14 px-3.5 py-2 text-xs text-purple-200">
+                  <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-purple-300" />
+                  额外斩获稀世资源：<strong>+{bountyChestSummary.earnedInsightShards} 枚顿悟碎片</strong>
+                </div>
+              )}
 
               {bountyChestSummary.unlockedBlueprintName && (
                 <div className="rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-2.5 text-xs text-[#BAE6FD]">
@@ -456,16 +483,27 @@ export function FocusSanctum() {
                   : '已计入今日远航专注时长，返航奖品将更丰厚'
                 : postExitToast.resolved
                   ? '探索圆满结算，灯塔已照亮迷雾'
-                  : '已保存全部思考资产，祝你自由休息'}
+                  : postExitToast.durationQualified
+                    ? `连续专注 ${Math.max(30, Math.round(postExitToast.elapsedSeconds / 60))} 分钟，心流收获已全额入账`
+                    : '已保存全部思考资产，祝你自由休息'}
             </span>
+            {postExitToast.durationQualified && postExitToast.flowTierLabel && (
+              <span className="rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A]">
+                ✦ {postExitToast.flowTierLabel}
+                {postExitToast.flowMultiplier
+                  ? ` ${postExitToast.flowMultiplier.toFixed(2)}x`
+                  : ''}
+              </span>
+            )}
             <span className="text-[11px] text-[#38BDF8]">+{postExitToast.earnedAether} 以太</span>
             <span className="text-[11px] text-[#F59E0B]">+{postExitToast.earnedStardust} 星尘</span>
             <span className="text-[11px] text-slate-300">+{postExitToast.earnedObsidian} 黑曜石</span>
-            {postExitToast.ahaNotesAdded > 0 && (
+            {(postExitToast.earnedInsightShards ?? postExitToast.ahaNotesAdded) > 0 && (
               <span className="text-[11px] text-[#E9D5FF]">
-                {postExitToast.habitId
-                  ? `+${postExitToast.ahaNotesAdded} 顿悟碎片`
-                  : `+${postExitToast.ahaNotesAdded} 顿悟碎片 · 新增 ${postExitToast.ahaNotesAdded} 座塔周建筑`}
+                +{postExitToast.earnedInsightShards ?? postExitToast.ahaNotesAdded} 顿悟碎片
+                {!postExitToast.habitId && postExitToast.ahaNotesAdded > 0
+                  ? ` · 新增 ${postExitToast.ahaNotesAdded} 座塔周建筑`
+                  : ''}
               </span>
             )}
           </div>
@@ -518,6 +556,17 @@ export function FocusSanctum() {
   // ==========================================================================
   const takeoffProgress = Math.min(1, focusSession.elapsedSeconds / TAKEOFF_SECONDS);
   const strokeDashoffset = RING_CIRCUMFERENCE * (1 - takeoffProgress);
+  const durationReward = computeFocusDurationReward(focusSession.elapsedSeconds);
+  const isGoldenVitality = habitState.vitalityStatus === 'golden';
+  const previewDurationAether = isGoldenVitality
+    ? Math.round(durationReward.baseAether * 1.25)
+    : durationReward.baseAether;
+  const previewDurationStardust = isGoldenVitality
+    ? Math.round(durationReward.baseStardust * 1.25)
+    : durationReward.baseStardust;
+  const previewDurationObsidian = isGoldenVitality
+    ? Math.round(durationReward.baseObsidian * 1.25)
+    : durationReward.baseObsidian;
 
   return (
     <div
@@ -584,9 +633,21 @@ export function FocusSanctum() {
             {focusSession.anchorTitle}
           </h1>
           {isCruise && (
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
+            <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
               <Sparkles className="h-3 w-3 text-[#38BDF8]" />
-              <span>已进入自由巡航状态 · 由内驱力自由接管，无强制结束</span>
+              {durationReward.qualified ? (
+                <span>
+                  {durationReward.tierLabel} · 非线性心流倍率{' '}
+                  <strong className="font-mono text-[#FDE68A]">
+                    {durationReward.flowMultiplier.toFixed(2)}x
+                  </strong>
+                  {durationReward.nextTierMinutes
+                    ? ` · 满 ${durationReward.nextTierMinutes}m 跃升更高境界`
+                    : ' · 已达传奇心流境界'}
+                </span>
+              ) : (
+                <span>已进入自由巡航 · 连续专注满 30 分钟解锁非线性心流保底收获</span>
+              )}
             </div>
           )}
         </div>
@@ -895,6 +956,41 @@ export function FocusSanctum() {
               </div>
             </div>
 
+            {/* 连续专注非线性保底收获预览（不论是否点亮任务均可全额领取） */}
+            <div className="mt-3 rounded-2xl border border-[#F59E0B]/28 bg-[#F59E0B]/[0.07] px-3.5 py-2.5">
+              {durationReward.qualified ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#FEF3C7]">
+                      <Sparkles className="h-3 w-3 text-[#F59E0B]" />
+                      {durationReward.tierLabel} · 心流保底收获
+                    </span>
+                    <span className="rounded-full bg-[#F59E0B]/18 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                      {durationReward.flowMultiplier.toFixed(2)}x 非线性加成
+                      {isGoldenVitality ? ' · 生机+25%' : ''}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] font-semibold">
+                    <span className="text-[#38BDF8]">+{previewDurationAether} 以太</span>
+                    <span className="text-[#F59E0B]">+{previewDurationStardust} 星尘</span>
+                    <span className="text-slate-300">+{previewDurationObsidian} 黑曜石</span>
+                    {durationReward.bonusInsightShards > 0 && (
+                      <span className="text-purple-300">
+                        +{durationReward.bonusInsightShards} 顿悟碎片
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[10px] text-[#F4EFE6]/62">
+                    无论是否点亮或完成目标，本次连续专注奖励都将全额入账。
+                  </div>
+                </>
+              ) : (
+                <div className="text-[10.5px] leading-relaxed text-[#FDE68A]/85">
+                  连续专注满 <strong>30 分钟</strong> 起即解锁非线性心流保底收获，专注越久单分钟产出越高。
+                </div>
+              )}
+            </div>
+
             <div className="mt-5 space-y-2.5">
               <button
                 type="button"
@@ -931,8 +1027,12 @@ export function FocusSanctum() {
                 <Moon className="h-3.5 w-3.5 text-[#F4EFE6]/65" />
                 <span>
                   {isHabitMode
-                    ? '先休息 · 保留专注时长并令帆船启航'
-                    : '暂未完全解决 · 保留全部沉淀并自由休息'}
+                    ? durationReward.qualified
+                      ? '先休息 · 领取专注收获并令帆船启航'
+                      : '先休息 · 保留专注时长并令帆船启航'
+                    : durationReward.qualified
+                      ? '暂未完全解决 · 领取本次专注收获并自由休息'
+                      : '暂未完全解决 · 保留全部沉淀并自由休息'}
                 </span>
               </button>
             </div>

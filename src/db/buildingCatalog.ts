@@ -1187,7 +1187,10 @@ export function getCitizenAffinityInfo(rawAffinity: number | undefined): {
   };
 }
 
-/** 计算一次专注会话为伴读伙伴带来的经验值与亲密值成长 */
+/**
+ * 计算一次专注会话为伴读伙伴带来的经验值与亲密值成长：
+ * 采用非线性（超线性）心流曲线，连续专注时间越长，单位时间的成长效率越高。
+ */
 export function computeCompanionFocusGrowth(
   elapsedSeconds: number,
   ahaCount: number,
@@ -1197,9 +1200,14 @@ export function computeCompanionFocusGrowth(
     return { earnedExp: 0, earnedAffinity: 0 };
   }
   const mins = elapsedSeconds / 60;
+  // 连续专注非线性倍率：5 分钟内 1.0x，30 分钟 ~1.30x，60 分钟 ~1.75x，90 分钟 ~2.10x（上限 2.15x）
+  const flowBoost =
+    mins <= 5
+      ? 1
+      : 1 + Math.min(1.15, Math.pow((Math.min(mins, 120) - 5) / 55, 1.15) * 0.75);
   const earnedExp =
-    Math.max(1, Math.round(mins * 2)) + ahaCount * 6 + (resolved ? 10 : 0);
+    Math.max(1, Math.round(mins * 2 * flowBoost)) + ahaCount * 6 + (resolved ? 10 : 0);
   const earnedAffinity =
-    Math.max(1, Math.round(mins * 0.85)) + ahaCount * 2 + (resolved ? 4 : 0);
+    Math.max(1, Math.round(mins * 0.85 * flowBoost)) + ahaCount * 2 + (resolved ? 4 : 0);
   return { earnedExp, earnedAffinity };
 }

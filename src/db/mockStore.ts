@@ -327,6 +327,10 @@ export interface FocusSettlementSummary {
   readonly earnedAether: number;
   readonly earnedStardust: number;
   readonly earnedObsidian: number;
+  readonly earnedInsightShards?: number;
+  readonly flowTierLabel?: string;
+  readonly flowMultiplier?: number;
+  readonly durationQualified?: boolean;
   readonly discoveredCityTitles: readonly string[];
   readonly unlockedBlueprintName: string | null;
   readonly companionReport?: CompanionSettlementReport | null;
@@ -562,11 +566,104 @@ const INITIAL_FOCUS_SESSION: FocusSession = {
   pendingAhaNotes: [],
 };
 
+export interface FocusDurationReward {
+  readonly elapsedMinutes: number;
+  /** 是否达到最低连续专注保底奖励门槛（满 30 分钟起解锁保底奖励） */
+  readonly qualified: boolean;
+  readonly tierIndex: number;
+  readonly tierLabel: string;
+  /** 相对 30 分钟基准的单位时间非线性心流倍率（1.00x ~ 3.79x） */
+  readonly flowMultiplier: number;
+  readonly nextTierMinutes: number | null;
+  readonly baseAether: number;
+  readonly baseStardust: number;
+  readonly baseObsidian: number;
+  /** 顿悟碎片仅由记录顿悟产出，连续专注时长不额外赠送（保持为 0） */
+  readonly bonusInsightShards: number;
+}
+
+const FOCUS_GUARANTEED_REWARD_SECONDS = 30 * 60; // 满 30 分钟起发放连续专注保底奖励
+
 /**
- * 计算探索者帆船返航奖品倍率：
- * - 专注时长因子：0分钟 = 0.65x，15分钟 = 1.15x，30分钟 = 1.65x，50分钟+ = 2.30x；
+ * 连续专注非线性（超线性）奖励计算：
+ * - 不论是否点亮灯塔/完成作业，只要单次连续专注满 30 分钟即开始保底结算以太/星尘/黑曜石；
+ * - 30m ~ 45m 从基础保底平滑衔接，45m ~ 150m 采用 (m - 30)^1.42 超线性增长曲线，连续专注越久越珍贵；
+ * - 顿悟碎片仅通过记录顿悟获得，此处不额外赠送。
+ */
+export function computeFocusDurationReward(elapsedSeconds: number): FocusDurationReward {
+  const safeSec = Math.max(0, Math.floor(elapsedSeconds));
+  const elapsedMinutes = safeSec / 60;
+  if (safeSec < FOCUS_GUARANTEED_REWARD_SECONDS) {
+    return {
+      elapsedMinutes,
+      qualified: false,
+      tierIndex: 0,
+      tierLabel: safeSec >= TAKEOFF_DURATION_SECONDS ? '自由巡航' : '无压起飞',
+      flowMultiplier: 1,
+      nextTierMinutes: 30,
+      baseAether: 0,
+      baseStardust: 0,
+      baseObsidian: 0,
+      bonusInsightShards: 0,
+    };
+  }
+
+  // 30m 映射至有效曲线起点 5，45m 起精确对应 (elapsedMinutes - 30)
+  const effectiveMins =
+    elapsedMinutes < 45
+      ? 5 + ((elapsedMinutes - 30) * 10) / 15
+      : elapsedMinutes - 30;
+  const coreMins = Math.min(effectiveMins, 120);
+  const extraMins = Math.max(0, Math.min(effectiveMins, 240) - 120);
+  const curve = Math.pow(coreMins, 1.42) + extraMins * 7.5;
+
+  const baseAether = Math.max(2, Math.round(0.24 * curve));
+  const baseStardust = Math.max(1, Math.round(0.14 * curve));
+  const baseObsidian = Math.max(1, Math.round(0.085 * curve));
+  const bonusInsightShards = 0;
+
+  const flowMultiplier = Number(Math.pow(coreMins / 5, 0.42).toFixed(2));
+
+  let tierIndex = 1;
+  let tierLabel = '微光心流';
+  let nextTierMinutes: number | null = 45;
+  if (elapsedMinutes >= 120) {
+    tierIndex = 5;
+    tierLabel = '传奇心流';
+    nextTierMinutes = null;
+  } else if (elapsedMinutes >= 90) {
+    tierIndex = 4;
+    tierLabel = '星海忘我';
+    nextTierMinutes = 120;
+  } else if (elapsedMinutes >= 60) {
+    tierIndex = 3;
+    tierLabel = '深潜入定';
+    nextTierMinutes = 90;
+  } else if (elapsedMinutes >= 45) {
+    tierIndex = 2;
+    tierLabel = '稳定心流';
+    nextTierMinutes = 60;
+  }
+
+  return {
+    elapsedMinutes,
+    qualified: true,
+    tierIndex,
+    tierLabel,
+    flowMultiplier,
+    nextTierMinutes,
+    baseAether,
+    baseStardust,
+    baseObsidian,
+    bonusInsightShards,
+  };
+}
+
+/**
+ * 计算探索者帆船返航奖品倍率（非线性专注曲线）：
+ * - 专注时长因子：0分钟 = 0.65x，15分钟 ≈ 0.99x，30分钟 ≈ 1.51x，60分钟 ≈ 2.74x（最高 2.80x）；
  * - 习惯完成率因子（已完成习惯事件 / 全部习惯事件）：0% = 0.55x，50% = 1.025x，100% = 1.50x；
- * - 综合倍率 = 专注时长因子 × 习惯完成率因子（最高约 3.45x）。
+ * - 综合倍率 = 专注时长因子 × 习惯完成率因子（最高约 4.20x）。
  */
 export function computeFleetVoyageMultiplier(
   focusSeconds: number,
@@ -581,7 +678,8 @@ export function computeFleetVoyageMultiplier(
   const safeSec = Math.max(0, focusSeconds);
   const focusMinutes = safeSec / 60;
   const clampedRatio = Math.max(0, Math.min(1, completionRatio));
-  const focusFactor = 0.65 + Math.min(1.65, focusMinutes / 30);
+  const focusFactor =
+    0.65 + Math.min(2.15, Math.pow(focusMinutes / 25, 1.28) * 0.68);
   const completionFactor = 0.55 + clampedRatio * 0.95;
   const multiplier = Number((focusFactor * completionFactor).toFixed(2));
   return {
@@ -3866,6 +3964,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const dumpCount = session.pendingBrainDumps.length;
         // 结算瞬间按真实墙钟时间重算最终专注时长，确保刚亮屏立刻结算也不丢一秒
         const elapsedSeconds = computeFocusElapsedSeconds(session);
+        // 统一计算本次连续专注的非线性心流时长奖励（满 30 分钟起保底发放，不论是否完成/点亮任务）
+        const durationReward = computeFocusDurationReward(elapsedSeconds);
+        const durationAether = applyGoldenBonus(durationReward.baseAether, state.habitState);
+        const durationStardust = applyGoldenBonus(durationReward.baseStardust, state.habitState);
+        const durationObsidian = applyGoldenBonus(durationReward.baseObsidian, state.habitState);
+        const durationBonusShards = durationReward.bonusInsightShards;
 
         const applyCompanionSettlement = (): CompanionSettlementReport | null => {
           const latestState = get();
@@ -3971,13 +4075,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ]
             : state.habitLogs;
 
-          const baseFocusAether =
-            elapsedSeconds >= 10 || resolved
-              ? Math.max(4, Math.min(28, Math.round((elapsedSeconds / 60) * 1.2) + (resolved ? 4 : 0)))
-              : 0;
-          const earnedAether = applyGoldenBonus(baseFocusAether, state.habitState);
-          const earnedStardust = applyGoldenBonus(ahaCount * 8, state.habitState);
-          const earnedObsidian = applyGoldenBonus(dumpCount * 4, state.habitState);
+          const completionBonusAether = resolved
+            ? applyGoldenBonus(4, state.habitState)
+            : 0;
+          const earnedAether = durationAether + completionBonusAether;
+          const earnedStardust =
+            durationStardust + applyGoldenBonus(ahaCount * 8, state.habitState);
+          const earnedObsidian =
+            durationObsidian + applyGoldenBonus(dumpCount * 4, state.habitState);
+          const earnedInsightShards = ahaCount + durationBonusShards;
 
           const nextCompletionRatio = computeTodayHabitCompletionRatio(nextHabits, todayStr);
           const prevFleetStatus = state.habitState.fleetStatus;
@@ -4020,7 +4126,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 aether: curr.habitState.resources.aether + earnedAether,
                 stardust: curr.habitState.resources.stardust + earnedStardust,
                 obsidian: curr.habitState.resources.obsidian + earnedObsidian,
-                insightShards: (curr.habitState.resources.insightShards ?? 0) + ahaCount,
+                insightShards:
+                  (curr.habitState.resources.insightShards ?? 0) + earnedInsightShards,
               },
               updatedAt: nowIso,
             },
@@ -4051,6 +4158,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             earnedAether,
             earnedStardust,
             earnedObsidian,
+            earnedInsightShards,
+            flowTierLabel: durationReward.tierLabel,
+            flowMultiplier: durationReward.flowMultiplier,
+            durationQualified: durationReward.qualified,
             discoveredCityTitles: [],
             unlockedBlueprintName: null,
             companionReport,
@@ -4093,6 +4204,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         const stardustFromAha = applyGoldenBonus(ahaCount * 8, state.habitState);
         const obsidianFromDumps = applyGoldenBonus(dumpCount * 4, state.habitState);
+        const earnedInsightShards = ahaCount + durationBonusShards;
 
         set((curr) => ({
           nodes: curr.nodes.map((node) =>
@@ -4112,18 +4224,21 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ...curr.habitState,
             resources: {
               ...curr.habitState.resources,
-              aether: curr.habitState.resources.aether,
-              stardust: curr.habitState.resources.stardust + stardustFromAha,
-              obsidian: curr.habitState.resources.obsidian + obsidianFromDumps,
-              insightShards: (curr.habitState.resources.insightShards ?? 0) + ahaCount,
+              aether: curr.habitState.resources.aether + durationAether,
+              stardust:
+                curr.habitState.resources.stardust + durationStardust + stardustFromAha,
+              obsidian:
+                curr.habitState.resources.obsidian + durationObsidian + obsidianFromDumps,
+              insightShards:
+                (curr.habitState.resources.insightShards ?? 0) + earnedInsightShards,
             },
             updatedAt: nowIso,
           },
         }));
 
-        let earnedAether = 0;
-        let earnedStardust = stardustFromAha;
-        let earnedObsidian = obsidianFromDumps;
+        let earnedAether = durationAether;
+        let earnedStardust = durationStardust + stardustFromAha;
+        let earnedObsidian = durationObsidian + obsidianFromDumps;
         let discoveredCityTitles: string[] = [];
         let unlockedBlueprintName: string | null = null;
 
@@ -4138,9 +4253,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             discoveredCityTitles = lightResult.discoveredCities.map((c) => c.title);
           }
 
-          // 若节点原本已点亮，也给予本次深入探索的以太结晶回馈并触发点亮波纹动画
+          // 若节点原本已点亮，也给予本次重访攻坚的完成加成（叠加在非线性专注时长奖励之上）
           if (wasAlreadyLit) {
-            const bonusAether = applyGoldenBonus(16, get().habitState);
+            const bonusAether = applyGoldenBonus(
+              durationReward.qualified ? 12 : 6,
+              get().habitState,
+            );
             earnedAether += bonusAether;
             set((curr) => ({
               habitState: {
@@ -4188,6 +4306,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               const pavilionLevel = getMaxPavilionLevel(get().buildings);
               const maxTier = getPavilionUnlockTier(pavilionLevel);
               const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+              // 深度连续专注额外提高作业赏金的稀有图纸掉率（60m+ +4%，90m+ +8%，120m+ +12%）
+              const deepFocusBpBonus =
+                elapsedSeconds >= 7200
+                  ? 0.12
+                  : elapsedSeconds >= 5400
+                    ? 0.08
+                    : elapsedSeconds >= 3600
+                      ? 0.04
+                      : 0;
               const styleCandidates = targetContinent
                 ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
                     (bp) => !existingCodes.has(bp.moduleCode),
@@ -4201,7 +4328,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               const pickedDef =
                 pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
 
-              // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%，满层藏经阁额外 +3%）
+              // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%，叠加密室与深度心流加成）
               const bountyBpDropChance =
                 (bounty.difficulty === 'epic'
                   ? 0.18
@@ -4209,7 +4336,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                     ? 0.12
                     : bounty.difficulty === 'easy'
                       ? 0.05
-                      : 0.08) + luckBonus;
+                      : 0.08) +
+                luckBonus +
+                deepFocusBpBonus;
               const rolledBlueprint =
                 pickedDef && Math.random() < bountyBpDropChance
                   ? {
@@ -4293,6 +4422,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           earnedAether,
           earnedStardust,
           earnedObsidian,
+          earnedInsightShards,
+          flowTierLabel: durationReward.tierLabel,
+          flowMultiplier: durationReward.flowMultiplier,
+          durationQualified: durationReward.qualified,
           discoveredCityTitles,
           unlockedBlueprintName,
           companionReport,
