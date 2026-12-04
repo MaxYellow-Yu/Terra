@@ -3,11 +3,13 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   BOUNTY_DIFFICULTY_META,
   CIVILIZATION_STYLE_META,
+  getEffectiveBountyKind,
   type ActiveScene,
   type AhaBuildingVariant,
   type AhaNote,
   type BiomeType,
   type BountyDifficulty,
+  type BountyKind,
   type CitizenOutfit,
   type CityBounty,
   type CivilizationStyle,
@@ -28,11 +30,13 @@ import {
   type MuseumExhibit,
   type MuseumWing,
   type ResourceInventory,
+  type StudyPlanSubKind,
   type TeleportObelisk,
   type TimeCapsuleLetter,
   type WorldNode,
   type WorldSnapshot,
 } from '@/types/world';
+import { isStudyPlanSubtaskDone } from '@/utils/bountyUrgency';
 import type {
   CreateBountyInput,
   CreateContinentInput,
@@ -460,11 +464,17 @@ export interface WorldActions {
   unstackBuilding(buildingId: EntityId): void;
   removeBuilding(buildingId: EntityId): void;
 
-  // 城市作业赏金
+  // 全类型赏金任务（章节作业 / 通用作业 / 多节点复习·学习·预习计划）
   createBounty(input: CreateBountyInput): CityBounty;
   updateBounty(
     bountyId: EntityId,
     patch: {
+      readonly bountyKind?: BountyKind;
+      readonly studySubKind?: StudyPlanSubKind;
+      readonly continentId?: EntityId | null;
+      readonly cityNodeId?: EntityId;
+      readonly chapterId?: EntityId | null;
+      readonly targetNodeIds?: readonly EntityId[];
       readonly title?: string;
       readonly description?: string;
       readonly deadline?: string | null;
@@ -472,8 +482,17 @@ export interface WorldActions {
     },
   ): CityBounty | null;
   deleteBounty(bountyId: EntityId): void;
+  toggleStudyPlanSubtask(bountyId: EntityId, nodeId: EntityId): void;
   completeBounty(bountyId: EntityId): CityBounty | null;
+  completeAndClaimBounty(bountyId: EntityId): {
+    readonly ok: boolean;
+    readonly earnedAether: number;
+    readonly earnedStardust: number;
+    readonly earnedObsidian: number;
+    readonly unlockedBlueprintName: string | null;
+  } | null;
   claimBountyLoot(bountyId: EntityId): HabitState | null;
+  openBountyGuild(): void;
 
   // 动态习惯代谢引擎（支持自定义体力/脑力清单、24点自动返航与极低概率随机多只灵兽）
   addCustomHabit(category: HabitCategory, name: string): CustomHabitItem | null;
@@ -536,8 +555,9 @@ export interface WorldActions {
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
 
-  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金 & 脑力习惯事件）
+  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金 & 脑力习惯事件）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
+  startBountyFocusSession(bountyId: EntityId): void;
   startHabitFocusSession(habitId: EntityId): void;
   tickFocusSession(deltaSeconds?: number): void;
   captureFocusBrainDump(content: string): void;
@@ -730,7 +750,7 @@ function persistActiveFocusSession(session: FocusSession | null): void {
   try {
     if (
       !session ||
-      (!session.nodeId && !session.habitId) ||
+      (!session.nodeId && !session.habitId && !session.bountyId) ||
       (session.phase !== 'takeoff' && session.phase !== 'cruise')
     ) {
       window.localStorage.removeItem(ACTIVE_FOCUS_STORAGE_KEY);
@@ -745,6 +765,7 @@ function persistActiveFocusSession(session: FocusSession | null): void {
 function loadPersistedActiveFocusSession(
   nodes: readonly WorldNode[],
   customHabits: readonly CustomHabitItem[],
+  bounties: readonly CityBounty[] = [],
 ): FocusSession | null {
   if (typeof window === 'undefined') {
     return null;
@@ -757,9 +778,10 @@ function loadPersistedActiveFocusSession(
     const parsed = JSON.parse(raw) as Partial<FocusSession>;
     const hasNode = typeof parsed?.nodeId === 'string' && parsed.nodeId.length > 0;
     const hasHabit = typeof parsed?.habitId === 'string' && parsed.habitId.length > 0;
+    const hasBounty = typeof parsed?.bountyId === 'string' && parsed.bountyId.length > 0;
     if (
       !parsed ||
-      (!hasNode && !hasHabit) ||
+      (!hasNode && !hasHabit && !hasBounty) ||
       typeof parsed.startedAt !== 'string' ||
       (parsed.phase !== 'takeoff' && parsed.phase !== 'cruise')
     ) {
@@ -770,7 +792,9 @@ function loadPersistedActiveFocusSession(
     const nowMs = Date.now();
     const targetValid = hasNode
       ? nodes.some((n) => n.id === parsed.nodeId && !n.isDeleted)
-      : customHabits.some((h) => h.id === parsed.habitId);
+      : hasHabit
+        ? customHabits.some((h) => h.id === parsed.habitId)
+        : bounties.some((b) => b.id === parsed.bountyId && !b.isDeleted);
     if (
       Number.isNaN(startedMs) ||
       nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
@@ -781,7 +805,7 @@ function loadPersistedActiveFocusSession(
     }
     const baseSession: FocusSession = {
       nodeId: hasNode ? parsed.nodeId! : null,
-      bountyId: typeof parsed.bountyId === 'string' ? parsed.bountyId : null,
+      bountyId: hasBounty ? parsed.bountyId! : null,
       habitId: hasHabit ? parsed.habitId! : null,
       anchorTitle: typeof parsed.anchorTitle === 'string' ? parsed.anchorTitle : '',
       phase: parsed.phase,
@@ -831,7 +855,7 @@ function applyGoldenBonus(baseAmount: number, habitState: HabitState): number {
  */
 function normalizeFocusSessionForSync(session: FocusSession): FocusSession | null {
   if (
-    (!session.nodeId && !session.habitId) ||
+    (!session.nodeId && !session.habitId && !session.bountyId) ||
     !session.startedAt ||
     (session.phase !== 'takeoff' && session.phase !== 'cruise')
   ) {
@@ -855,10 +879,11 @@ function hydrateFocusSessionFromRemote(
   remote: FocusSession | null | undefined,
   nodes: readonly WorldNode[],
   customHabits: readonly CustomHabitItem[],
+  bounties: readonly CityBounty[] = [],
 ): FocusSession {
   if (
     !remote ||
-    (!remote.nodeId && !remote.habitId) ||
+    (!remote.nodeId && !remote.habitId && !remote.bountyId) ||
     !remote.startedAt ||
     (remote.phase !== 'takeoff' && remote.phase !== 'cruise')
   ) {
@@ -868,7 +893,9 @@ function hydrateFocusSessionFromRemote(
   const nowMs = Date.now();
   const targetValid = remote.nodeId
     ? nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
-    : customHabits.some((h) => h.id === remote.habitId);
+    : remote.habitId
+      ? customHabits.some((h) => h.id === remote.habitId)
+      : bounties.some((b) => b.id === remote.bountyId && !b.isDeleted);
   if (
     Number.isNaN(startedMs) ||
     nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
@@ -891,36 +918,63 @@ function hydrateFocusSessionFromRemote(
   };
 }
 
-/** 确保主岛始终存在预生成「星海船坞」核心建筑（兼容旧存档自动迁移至西南港湾海岸线） */
-function ensurePrebuiltHarborDock(
+const DEFAULT_BOUNTY_GUILD_POS = { x: -6, y: -66 } as const;
+
+/** 确保主岛始终存在预生成核心建筑（「星海船坞」与「悬赏公会」，兼容旧存档自动迁移） */
+function ensurePrebuiltCoreBuildings(
   buildings: readonly HomelandBuilding[],
   userId: EntityId,
 ): readonly HomelandBuilding[] {
   const hasDock = buildings.some(
     (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_harbor_dock',
   );
-  if (hasDock) {
+  const hasGuild = buildings.some(
+    (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_guild',
+  );
+  if (hasDock && hasGuild) {
     return buildings;
   }
   const nowIso = new Date().toISOString();
-  const dock: HomelandBuilding = {
-    id: generateUUID(),
-    userId,
-    locationId: 'homeland',
-    gridX: DEFAULT_HARBOR_DOCK_POS.x,
-    gridY: DEFAULT_HARBOR_DOCK_POS.y,
-    x: DEFAULT_HARBOR_DOCK_POS.x,
-    y: DEFAULT_HARBOR_DOCK_POS.y,
-    moduleType: 'wonder',
-    moduleCode: 'wonder_harbor_dock',
-    label: '星海船坞',
-    rotation: 0,
-    stackLevel: 1,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    isDeleted: false,
-  };
-  return [...buildings, dock];
+  const additions: HomelandBuilding[] = [];
+  if (!hasDock) {
+    additions.push({
+      id: generateUUID(),
+      userId,
+      locationId: 'homeland',
+      gridX: DEFAULT_HARBOR_DOCK_POS.x,
+      gridY: DEFAULT_HARBOR_DOCK_POS.y,
+      x: DEFAULT_HARBOR_DOCK_POS.x,
+      y: DEFAULT_HARBOR_DOCK_POS.y,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_harbor_dock',
+      label: '星海船坞',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    });
+  }
+  if (!hasGuild) {
+    additions.push({
+      id: generateUUID(),
+      userId,
+      locationId: 'homeland',
+      gridX: DEFAULT_BOUNTY_GUILD_POS.x,
+      gridY: DEFAULT_BOUNTY_GUILD_POS.y,
+      x: DEFAULT_BOUNTY_GUILD_POS.x,
+      y: DEFAULT_BOUNTY_GUILD_POS.y,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_bounty_guild',
+      label: '悬赏公会',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    });
+  }
+  return [...buildings, ...additions];
 }
 
 /** 校验指定大陆是否已满足通关条件：至少存在 1 处节点，且该大陆所有章节已安放、所有节点已点亮、所有赏金已完成 */
@@ -950,6 +1004,7 @@ function isContinentCleared(
   const cBounties = state.bounties.filter(
     (b) =>
       !b.isDeleted &&
+      getEffectiveBountyKind(b) === 'chapter_homework' &&
       (nodeIds.has(b.cityNodeId) || (Boolean(b.chapterId) && chapterIds.has(b.chapterId!))),
   );
   const allBountiesDone = cBounties.every((b) => b.status === 'completed');
@@ -1562,12 +1617,26 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 ? { ...n, isDeleted: true, updatedAt: nowIso }
                 : n,
             ),
-            bounties: state.bounties.map((b) =>
-              removedNodeIds.has(b.cityNodeId) ||
-              (Boolean(b.chapterId) && removedChapterIds.has(b.chapterId!))
-                ? { ...b, isDeleted: true, updatedAt: nowIso }
-                : b,
-            ),
+            bounties: state.bounties.map((b) => {
+              if (
+                removedNodeIds.has(b.cityNodeId) ||
+                (Boolean(b.chapterId) && removedChapterIds.has(b.chapterId!)) ||
+                b.continentId === continentId
+              ) {
+                return { ...b, isDeleted: true, updatedAt: nowIso };
+              }
+              if (b.targetNodeIds && b.targetNodeIds.some((nid) => removedNodeIds.has(nid))) {
+                return {
+                  ...b,
+                  targetNodeIds: b.targetNodeIds.filter((nid) => !removedNodeIds.has(nid)),
+                  completedSubtaskNodeIds: (b.completedSubtaskNodeIds ?? []).filter(
+                    (nid) => !removedNodeIds.has(nid),
+                  ),
+                  updatedAt: nowIso,
+                };
+              }
+              return b;
+            }),
             obelisks: state.obelisks.map((ob) =>
               removedNodeIds.has(ob.nodeAId) || removedNodeIds.has(ob.nodeBId)
                 ? { ...ob, isDeleted: true, updatedAt: nowIso }
@@ -2008,8 +2077,30 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
+        // 若该节点是某些进行中学习计划（复习/学习/预习）的目标子任务，自动记录已完成该子任务
+        const updatedBounties = state.bounties.map((b) => {
+          if (
+            b.isDeleted ||
+            b.status !== 'active' ||
+            getEffectiveBountyKind(b) !== 'study_plan' ||
+            !b.targetNodeIds?.includes(nodeId)
+          ) {
+            return b;
+          }
+          const prevDone = b.completedSubtaskNodeIds ?? [];
+          if (prevDone.includes(nodeId)) {
+            return b;
+          }
+          return {
+            ...b,
+            completedSubtaskNodeIds: [...prevDone, nodeId],
+            updatedAt: nowIso,
+          };
+        });
+
         set({
           nodes: workingNodes,
+          bounties: updatedBounties,
           ruins: discoveredRuin ? [...state.ruins, discoveredRuin] : state.ruins,
           ruinFeedback: discoveredRuin
             ? '✦ 探索中意外发掘出一处稀有的大陆宝箱遗迹！（消耗 1 枚顿悟碎片可开启）'
@@ -2809,15 +2900,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       createBounty: (input) => {
         const nowIso = new Date().toISOString();
+        const bountyKind: BountyKind = input.bountyKind ?? 'chapter_homework';
         const difficulty: BountyDifficulty = input.difficulty ?? 'medium';
         const diffReward = BOUNTY_DIFFICULTY_META[difficulty].reward;
+        const targetNodeIds =
+          bountyKind === 'study_plan' && input.targetNodeIds
+            ? Array.from(new Set(input.targetNodeIds.filter(Boolean)))
+            : undefined;
         const bounty: CityBounty = {
           id: generateUUID(),
           userId: get().userId,
-          cityNodeId: input.cityNodeId,
-          chapterId: input.chapterId ?? null,
+          bountyKind,
+          studySubKind: bountyKind === 'study_plan' ? (input.studySubKind ?? 'study') : undefined,
+          continentId: input.continentId ?? null,
+          cityNodeId: bountyKind === 'chapter_homework' ? (input.cityNodeId ?? '') : '',
+          chapterId: bountyKind === 'chapter_homework' ? (input.chapterId ?? null) : null,
+          targetNodeIds,
+          completedSubtaskNodeIds: bountyKind === 'study_plan' ? [] : undefined,
           title: input.title.trim(),
-          description: input.description?.trim(),
+          description: input.description?.trim() || undefined,
           deadline: input.deadline,
           difficulty,
           status: 'active',
@@ -2847,10 +2948,40 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (!nextTitle) {
           return null;
         }
+        const nextKind: BountyKind = patch.bountyKind ?? getEffectiveBountyKind(target);
         const nextDifficulty = patch.difficulty ?? target.difficulty ?? 'medium';
+        const nextTargetNodeIds =
+          nextKind === 'study_plan'
+            ? patch.targetNodeIds !== undefined
+              ? Array.from(new Set(patch.targetNodeIds.filter(Boolean)))
+              : target.targetNodeIds
+            : undefined;
+        const nextCompletedIds =
+          nextKind === 'study_plan'
+            ? (target.completedSubtaskNodeIds ?? []).filter((id) =>
+                nextTargetNodeIds ? nextTargetNodeIds.includes(id) : true,
+              )
+            : undefined;
         const nowIso = new Date().toISOString();
         const updated: CityBounty = {
           ...target,
+          bountyKind: nextKind,
+          studySubKind:
+            nextKind === 'study_plan'
+              ? (patch.studySubKind ?? target.studySubKind ?? 'study')
+              : undefined,
+          continentId:
+            patch.continentId !== undefined ? patch.continentId : (target.continentId ?? null),
+          cityNodeId:
+            nextKind === 'chapter_homework'
+              ? (patch.cityNodeId !== undefined ? patch.cityNodeId : target.cityNodeId)
+              : '',
+          chapterId:
+            nextKind === 'chapter_homework'
+              ? (patch.chapterId !== undefined ? patch.chapterId : (target.chapterId ?? null))
+              : null,
+          targetNodeIds: nextTargetNodeIds,
+          completedSubtaskNodeIds: nextCompletedIds,
           title: nextTitle,
           description:
             patch.description !== undefined
@@ -2876,6 +3007,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }));
       },
 
+      toggleStudyPlanSubtask: (bountyId, nodeId) => {
+        const state = get();
+        const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!target || getEffectiveBountyKind(target) !== 'study_plan') {
+          return;
+        }
+        const currIds = target.completedSubtaskNodeIds ?? [];
+        const hasIt = currIds.includes(nodeId);
+        const nextIds = hasIt ? currIds.filter((id) => id !== nodeId) : [...currIds, nodeId];
+        const nowIso = new Date().toISOString();
+        set({
+          bounties: state.bounties.map((b) =>
+            b.id === bountyId
+              ? { ...b, completedSubtaskNodeIds: nextIds, updatedAt: nowIso }
+              : b,
+          ),
+        });
+      },
+
       completeBounty: (bountyId) => {
         const state = get();
         const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
@@ -2895,6 +3045,143 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
 
         return completed;
+      },
+
+      completeAndClaimBounty: (bountyId) => {
+        const state = get();
+        const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!target || (target.status === 'completed' && target.lootClaimed)) {
+          return null;
+        }
+        const nowIso = new Date().toISOString();
+        const diffMeta = BOUNTY_DIFFICULTY_META[target.difficulty ?? 'medium'];
+        const reward = target.rewardPreview ?? diffMeta.reward;
+        const earnedAether = applyGoldenBonus(reward.aether ?? diffMeta.reward.aether, state.habitState);
+        const earnedStardust = applyGoldenBonus(
+          reward.stardust ?? diffMeta.reward.stardust,
+          state.habitState,
+        );
+        const earnedObsidian = applyGoldenBonus(
+          reward.obsidian ?? diffMeta.reward.obsidian,
+          state.habitState,
+        );
+
+        // 根据关联大陆或藏经阁等级概率掉落稀有文明图纸
+        const existingCodes = new Set(state.unlockedBlueprints.map((bp) => bp.moduleCode));
+        const targetContinent = target.continentId
+          ? state.continents.find((c) => c.id === target.continentId && !c.isDeleted) ?? null
+          : null;
+        const pavilionLevel = getMaxPavilionLevel(state.buildings);
+        const maxTier = getPavilionUnlockTier(pavilionLevel);
+        const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+        const styleCandidates = targetContinent
+          ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
+              (bp) => !existingCodes.has(bp.moduleCode),
+            )
+          : [];
+        const fallbackAll =
+          maxTier >= 1
+            ? CIVILIZATION_BLUEPRINTS.filter(
+                (bp) =>
+                  !existingCodes.has(bp.moduleCode) &&
+                  (bp.requiredPavilionLevel ?? 1) <= pavilionLevel,
+              )
+            : [];
+        const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
+        const pickedDef =
+          pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
+        const bpChance =
+          (target.difficulty === 'epic'
+            ? 0.18
+            : target.difficulty === 'hard'
+              ? 0.12
+              : target.difficulty === 'easy'
+                ? 0.05
+                : 0.08) + luckBonus;
+        const rolledBlueprint =
+          pickedDef && Math.random() < bpChance
+            ? {
+                moduleCode: pickedDef.moduleCode,
+                moduleType: pickedDef.moduleType,
+                name: pickedDef.label,
+              }
+            : null;
+
+        set((curr) => ({
+          bounties: curr.bounties.map((b) =>
+            b.id === bountyId
+              ? {
+                  ...b,
+                  status: 'completed',
+                  lootClaimed: true,
+                  completedSubtaskNodeIds:
+                    getEffectiveBountyKind(b) === 'study_plan' && b.targetNodeIds
+                      ? [...b.targetNodeIds]
+                      : b.completedSubtaskNodeIds,
+                  updatedAt: nowIso,
+                }
+              : b,
+          ),
+          habitState: {
+            ...curr.habitState,
+            resources: {
+              ...curr.habitState.resources,
+              aether: curr.habitState.resources.aether + earnedAether,
+              stardust: curr.habitState.resources.stardust + earnedStardust,
+              obsidian: curr.habitState.resources.obsidian + earnedObsidian,
+            },
+            updatedAt: nowIso,
+          },
+          unlockedBlueprints: rolledBlueprint
+            ? [
+                ...curr.unlockedBlueprints,
+                {
+                  id: generateUUID(),
+                  userId: curr.userId,
+                  moduleCode: rolledBlueprint.moduleCode,
+                  moduleType: rolledBlueprint.moduleType,
+                  name: rolledBlueprint.name,
+                  unlockedVia: 'city_bounty',
+                  unlockedAt: nowIso,
+                },
+              ]
+            : curr.unlockedBlueprints,
+          lastBuildFeedback: rolledBlueprint
+            ? `悬赏「${target.title}」完成！获得 +${earnedAether} 以太 · +${earnedStardust} 星尘 · +${earnedObsidian} 黑曜石，并解锁稀有图纸「${rolledBlueprint.name}」！`
+            : `悬赏「${target.title}」完成！获得 +${earnedAether} 以太 · +${earnedStardust} 星尘 · +${earnedObsidian} 黑曜石`,
+        }));
+
+        if (targetContinent) {
+          get().checkAndRecordContinentClear(targetContinent.id);
+        }
+
+        return {
+          ok: true,
+          earnedAether,
+          earnedStardust,
+          earnedObsidian,
+          unlockedBlueprintName: rolledBlueprint?.name ?? null,
+        };
+      },
+
+      openBountyGuild: () => {
+        const state = get();
+        let guild = state.buildings.find(
+          (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_guild',
+        );
+        if (!guild) {
+          const patched = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
+          guild = patched.find(
+            (b) =>
+              !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_guild',
+          );
+          if (patched !== state.buildings) {
+            set({ buildings: patched });
+          }
+        }
+        if (guild) {
+          set({ activeFunctionalBuildingId: guild.id });
+        }
       },
 
       claimBountyLoot: (bountyId) => {
@@ -3818,12 +4105,18 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const bounty = bountyId
           ? state.bounties.find((b) => b.id === bountyId && !b.isDeleted) ?? null
           : null;
+        const isStudyPlanBounty =
+          bounty && getEffectiveBountyKind(bounty) === 'study_plan';
 
         const nextSession: FocusSession = {
           nodeId,
           bountyId: bounty?.id ?? null,
           habitId: null,
-          anchorTitle: bounty ? bounty.title : node.title,
+          anchorTitle: isStudyPlanBounty
+            ? `${bounty.title} · ${node.title}`
+            : bounty
+              ? bounty.title
+              : node.title,
           phase: 'takeoff',
           startedAt: new Date().toISOString(),
           elapsedSeconds: 0,
@@ -3835,6 +4128,63 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         set({
           selectedNodeId: nodeId,
+          activeFunctionalBuildingId: null,
+          inspectedEcology: null,
+          focusSession: nextSession,
+        });
+      },
+
+      startBountyFocusSession: (bountyId) => {
+        const state = get();
+        const bounty = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!bounty) {
+          return;
+        }
+        const kind = getEffectiveBountyKind(bounty);
+
+        if (kind === 'chapter_homework') {
+          const chapter = bounty.chapterId
+            ? state.chapters.find((ch) => ch.id === bounty.chapterId && !ch.isDeleted) ?? null
+            : null;
+          const nodeId = bounty.cityNodeId || chapter?.placedNodeId || null;
+          const cityNode = nodeId
+            ? state.nodes.find((n) => n.id === nodeId && !n.isDeleted) ?? null
+            : null;
+          if (cityNode) {
+            get().startFocusSession(cityNode.id, bounty.id);
+            return;
+          }
+        } else if (kind === 'study_plan' && bounty.targetNodeIds && bounty.targetNodeIds.length > 0) {
+          const nodesById = new Map<string, WorldNode>();
+          for (const n of state.nodes) {
+            if (!n.isDeleted) nodesById.set(n.id, n);
+          }
+          const nextPendingId = bounty.targetNodeIds.find(
+            (nid) => nodesById.has(nid) && !isStudyPlanSubtaskDone(bounty, nid, nodesById),
+          );
+          if (nextPendingId) {
+            get().startFocusSession(nextPendingId, bounty.id);
+            return;
+          }
+        }
+
+        // 通用作业 / 未安放章节作业 / 无剩余子任务的学习计划：直接开启独立悬赏沉浸专注
+        const nextSession: FocusSession = {
+          nodeId: null,
+          bountyId: bounty.id,
+          habitId: null,
+          anchorTitle: bounty.title,
+          phase: 'takeoff',
+          startedAt: new Date().toISOString(),
+          elapsedSeconds: 0,
+          sessionDistractionsBlocked: 0,
+          pendingBrainDumps: [],
+          pendingAhaNotes: [],
+        };
+        persistActiveFocusSession(nextSession);
+
+        set({
+          activeFunctionalBuildingId: null,
           inspectedEcology: null,
           focusSession: nextSession,
         });
@@ -4169,6 +4519,179 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         // ====================================================================
+        // 分支 A2：不挂靠节点的独立赏金专注结算（通用作业 / 未安放章节作业 / 无节点学习计划）
+        // ====================================================================
+        if (session.bountyId && !session.nodeId) {
+          const bounty = state.bounties.find(
+            (b) => b.id === session.bountyId && !b.isDeleted,
+          );
+          if (!bounty) {
+            persistActiveFocusSession(null);
+            set({ focusSession: INITIAL_FOCUS_SESSION });
+            return null;
+          }
+
+          const stardustFromAha = applyGoldenBonus(ahaCount * 8, state.habitState);
+          const obsidianFromDumps = applyGoldenBonus(dumpCount * 4, state.habitState);
+          const earnedInsightShards = ahaCount + durationBonusShards;
+
+          let earnedAether = durationAether;
+          let earnedStardust = durationStardust + stardustFromAha;
+          let earnedObsidian = durationObsidian + obsidianFromDumps;
+          let unlockedBlueprintName: string | null = null;
+
+          set((curr) => ({
+            habitState: {
+              ...curr.habitState,
+              resources: {
+                ...curr.habitState.resources,
+                aether: curr.habitState.resources.aether + durationAether,
+                stardust:
+                  curr.habitState.resources.stardust + durationStardust + stardustFromAha,
+                obsidian:
+                  curr.habitState.resources.obsidian + durationObsidian + obsidianFromDumps,
+                insightShards:
+                  (curr.habitState.resources.insightShards ?? 0) + earnedInsightShards,
+              },
+              updatedAt: nowIso,
+            },
+          }));
+
+          if (resolved) {
+            const diffMeta = BOUNTY_DIFFICULTY_META[bounty.difficulty ?? 'medium'];
+            const reward = bounty.rewardPreview ?? diffMeta.reward;
+            const bountyAether = applyGoldenBonus(reward.aether ?? diffMeta.reward.aether, get().habitState);
+            const bountyStardust = applyGoldenBonus(
+              reward.stardust ?? diffMeta.reward.stardust,
+              get().habitState,
+            );
+            const bountyObsidian = applyGoldenBonus(
+              reward.obsidian ?? diffMeta.reward.obsidian,
+              get().habitState,
+            );
+
+            earnedAether += bountyAether;
+            earnedStardust += bountyStardust;
+            earnedObsidian += bountyObsidian;
+
+            const existingCodes = new Set(get().unlockedBlueprints.map((bp) => bp.moduleCode));
+            const targetContinent = bounty.continentId
+              ? get().continents.find((c) => c.id === bounty.continentId && !c.isDeleted) ?? null
+              : null;
+            const pavilionLevel = getMaxPavilionLevel(get().buildings);
+            const maxTier = getPavilionUnlockTier(pavilionLevel);
+            const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+            const deepFocusBpBonus =
+              elapsedSeconds >= 7200
+                ? 0.12
+                : elapsedSeconds >= 5400
+                  ? 0.08
+                  : elapsedSeconds >= 3600
+                    ? 0.04
+                    : 0;
+            const styleCandidates = targetContinent
+              ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
+                  (bp) => !existingCodes.has(bp.moduleCode),
+                )
+              : [];
+            const fallbackAll =
+              maxTier >= 1
+                ? CIVILIZATION_BLUEPRINTS.filter(
+                    (bp) =>
+                      !existingCodes.has(bp.moduleCode) &&
+                      (bp.requiredPavilionLevel ?? 1) <= pavilionLevel,
+                  )
+                : [];
+            const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
+            const pickedDef =
+              pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
+            const bountyBpDropChance =
+              (bounty.difficulty === 'epic'
+                ? 0.18
+                : bounty.difficulty === 'hard'
+                  ? 0.12
+                  : bounty.difficulty === 'easy'
+                    ? 0.05
+                    : 0.08) +
+              luckBonus +
+              deepFocusBpBonus;
+            const rolledBlueprint =
+              pickedDef && Math.random() < bountyBpDropChance
+                ? {
+                    moduleCode: pickedDef.moduleCode,
+                    moduleType: pickedDef.moduleType,
+                    name: pickedDef.label,
+                  }
+                : null;
+            unlockedBlueprintName = rolledBlueprint ? rolledBlueprint.name : null;
+
+            set((curr) => ({
+              bounties: curr.bounties.map((b) =>
+                b.id === bounty.id
+                  ? { ...b, status: 'completed', lootClaimed: true, updatedAt: nowIso }
+                  : b,
+              ),
+              habitState: {
+                ...curr.habitState,
+                resources: {
+                  ...curr.habitState.resources,
+                  aether: curr.habitState.resources.aether + bountyAether,
+                  stardust: curr.habitState.resources.stardust + bountyStardust,
+                  obsidian: curr.habitState.resources.obsidian + bountyObsidian,
+                },
+                updatedAt: nowIso,
+              },
+              unlockedBlueprints: rolledBlueprint
+                ? [
+                    ...curr.unlockedBlueprints,
+                    {
+                      id: generateUUID(),
+                      userId: curr.userId,
+                      moduleCode: rolledBlueprint.moduleCode,
+                      moduleType: rolledBlueprint.moduleType,
+                      name: rolledBlueprint.name,
+                      unlockedVia: 'city_bounty',
+                      unlockedAt: nowIso,
+                    },
+                  ]
+                : curr.unlockedBlueprints,
+            }));
+
+            if (targetContinent) {
+              get().checkAndRecordContinentClear(targetContinent.id);
+            }
+          }
+
+          const companionReport = applyCompanionSettlement();
+          persistActiveFocusSession(null);
+          set({
+            focusSession: {
+              ...INITIAL_FOCUS_SESSION,
+              phase: 'resting',
+            },
+          });
+
+          return {
+            nodeId: null,
+            bountyId: resolved ? bounty.id : null,
+            resolved,
+            elapsedSeconds,
+            ahaNotesAdded: ahaCount,
+            distractionsBlocked: dumpCount,
+            earnedAether,
+            earnedStardust,
+            earnedObsidian,
+            earnedInsightShards,
+            flowTierLabel: durationReward.tierLabel,
+            flowMultiplier: durationReward.flowMultiplier,
+            durationQualified: durationReward.qualified,
+            discoveredCityTitles: [],
+            unlockedBlueprintName,
+            companionReport,
+          };
+        }
+
+        // ====================================================================
         // 分支 B：大陆节点 / 城邦赏金专注结算
         // ====================================================================
         if (!session.nodeId) {
@@ -4241,6 +4764,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         let earnedObsidian = durationObsidian + obsidianFromDumps;
         let discoveredCityTitles: string[] = [];
         let unlockedBlueprintName: string | null = null;
+        let completedBountyIdForModal: EntityId | null = null;
 
         // 2. 若确认问题解决 / 赏金完成：触发灯塔点亮、迷雾退散、连锁发现及城邦盲盒战利品
         if (resolved) {
@@ -4272,116 +4796,153 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             }));
           }
 
-          // 若是城市作业赏金：完成赏金并开启盲盒掉落额外资源与稀有蓝图
+          // 若是城市作业赏金或学习计划子任务：判定是否已全部完成并开启盲盒
           if (session.bountyId) {
             const bounty = get().bounties.find(
               (b) => b.id === session.bountyId && !b.isDeleted,
             );
             if (bounty) {
-              const reward = bounty.rewardPreview ?? {
-                aether: 40,
-                stardust: 20,
-                obsidian: 25,
-              };
-              const bountyAether = applyGoldenBonus(reward.aether ?? 40, get().habitState);
-              const bountyStardust = applyGoldenBonus(
-                reward.stardust ?? 20,
-                get().habitState,
-              );
-              const bountyObsidian = applyGoldenBonus(
-                reward.obsidian ?? 25,
-                get().habitState,
-              );
+              const bKind = getEffectiveBountyKind(bounty);
+              let shouldCompleteBounty = true;
 
-              earnedAether += bountyAether;
-              earnedStardust += bountyStardust;
-              earnedObsidian += bountyObsidian;
+              if (bKind === 'study_plan' && bounty.targetNodeIds && bounty.targetNodeIds.length > 0) {
+                const latestNodes = get().nodes;
+                const nodesById = new Map<string, WorldNode>();
+                for (const n of latestNodes) {
+                  if (!n.isDeleted) nodesById.set(n.id, n);
+                }
+                const validTargetIds = bounty.targetNodeIds.filter((nid) => nodesById.has(nid));
+                const nextDoneIds = Array.from(
+                  new Set([...(bounty.completedSubtaskNodeIds ?? []), targetNode.id]),
+                );
+                const updatedBountyView: CityBounty = {
+                  ...bounty,
+                  completedSubtaskNodeIds: nextDoneIds,
+                };
+                const doneCount = validTargetIds.filter((nid) =>
+                  isStudyPlanSubtaskDone(updatedBountyView, nid, nodesById),
+                ).length;
 
-              const existingCodes = new Set(
-                get().unlockedBlueprints.map((bp) => bp.moduleCode),
-              );
-              const targetContinent = get().continents.find(
-                (c) => c.id === targetNode.continentId && !c.isDeleted,
-              );
-              const pavilionLevel = getMaxPavilionLevel(get().buildings);
-              const maxTier = getPavilionUnlockTier(pavilionLevel);
-              const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
-              // 深度连续专注额外提高作业赏金的稀有图纸掉率（60m+ +4%，90m+ +8%，120m+ +12%）
-              const deepFocusBpBonus =
-                elapsedSeconds >= 7200
-                  ? 0.12
-                  : elapsedSeconds >= 5400
-                    ? 0.08
-                    : elapsedSeconds >= 3600
-                      ? 0.04
-                      : 0;
-              const styleCandidates = targetContinent
-                ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
-                    (bp) => !existingCodes.has(bp.moduleCode),
-                  )
-                : [];
-              const fallbackAll =
-                pavilionLevel >= 4
-                  ? CIVILIZATION_BLUEPRINTS.filter((bp) => !existingCodes.has(bp.moduleCode))
-                  : [];
-              const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
-              const pickedDef =
-                pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
+                if (doneCount < validTargetIds.length) {
+                  shouldCompleteBounty = false;
+                  set((curr) => ({
+                    bounties: curr.bounties.map((b) =>
+                      b.id === bounty.id
+                        ? { ...b, completedSubtaskNodeIds: nextDoneIds, updatedAt: nowIso }
+                        : b,
+                    ),
+                    lastBuildFeedback: `学习计划「${bounty.title}」子任务进度：${doneCount}/${validTargetIds.length}`,
+                  }));
+                }
+              }
 
-              // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%，叠加密室与深度心流加成）
-              const bountyBpDropChance =
-                (bounty.difficulty === 'epic'
-                  ? 0.18
-                  : bounty.difficulty === 'hard'
+              if (shouldCompleteBounty) {
+                completedBountyIdForModal = bounty.id;
+                const reward = bounty.rewardPreview ?? {
+                  aether: 40,
+                  stardust: 20,
+                  obsidian: 25,
+                };
+                const bountyAether = applyGoldenBonus(reward.aether ?? 40, get().habitState);
+                const bountyStardust = applyGoldenBonus(
+                  reward.stardust ?? 20,
+                  get().habitState,
+                );
+                const bountyObsidian = applyGoldenBonus(
+                  reward.obsidian ?? 25,
+                  get().habitState,
+                );
+
+                earnedAether += bountyAether;
+                earnedStardust += bountyStardust;
+                earnedObsidian += bountyObsidian;
+
+                const existingCodes = new Set(
+                  get().unlockedBlueprints.map((bp) => bp.moduleCode),
+                );
+                const targetContinent = get().continents.find(
+                  (c) => c.id === targetNode.continentId && !c.isDeleted,
+                );
+                const pavilionLevel = getMaxPavilionLevel(get().buildings);
+                const maxTier = getPavilionUnlockTier(pavilionLevel);
+                const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+                // 深度连续专注额外提高作业赏金的稀有图纸掉率（60m+ +4%，90m+ +8%，120m+ +12%）
+                const deepFocusBpBonus =
+                  elapsedSeconds >= 7200
                     ? 0.12
-                    : bounty.difficulty === 'easy'
-                      ? 0.05
-                      : 0.08) +
-                luckBonus +
-                deepFocusBpBonus;
-              const rolledBlueprint =
-                pickedDef && Math.random() < bountyBpDropChance
-                  ? {
-                      moduleCode: pickedDef.moduleCode,
-                      moduleType: pickedDef.moduleType,
-                      name: pickedDef.label,
-                    }
-                  : null;
-              unlockedBlueprintName = rolledBlueprint ? rolledBlueprint.name : null;
+                    : elapsedSeconds >= 5400
+                      ? 0.08
+                      : elapsedSeconds >= 3600
+                        ? 0.04
+                        : 0;
+                const styleCandidates = targetContinent
+                  ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
+                      (bp) => !existingCodes.has(bp.moduleCode),
+                    )
+                  : [];
+                const fallbackAll =
+                  pavilionLevel >= 4
+                    ? CIVILIZATION_BLUEPRINTS.filter((bp) => !existingCodes.has(bp.moduleCode))
+                    : [];
+                const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
+                const pickedDef =
+                  pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
 
-              set((curr) => ({
-                bounties: curr.bounties.map((b) =>
-                  b.id === bounty.id
-                    ? { ...b, status: 'completed', lootClaimed: true, updatedAt: nowIso }
-                    : b,
-                ),
-                habitState: {
-                  ...curr.habitState,
-                  resources: {
-                    ...curr.habitState.resources,
-                    aether: curr.habitState.resources.aether + bountyAether,
-                    stardust: curr.habitState.resources.stardust + bountyStardust,
-                    obsidian: curr.habitState.resources.obsidian + bountyObsidian,
+                // 作业赏金稀有图纸掉率按难度梯度（5% / 8% / 12% / 18%，叠加密室与深度心流加成）
+                const bountyBpDropChance =
+                  (bounty.difficulty === 'epic'
+                    ? 0.18
+                    : bounty.difficulty === 'hard'
+                      ? 0.12
+                      : bounty.difficulty === 'easy'
+                        ? 0.05
+                        : 0.08) +
+                  luckBonus +
+                  deepFocusBpBonus;
+                const rolledBlueprint =
+                  pickedDef && Math.random() < bountyBpDropChance
+                    ? {
+                        moduleCode: pickedDef.moduleCode,
+                        moduleType: pickedDef.moduleType,
+                        name: pickedDef.label,
+                      }
+                    : null;
+                unlockedBlueprintName = rolledBlueprint ? rolledBlueprint.name : null;
+
+                set((curr) => ({
+                  bounties: curr.bounties.map((b) =>
+                    b.id === bounty.id
+                      ? { ...b, status: 'completed', lootClaimed: true, updatedAt: nowIso }
+                      : b,
+                  ),
+                  habitState: {
+                    ...curr.habitState,
+                    resources: {
+                      ...curr.habitState.resources,
+                      aether: curr.habitState.resources.aether + bountyAether,
+                      stardust: curr.habitState.resources.stardust + bountyStardust,
+                      obsidian: curr.habitState.resources.obsidian + bountyObsidian,
+                    },
+                    updatedAt: nowIso,
                   },
-                  updatedAt: nowIso,
-                },
-                unlockedBlueprints: rolledBlueprint
-                  ? [
-                      ...curr.unlockedBlueprints,
-                      {
-                        id: generateUUID(),
-                        userId: curr.userId,
-                        moduleCode: rolledBlueprint.moduleCode,
-                        moduleType: rolledBlueprint.moduleType,
-                        name: rolledBlueprint.name,
-                        unlockedVia: 'city_bounty',
-                        unlockedAt: nowIso,
-                      },
-                    ]
-                  : curr.unlockedBlueprints,
-              }));
+                  unlockedBlueprints: rolledBlueprint
+                    ? [
+                        ...curr.unlockedBlueprints,
+                        {
+                          id: generateUUID(),
+                          userId: curr.userId,
+                          moduleCode: rolledBlueprint.moduleCode,
+                          moduleType: rolledBlueprint.moduleType,
+                          name: rolledBlueprint.name,
+                          unlockedVia: 'city_bounty',
+                          unlockedAt: nowIso,
+                        },
+                      ]
+                    : curr.unlockedBlueprints,
+                }));
 
-              get().checkAndRecordContinentClear(targetNode.continentId);
+                get().checkAndRecordContinentClear(targetNode.continentId);
+              }
             }
           }
 
@@ -4414,7 +4975,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         return {
           nodeId: targetNode.id,
-          bountyId: session.bountyId,
+          bountyId: completedBountyIdForModal,
           resolved,
           elapsedSeconds,
           ahaNotesAdded: ahaCount,
@@ -4445,13 +5006,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 snapshot.activeFocusSession,
                 snapshot.nodes,
                 snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
+                snapshot.bounties,
               )
             : get().focusSession;
         const isRemoteFocusActive =
           nextFocusSession.phase === 'takeoff' || nextFocusSession.phase === 'cruise';
         persistActiveFocusSession(isRemoteFocusActive ? nextFocusSession : null);
 
-        const nextBuildings = ensurePrebuiltHarborDock(
+        const nextBuildings = ensurePrebuiltCoreBuildings(
           snapshot.buildings,
           snapshot.userId,
         );
@@ -4544,8 +5106,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         state?.setHasHydrated(true);
         state?.tickHabitLifecycle();
         if (state) {
-          // 为既有存档自动补齐预生成的「星海船坞」港口建筑，并检查已通关大陆纪念碑
-          const patchedBuildings = ensurePrebuiltHarborDock(state.buildings, state.userId);
+          // 为既有存档自动补齐预生成的「星海船坞」与「悬赏公会」核心建筑，并检查已通关大陆纪念碑
+          const patchedBuildings = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
           if (patchedBuildings !== state.buildings) {
             useMockWorldStore.setState({ buildings: patchedBuildings });
           }
@@ -4561,6 +5123,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           const restored = loadPersistedActiveFocusSession(
             state.nodes,
             state.customHabits ?? DEFAULT_FALLBACK_HABITS,
+            state.bounties,
           );
           if (restored) {
             useMockWorldStore.setState({

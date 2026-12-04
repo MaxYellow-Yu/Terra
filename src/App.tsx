@@ -210,8 +210,8 @@ export function App() {
                 ? 'border-red-400/50 bg-red-950/65 text-red-100 hover:border-red-400 hover:bg-red-900/75'
                 : 'border-[#F4EFE6]/16 bg-[#0F1729]/78 text-[#F4EFE6]/90 hover:border-[#F59E0B]/45 hover:bg-[#16233E]/90 hover:text-white'
             }`}
-            title="总览全部课程作业赏金（按紧急日期排序）"
-            aria-label="打开作业赏金总览"
+            title="总览全部赏金任务（按紧急日期排序）"
+            aria-label="打开赏金任务总览"
           >
             {bountyStats.urgentCount > 0 ? (
               <AlertTriangle className="h-4 w-4 text-red-400" />
@@ -234,7 +234,7 @@ export function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#38BDF8]/45 hover:bg-[#16233E]/90 hover:text-white"
-            title="打开设置（科目与赏金 / 习惯设置 / 账号云同步 / 防干扰与权限）"
+            title="打开设置（科目与章节 / 习惯设置 / 账号云同步 / 防干扰与权限）"
             aria-label="打开设置"
           >
             <Settings className="h-4 w-4 text-[#38BDF8]" />

@@ -1,20 +1,36 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Calendar,
+  Castle,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
+  FileText,
   Flame,
   Gift,
+  Layers,
   MapPin,
   ScrollText,
-  Settings,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useWorldStore } from '@/store/useWorldStore';
-import { BOUNTY_DIFFICULTY_META, type BountyDifficulty } from '@/types/world';
-import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
+import {
+  BOUNTY_DIFFICULTY_META,
+  getEffectiveBountyKind,
+  STUDY_PLAN_SUBKIND_META,
+  type BountyDifficulty,
+  type BountyKind,
+  type WorldNodeType,
+} from '@/types/world';
+import {
+  getStudyPlanProgress,
+  isValidBountyRecord,
+  sortBountiesByUrgency,
+} from '@/utils/bountyUrgency';
 
 interface BountyOverviewModalProps {
   readonly open: boolean;
@@ -28,11 +44,17 @@ const DARK_DIFF_BADGE: Readonly<Record<BountyDifficulty, string>> = {
   epic: 'border-purple-400/40 bg-purple-500/20 text-purple-200',
 };
 
+const NODE_TYPE_LABELS: Readonly<Record<WorldNodeType, string>> = {
+  beacon: '灯塔',
+  city: '城市',
+  wonder: '奇观',
+};
+
 /**
- * 全局作业赏金总览弹窗：
- * - 按「紧急日期 = 截止日期 - x」（史诗 1 个月 / 困难 1 周 / 中等 2 天 / 简单 0 天）升序排列全部作业；
+ * 全局赏金任务总览弹窗（展示全部三大类赏金：章节作业 / 通用作业 / 复习·学习·预习计划）：
+ * - 按「紧急日期 = 截止日期 - x」（史诗 1 个月 / 困难 1 周 / 中等 2 天 / 简单 0 天）升序排列全部任务；
  * - 已过紧急日期的待完成任务自动置顶并标注醒目「紧急」标识；
- * - 支持一键飞往对应城邦、直接开启沉浸专注或领取盲盒战利品。
+ * - 支持多节点子任务勾选/定位/专注、一键开启沉浸专注、完成领奖或直达主城「悬赏公会」发布新任务。
  */
 export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps) {
   const bounties = useWorldStore((s) => s.bounties);
@@ -44,34 +66,47 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const selectNode = useWorldStore((s) => s.selectNode);
   const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
+  const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
+  const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
+  const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
   const claimBountyLoot = useWorldStore((s) => s.claimBountyLoot);
-  const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
 
   const [filter, setFilter] = useState<'active' | 'urgent' | 'completed'>('active');
+  const [kindFilter, setKindFilter] = useState<'all' | BountyKind>('all');
+
+  const activeContinents = useMemo(
+    () => continents.filter((c) => !c.isDeleted),
+    [continents],
+  );
+  const activeContinentIds = useMemo(
+    () => new Set(activeContinents.map((c) => c.id)),
+    [activeContinents],
+  );
+  const activeNodes = useMemo(
+    () => nodes.filter((n) => !n.isDeleted && activeContinentIds.has(n.continentId)),
+    [nodes, activeContinentIds],
+  );
+  const activeNodeIds = useMemo(
+    () => new Set(activeNodes.map((n) => n.id)),
+    [activeNodes],
+  );
+  const activeChapters = useMemo(
+    () => chapters.filter((ch) => !ch.isDeleted && activeContinentIds.has(ch.continentId)),
+    [chapters, activeContinentIds],
+  );
+  const activeChapterIds = useMemo(
+    () => new Set(activeChapters.map((ch) => ch.id)),
+    [activeChapters],
+  );
 
   const sorted = useMemo(() => {
-    const activeContinentIds = new Set(
-      continents.filter((c) => !c.isDeleted).map((c) => c.id),
-    );
-    const activeNodeIds = new Set(
-      nodes
-        .filter((n) => !n.isDeleted && activeContinentIds.has(n.continentId))
-        .map((n) => n.id),
-    );
-    const activeChapterIds = new Set(
-      chapters
-        .filter((ch) => !ch.isDeleted && activeContinentIds.has(ch.continentId))
-        .map((ch) => ch.id),
-    );
-    const validBounties = bounties.filter(
-      (b) =>
-        !b.isDeleted &&
-        ((Boolean(b.cityNodeId) && activeNodeIds.has(b.cityNodeId)) ||
-          (Boolean(b.chapterId) && activeChapterIds.has(b.chapterId!))),
+    const validBounties = bounties.filter((b) =>
+      isValidBountyRecord(b, activeContinentIds, activeNodeIds, activeChapterIds),
     );
     return sortBountiesByUrgency(validBounties);
-  }, [bounties, continents, chapters, nodes]);
+  }, [bounties, activeContinentIds, activeNodeIds, activeChapterIds]);
 
   if (!open) {
     return null;
@@ -81,12 +116,15 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const urgentList = activeList.filter((item) => item.isUrgent);
   const completedList = sorted.filter((item) => item.bounty.status === 'completed');
 
-  const visibleItems =
+  const visibleItems = (
     filter === 'urgent'
       ? urgentList
       : filter === 'completed'
         ? completedList
-        : activeList;
+        : activeList
+  ).filter(
+    (item) => kindFilter === 'all' || getEffectiveBountyKind(item.bounty) === kindFilter,
+  );
 
   const resolveContext = (bountyId: string) => {
     const bounty = bounties.find((b) => b.id === bountyId);
@@ -94,18 +132,19 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
       return { continent: null, chapter: null, cityNode: null };
     }
     const chapter = bounty.chapterId
-      ? chapters.find((ch) => ch.id === bounty.chapterId && !ch.isDeleted) ?? null
+      ? activeChapters.find((ch) => ch.id === bounty.chapterId) ?? null
       : null;
     const cityNode =
       (bounty.cityNodeId
-        ? nodes.find((n) => n.id === bounty.cityNodeId && !n.isDeleted) ?? null
+        ? activeNodes.find((n) => n.id === bounty.cityNodeId) ?? null
         : null) ??
       (chapter?.placedNodeId
-        ? nodes.find((n) => n.id === chapter.placedNodeId && !n.isDeleted) ?? null
+        ? activeNodes.find((n) => n.id === chapter.placedNodeId) ?? null
         : null);
-    const continentId = cityNode?.continentId ?? chapter?.continentId ?? null;
+    const continentId =
+      bounty.continentId ?? cityNode?.continentId ?? chapter?.continentId ?? null;
     const continent = continentId
-      ? continents.find((c) => c.id === continentId && !c.isDeleted) ?? null
+      ? activeContinents.find((c) => c.id === continentId) ?? null
       : null;
     return { continent, chapter, cityNode };
   };
@@ -120,7 +159,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="作业赏金总览"
+      aria-label="全类型赏金总览"
     >
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#F4EFE6]/16 bg-[#0B1120]/96 text-[#F4EFE6] shadow-[0_28px_80px_rgba(0,0,0,0.84)]">
         {/* 顶栏 */}
@@ -131,10 +170,10 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold tracking-wide text-white">
-                作业赏金总览
+                赏金任务总览
               </h2>
               <p className="truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
-                按紧急日期排序（紧急日 = 截止日 - x：史诗 1 月 / 困难 1 周 / 中等 2 天 / 简单 0 天）
+                聚合章节作业、通用作业与复习/学习/预习计划 · 严格按紧急日期升序排列
               </p>
             </div>
           </div>
@@ -144,12 +183,12 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
               type="button"
               onClick={() => {
                 onClose();
-                setSettingsOpen(true, 'courses');
+                openBountyGuild();
               }}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#F4EFE6]/14 bg-[#F4EFE6]/6 px-2.5 py-1.5 text-[11px] font-medium text-[#E2E8F0] transition hover:bg-[#F4EFE6]/14 hover:text-white"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30"
             >
-              <Settings className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <span className="hidden sm:inline">管理作业</span>
+              <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+              <span>悬赏公会</span>
             </button>
             <button
               type="button"
@@ -162,7 +201,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
           </div>
         </header>
 
-        {/* 统计概览 + 筛选栏 */}
+        {/* 统计概览 + 类型筛选栏 */}
         <div className="space-y-2.5 border-b border-[#F4EFE6]/10 bg-[#080D1A]/75 px-4 py-3 sm:px-5">
           <div className="grid grid-cols-3 gap-2">
             <button
@@ -219,6 +258,30 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
               </span>
             </button>
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: '全部类型' },
+                { id: 'chapter_homework', label: '章节作业' },
+                { id: 'general_homework', label: '通用作业' },
+                { id: 'study_plan', label: '复习 / 学习 / 预习' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setKindFilter(tab.id)}
+                className={`rounded-lg px-2.5 py-1 text-[10.5px] font-medium transition ${
+                  kindFilter === tab.id
+                    ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/45'
+                    : 'bg-[#11192E]/70 text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* 赏金列表（严格按紧急日期升序） */}
@@ -226,17 +289,24 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
           {visibleItems.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[#F4EFE6]/16 bg-[#0F1729]/60 px-4 py-10 text-center text-xs text-[#94A3B8]">
               {filter === 'urgent'
-                ? '太棒了！当前没有任何已过紧急日期的紧急作业。'
+                ? '太棒了！当前没有任何已过紧急日期的紧急赏金任务。'
                 : filter === 'completed'
-                  ? '暂无已完成的作业赏金。'
-                  : '暂无待办作业赏金，可点击右上角「管理作业」录入课程作业。'}
+                  ? '暂无已完成的赏金任务。'
+                  : '暂无待办赏金任务，可点击右上角「悬赏公会」发布新任务。'}
             </div>
           ) : (
             visibleItems.map((entry) => {
               const { bounty, difficulty, isUrgent, isOverdue } = entry;
+              const kind = getEffectiveBountyKind(bounty);
               const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
               const { continent, chapter, cityNode } = resolveContext(bounty.id);
               const isCompleted = bounty.status === 'completed';
+              const planProgress =
+                kind === 'study_plan' ? getStudyPlanProgress(bounty, activeNodes) : null;
+              const allSubtasksDone =
+                planProgress !== null &&
+                planProgress.total > 0 &&
+                planProgress.done >= planProgress.total;
 
               return (
                 <article
@@ -258,6 +328,22 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                             {isOverdue ? '已逾期 · 紧急' : '紧急'}
                           </span>
                         )}
+                        {kind === 'general_homework' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-500/18 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
+                            <FileText className="h-2.5 w-2.5" />
+                            通用作业
+                          </span>
+                        ) : kind === 'study_plan' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-teal-400/40 bg-teal-500/18 px-2 py-0.5 text-[10px] font-semibold text-teal-200">
+                            <Layers className="h-2.5 w-2.5" />
+                            {STUDY_PLAN_SUBKIND_META[bounty.studySubKind ?? 'study'].label}计划
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A]">
+                            <Castle className="h-2.5 w-2.5" />
+                            章节作业
+                          </span>
+                        )}
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${DARK_DIFF_BADGE[difficulty]}`}
                         >
@@ -267,7 +353,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                           <span className="inline-flex items-center gap-1 text-[10.5px] text-[#94A3B8]">
                             <Compass className="h-3 w-3 text-[#38BDF8]" />
                             {continent.name}
-                            {chapter || cityNode
+                            {kind === 'chapter_homework' && (chapter || cityNode)
                               ? ` › ${cityNode?.title ?? chapter?.title}`
                               : ''}
                           </span>
@@ -281,6 +367,9 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                       >
                         {bounty.title}
                       </h3>
+                      {bounty.description && (
+                        <p className="mt-0.5 text-[11px] text-[#94A3B8]">{bounty.description}</p>
+                      )}
                     </div>
 
                     <div
@@ -295,6 +384,92 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                       {entry.statusSummary}
                     </div>
                   </div>
+
+                  {/* 学习计划子任务节点进度 */}
+                  {planProgress && planProgress.total > 0 && (
+                    <div className="mt-2.5 space-y-1.5 rounded-xl border border-teal-400/20 bg-[#08111F]/90 p-2.5">
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="flex items-center gap-1 font-semibold text-teal-200">
+                          <BookOpen className="h-3 w-3 text-teal-400" />
+                          子任务进度：{planProgress.done}/{planProgress.total}
+                        </span>
+                        <span className="font-mono text-teal-300">
+                          {Math.round((planProgress.done / planProgress.total) * 100)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0F1B2E]">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-teal-400 to-[#38BDF8] transition-all"
+                          style={{
+                            width: `${Math.round((planProgress.done / planProgress.total) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-1 pt-0.5">
+                        {planProgress.targetNodes.map((node) => {
+                          const done = planProgress.doneNodeIds.has(node.id);
+                          return (
+                            <div
+                              key={node.id}
+                              className="flex items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0C1628] px-2 py-1 text-[11px]"
+                            >
+                              <button
+                                type="button"
+                                disabled={isCompleted}
+                                onClick={() => toggleStudyPlanSubtask(bounty.id, node.id)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              >
+                                <span
+                                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                    done
+                                      ? 'border-teal-400 bg-teal-400 text-[#070B16]'
+                                      : 'border-[#F4EFE6]/30'
+                                  }`}
+                                >
+                                  {done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                </span>
+                                <span className="shrink-0 rounded bg-[#F4EFE6]/8 px-1 py-0.5 text-[9px] text-[#FDE68A]">
+                                  {NODE_TYPE_LABELS[node.nodeType]}
+                                </span>
+                                <span
+                                  className={`truncate ${
+                                    done ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                                  }`}
+                                >
+                                  {node.title}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  enterContinent(node.continentId);
+                                  selectNode(node.id);
+                                  requestCameraFlyTo(node.x, node.y, { zoom: 1.05 });
+                                }}
+                                className="shrink-0 rounded-md border border-[#F4EFE6]/12 px-1.5 py-0.5 text-[10px] text-[#7DD3FC] hover:bg-[#38BDF8]/18"
+                              >
+                                定位
+                              </button>
+                              {!isCompleted && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    startFocusSession(node.id, bounty.id);
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#FEF3C7] ring-1 ring-[#F59E0B]/40 hover:bg-[#F59E0B]/32"
+                                >
+                                  <Flame className="h-2.5 w-2.5 text-[#F59E0B]" />
+                                  专注
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 日期与奖励明细行 */}
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F4EFE6]/10 pt-2.5 text-[11px]">
@@ -322,8 +497,8 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                     </div>
 
                     {/* 快捷动作按钮 */}
-                    <div className="flex items-center gap-1.5">
-                      {cityNode && continent && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {kind === 'chapter_homework' && cityNode && continent && (
                         <button
                           type="button"
                           onClick={() => {
@@ -339,34 +514,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                         </button>
                       )}
 
-                      {isCompleted ? (
-                        !bounty.lootClaimed ? (
-                          <button
-                            type="button"
-                            onClick={() => claimBountyLoot(bounty.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8] px-2.5 py-1 text-[11px] font-semibold text-[#070B16] transition hover:bg-[#7DD3FC]"
-                          >
-                            <Gift className="h-3 w-3" />
-                            领取盲盒
-                          </button>
-                        ) : null
-                      ) : cityNode ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            startFocusSession(cityNode.id, bounty.id);
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                            isUrgent
-                              ? 'bg-red-500 text-white hover:bg-red-400'
-                              : 'bg-[#F59E0B] text-[#070B16] hover:bg-[#FBBF24]'
-                          }`}
-                        >
-                          <Flame className="h-3 w-3" />
-                          立即专注
-                        </button>
-                      ) : continent && chapter ? (
+                      {kind === 'chapter_homework' && !cityNode && continent && chapter && !isCompleted && (
                         <button
                           type="button"
                           onClick={() => {
@@ -378,7 +526,48 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                           <MapPin className="h-3 w-3" />
                           去大陆安放城市
                         </button>
-                      ) : null}
+                      )}
+
+                      {isCompleted ? (
+                        !bounty.lootClaimed ? (
+                          <button
+                            type="button"
+                            onClick={() => claimBountyLoot(bounty.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8] px-2.5 py-1 text-[11px] font-semibold text-[#070B16] transition hover:bg-[#7DD3FC]"
+                          >
+                            <Gift className="h-3 w-3" />
+                            领取盲盒
+                          </button>
+                        ) : null
+                      ) : (
+                        <>
+                          {allSubtasksDone && (
+                            <button
+                              type="button"
+                              onClick={() => completeAndClaimBounty(bounty.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-400 px-2.5 py-1 text-[11px] font-semibold text-[#070B16] transition hover:bg-emerald-300"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              领取悬赏
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              startBountyFocusSession(bounty.id);
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                              isUrgent
+                                ? 'bg-red-500 text-white hover:bg-red-400'
+                                : 'bg-[#F59E0B] text-[#070B16] hover:bg-[#FBBF24]'
+                            }`}
+                          >
+                            <Flame className="h-3 w-3" />
+                            立即专注
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </article>

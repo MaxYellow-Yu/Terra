@@ -2,6 +2,7 @@ import type {
   AhaBuildingVariant,
   AhaNote,
   BiomeType,
+  BountyKind,
   BuildingModuleType,
   BuildingRotation,
   CityBounty,
@@ -12,6 +13,7 @@ import type {
   HomelandBuilding,
   LocationId,
   ObeliskRuneSymbol,
+  StudyPlanSubKind,
   WorldNode,
   WorldNodeType,
   WorldSnapshot,
@@ -78,8 +80,12 @@ export interface PlaceBuildingInput {
 }
 
 export interface CreateBountyInput {
-  readonly cityNodeId: EntityId;
+  readonly bountyKind?: BountyKind;
+  readonly studySubKind?: StudyPlanSubKind;
+  readonly continentId?: EntityId | null;
+  readonly cityNodeId?: EntityId;
   readonly chapterId?: EntityId | null;
+  readonly targetNodeIds?: readonly EntityId[];
   readonly title: string;
   readonly description?: string;
   readonly deadline: string | null;

@@ -401,12 +401,70 @@ export const BOUNTY_DIFFICULTY_META: Readonly<Record<BountyDifficulty, BountyDif
 /** 作业赏金状态 */
 export type CityBountyStatus = 'active' | 'completed';
 
-/** 挂载于课程章节“城市”上的刚性学业任务 */
+/** 赏金任务三大类型：章节作业 / 通用作业（不挂靠城市）/ 复习·学习·预习计划（多节点子任务） */
+export type BountyKind = 'chapter_homework' | 'general_homework' | 'study_plan';
+
+/** 复习 / 学习 / 预习子类型 */
+export type StudyPlanSubKind = 'review' | 'study' | 'preview';
+
+export interface BountyKindMeta {
+  readonly id: BountyKind;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+}
+
+export const BOUNTY_KIND_META: Readonly<Record<BountyKind, BountyKindMeta>> = {
+  chapter_homework: {
+    id: 'chapter_homework',
+    label: '章节作业',
+    shortLabel: '章节作业',
+    description: '挂靠在具体学科章节城邦下的课业或实验任务。',
+  },
+  general_homework: {
+    id: 'general_homework',
+    label: '通用作业',
+    shortLabel: '通用作业',
+    description: '不限定具体章节的大作业、课程论文或独立任务。',
+  },
+  study_plan: {
+    id: 'study_plan',
+    label: '学习计划',
+    shortLabel: '学习计划',
+    description: '复习、学习或预习专项，可勾选多个灯塔、城市、奇观作为子任务。',
+  },
+};
+
+export const STUDY_PLAN_SUBKIND_META: Readonly<
+  Record<StudyPlanSubKind, { readonly id: StudyPlanSubKind; readonly label: string }>
+> = {
+  review: { id: 'review', label: '复习' },
+  study: { id: 'study', label: '学习' },
+  preview: { id: 'preview', label: '预习' },
+};
+
+/** 获取赏金的实际类别（兼容旧存档缺省时默认章节作业） */
+export function getEffectiveBountyKind(bounty: Pick<CityBounty, 'bountyKind'>): BountyKind {
+  return bounty.bountyKind ?? 'chapter_homework';
+}
+
+/** 悬赏任务：支持章节作业、不挂靠城市的通用作业、以及多节点复习/学习/预习计划 */
 export interface CityBounty extends SyncMetadata {
   readonly id: EntityId;
+  /** 赏金大类（旧存档缺省视为 chapter_homework） */
+  readonly bountyKind?: BountyKind;
+  /** 当 bountyKind === 'study_plan' 时区分复习 / 学习 / 预习 */
+  readonly studySubKind?: StudyPlanSubKind;
+  /** 可选所属学科大陆 ID（通用作业或学习计划可用于学科归类） */
+  readonly continentId?: EntityId | null;
+  /** 挂靠城市节点 ID（不挂靠城市的赏金为空字符串 ''） */
   readonly cityNodeId: EntityId;
   /** 关联设置中的章节 ID（支持在章节尚未安放至大陆前即预先录入作业） */
   readonly chapterId?: EntityId | null;
+  /** 复习 / 学习 / 预习类赏金关联的多个目标节点（灯塔 / 城市 / 奇观） */
+  readonly targetNodeIds?: readonly EntityId[];
+  /** 已完成的子任务节点 ID（用于追踪多节点进度与复习复刷） */
+  readonly completedSubtaskNodeIds?: readonly EntityId[];
   readonly title: string;
   readonly description?: string;
   /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */

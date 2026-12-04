@@ -655,6 +655,23 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
       updatedAt: nowIso,
       isDeleted: false,
     },
+    {
+      id: '7a100000-0000-4000-8000-000000000010',
+      userId: DEMO_IDS.USER,
+      locationId: 'homeland',
+      gridX: -6,
+      gridY: -66,
+      x: -6,
+      y: -66,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_bounty_guild',
+      label: '悬赏公会',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: oneDayAgoIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    },
   ];
 
   const chapters: readonly CourseChapter[] = [

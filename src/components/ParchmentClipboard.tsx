@@ -500,7 +500,9 @@ export function ParchmentClipboard({
 
               {bpDef?.isPrebuiltCore ? (
                 <div className="rounded-lg border border-[#8C6839]/35 bg-[#DEC592]/50 px-2.5 py-1.5 text-center text-[10px] font-medium text-[#5C4428]">
-                  预生成核心港口 · 可移动至任意海陆衔接处（不可拆除）
+                  {bpDef.requiresCoastline
+                    ? '预生成核心港口 · 可移动至任意海陆衔接处（不可拆除）'
+                    : '预生成核心建筑 · 可自由移动至主岛任意空地（不可拆除）'}
                 </div>
               ) : (
                 <button

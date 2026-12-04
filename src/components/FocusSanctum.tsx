@@ -176,6 +176,7 @@ export function FocusSanctum() {
   const isCruise = focusSession.phase === 'cruise';
   const isBountyMode = focusSession.bountyId !== null;
   const isHabitMode = Boolean(focusSession.habitId) && !focusSession.nodeId;
+  const isNoNodeMode = !focusSession.nodeId;
 
   // 专注计时推进 + 息屏/切后台唤醒瞬间按墙钟时间戳补齐时长
   useEffect(() => {
@@ -287,7 +288,7 @@ export function FocusSanctum() {
     }, 1200);
 
     showWhisper(
-      isHabitMode
+      isNoNodeMode
         ? '元认知格挡 +1 · 杂念已封存至黑洞，结算将化作黑曜石'
         : '元认知格挡 +1 · 杂念已封存至黑洞，结算将化作塔下黑曜石',
     );
@@ -302,7 +303,7 @@ export function FocusSanctum() {
     captureFocusAhaNote(text);
     setAhaText('');
     showWhisper(
-      isHabitMode
+      isNoNodeMode
         ? '顿悟碎片已沉淀 · 结算将转化为灵感星尘与顿悟碎片'
         : '顿悟碎片已沉淀 · 结算将在塔周生长出微缩建筑',
     );
@@ -501,7 +502,7 @@ export function FocusSanctum() {
             {(postExitToast.earnedInsightShards ?? postExitToast.ahaNotesAdded) > 0 && (
               <span className="text-[11px] text-[#E9D5FF]">
                 +{postExitToast.earnedInsightShards ?? postExitToast.ahaNotesAdded} 顿悟碎片
-                {!postExitToast.habitId && postExitToast.ahaNotesAdded > 0
+                {postExitToast.nodeId && postExitToast.ahaNotesAdded > 0
                   ? ` · 新增 ${postExitToast.ahaNotesAdded} 座塔周建筑`
                   : ''}
               </span>
@@ -882,7 +883,7 @@ export function FocusSanctum() {
                 onFocus={() => setActiveToolHighlight('aha')}
                 onBlur={() => setActiveToolHighlight('none')}
                 placeholder={
-                  isHabitMode
+                  isNoNodeMode
                     ? '记下此刻的灵感或体悟，结算转化为星尘与顿悟碎片...'
                     : '记下推导结论或灵感，结算长出塔周建筑...'
                 }
@@ -940,15 +941,15 @@ export function FocusSanctum() {
               </div>
               <div>
                 <div className="text-[10px] text-[#F4EFE6]/50">
-                  {isHabitMode ? '顿悟碎片' : '塔周顿悟建筑'}
+                  {isNoNodeMode ? '顿悟碎片' : '塔周顿悟建筑'}
                 </div>
                 <div className="mt-0.5 text-xs font-semibold text-[#F59E0B]">
-                  +{focusSession.pendingAhaNotes.length} {isHabitMode ? '枚' : '座'}
+                  +{focusSession.pendingAhaNotes.length} {isNoNodeMode ? '枚' : '座'}
                 </div>
               </div>
               <div>
                 <div className="text-[10px] text-[#F4EFE6]/50">
-                  {isHabitMode ? '格挡黑曜石' : '塔下格挡遗骸'}
+                  {isNoNodeMode ? '格挡黑曜石' : '塔下格挡遗骸'}
                 </div>
                 <div className="mt-0.5 text-xs font-semibold text-[#38BDF8]">
                   +{focusSession.pendingBrainDumps.length} 枚

@@ -4,6 +4,7 @@ import type {
   AhaNote,
   BiomeType,
   BountyDifficulty,
+  BountyKind,
   BrainDumpLog,
   BuildingModuleType,
   CityBounty,
@@ -24,6 +25,7 @@ import type {
   MuseumWing,
   NodeFogStatus,
   ResourceInventory,
+  StudyPlanSubKind,
   TeleportObelisk,
   TimeCapsuleLetter,
   UnlockedBlueprint,
@@ -165,6 +167,18 @@ interface ExtraSyncEnvelope {
       }
     >
   >;
+  readonly bountyExtras?: Readonly<
+    Record<
+      string,
+      {
+        readonly bountyKind?: BountyKind;
+        readonly studySubKind?: StudyPlanSubKind;
+        readonly continentId?: string | null;
+        readonly targetNodeIds?: readonly string[];
+        readonly completedSubtaskNodeIds?: readonly string[];
+      }
+    >
+  >;
 }
 
 function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
@@ -180,6 +194,33 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       linkExtras[l.id] = {
         moduleCode: l.moduleCode,
         lengthCost: l.lengthCost,
+      };
+    }
+  }
+  const bountyExtras: Record<
+    string,
+    {
+      readonly bountyKind?: BountyKind;
+      readonly studySubKind?: StudyPlanSubKind;
+      readonly continentId?: string | null;
+      readonly targetNodeIds?: readonly string[];
+      readonly completedSubtaskNodeIds?: readonly string[];
+    }
+  > = {};
+  for (const bo of snapshot.bounties) {
+    if (
+      bo.bountyKind ||
+      bo.studySubKind ||
+      bo.continentId ||
+      (bo.targetNodeIds && bo.targetNodeIds.length > 0) ||
+      (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0)
+    ) {
+      bountyExtras[bo.id] = {
+        bountyKind: bo.bountyKind,
+        studySubKind: bo.studySubKind,
+        continentId: bo.continentId ?? null,
+        targetNodeIds: bo.targetNodeIds,
+        completedSubtaskNodeIds: bo.completedSubtaskNodeIds,
       };
     }
   }
@@ -199,6 +240,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     studyCompanionId: snapshot.studyCompanionId ?? null,
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
     linkExtras,
+    bountyExtras,
   };
 }
 
@@ -208,7 +250,9 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
   void _ignoredUpdatedAt;
   const activeFocusCore =
     snapshot.activeFocusSession &&
-    (snapshot.activeFocusSession.nodeId || snapshot.activeFocusSession.habitId) &&
+    (snapshot.activeFocusSession.nodeId ||
+      snapshot.activeFocusSession.habitId ||
+      snapshot.activeFocusSession.bountyId) &&
     snapshot.activeFocusSession.startedAt &&
     (snapshot.activeFocusSession.phase === 'takeoff' ||
       snapshot.activeFocusSession.phase === 'cruise')
@@ -331,8 +375,13 @@ function remapDemoIdsForUser(snapshot: WorldSnapshot, userId: string): WorldSnap
       ...bo,
       id: mapId(bo.id),
       userId,
+      continentId: mapNullableId(bo.continentId),
       cityNodeId: bo.cityNodeId ? mapId(bo.cityNodeId) : '',
       chapterId: mapNullableId(bo.chapterId),
+      targetNodeIds: bo.targetNodeIds ? bo.targetNodeIds.map((nid) => mapId(nid)) : undefined,
+      completedSubtaskNodeIds: bo.completedSubtaskNodeIds
+        ? bo.completedSubtaskNodeIds.map((nid) => mapId(nid))
+        : undefined,
     })),
     habitLogs: snapshot.habitLogs.map((hl) => ({
       ...hl,
@@ -676,7 +725,19 @@ function assembleSnapshotFromTables(
         ? { ...l, moduleCode: extra.moduleCode, lengthCost: extra.lengthCost }
         : l;
     }),
-    bounties,
+    bounties: bounties.map((bo) => {
+      const extra = extraEnvelope?.bountyExtras?.[bo.id];
+      return extra
+        ? {
+            ...bo,
+            bountyKind: extra.bountyKind,
+            studySubKind: extra.studySubKind,
+            continentId: extra.continentId ?? null,
+            targetNodeIds: extra.targetNodeIds,
+            completedSubtaskNodeIds: extra.completedSubtaskNodeIds,
+          }
+        : bo;
+    }),
     habitState,
     customHabits: extraEnvelope?.customHabits ?? fallback.customHabits,
     habitLogs,

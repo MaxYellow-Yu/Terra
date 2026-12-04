@@ -1,4 +1,9 @@
-import type { BountyDifficulty, CityBounty, WorldNode } from '@/types/world';
+import {
+  getEffectiveBountyKind,
+  type BountyDifficulty,
+  type CityBounty,
+  type WorldNode,
+} from '@/types/world';
 
 const DIFFICULTY_RANK: Readonly<Record<BountyDifficulty, number>> = {
   epic: 4,
@@ -161,18 +166,104 @@ export interface CityBountyBubbleSummary {
   readonly hasUrgent: boolean;
 }
 
-/** 汇总指定城市节点当前待完成的赏金任务与紧急状态（供地图气泡框使用） */
+/** 判断学习计划（复习 / 学习 / 预习）的某一个目标节点子任务是否已完成 */
+export function isStudyPlanSubtaskDone(
+  bounty: CityBounty,
+  nodeId: string,
+  nodesById: ReadonlyMap<string, WorldNode>,
+): boolean {
+  if (bounty.completedSubtaskNodeIds?.includes(nodeId)) {
+    return true;
+  }
+  // 复习类子任务常指向已点亮节点，仅在明确完成复习专注或手动勾选后视为完成；
+  // 学习/预习类子任务在节点被点亮时即自动视为完成。
+  if (bounty.studySubKind !== 'review') {
+    const node = nodesById.get(nodeId);
+    if (node && !node.isDeleted && node.status === 'lit') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 计算学习计划类赏金的有效子任务进度 */
+export function getStudyPlanProgress(
+  bounty: CityBounty,
+  nodes: readonly WorldNode[],
+): {
+  readonly done: number;
+  readonly total: number;
+  readonly targetNodes: readonly WorldNode[];
+  readonly doneNodeIds: ReadonlySet<string>;
+} {
+  const nodesById = new Map<string, WorldNode>();
+  for (const n of nodes) {
+    if (!n.isDeleted) {
+      nodesById.set(n.id, n);
+    }
+  }
+  const targetNodes: WorldNode[] = [];
+  const doneNodeIds = new Set<string>();
+  const seen = new Set<string>();
+  for (const nid of bounty.targetNodeIds ?? []) {
+    if (seen.has(nid)) continue;
+    seen.add(nid);
+    const node = nodesById.get(nid);
+    if (!node) continue;
+    targetNodes.push(node);
+    if (isStudyPlanSubtaskDone(bounty, nid, nodesById)) {
+      doneNodeIds.add(nid);
+    }
+  }
+  return {
+    done: doneNodeIds.size,
+    total: targetNodes.length,
+    targetNodes,
+    doneNodeIds,
+  };
+}
+
+/** 校验赏金是否有效（兼容三类赏金，排除已删除大陆或孤立章节） */
+export function isValidBountyRecord(
+  bounty: CityBounty,
+  activeContinentIds: ReadonlySet<string>,
+  activeNodeIds: ReadonlySet<string>,
+  activeChapterIds: ReadonlySet<string>,
+): boolean {
+  if (bounty.isDeleted) {
+    return false;
+  }
+  const kind = getEffectiveBountyKind(bounty);
+  if (kind === 'general_homework' || kind === 'study_plan') {
+    return !bounty.continentId || activeContinentIds.has(bounty.continentId);
+  }
+  return (
+    (Boolean(bounty.cityNodeId) && activeNodeIds.has(bounty.cityNodeId)) ||
+    (Boolean(bounty.chapterId) && activeChapterIds.has(bounty.chapterId!))
+  );
+}
+
+/** 汇总指定节点当前待完成的赏金任务与紧急状态（供地图气泡框使用） */
 export function getCityBountyBubbleSummary(
   node: WorldNode,
   bounties: readonly CityBounty[],
   nowMs: number = Date.now(),
 ): CityBountyBubbleSummary {
-  const matched = bounties.filter(
-    (b) =>
-      !b.isDeleted &&
-      b.status === 'active' &&
-      (b.cityNodeId === node.id || (Boolean(node.chapterId) && b.chapterId === node.chapterId)),
-  );
+  const nodesById = new Map<string, WorldNode>([[node.id, node]]);
+  const matched = bounties.filter((b) => {
+    if (b.isDeleted || b.status !== 'active') return false;
+    const kind = getEffectiveBountyKind(b);
+    if (kind === 'study_plan') {
+      return (
+        Boolean(b.targetNodeIds?.includes(node.id)) &&
+        !isStudyPlanSubtaskDone(b, node.id, nodesById)
+      );
+    }
+    return (
+      b.cityNodeId === node.id ||
+      (Boolean(node.chapterId) && b.chapterId === node.chapterId)
+    );
+  });
   if (matched.length === 0) {
     return { activeCount: 0, urgentCount: 0, hasUrgent: false };
   }

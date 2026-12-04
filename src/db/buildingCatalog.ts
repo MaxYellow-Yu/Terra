@@ -15,6 +15,7 @@ export type BuildingFunctionKind =
   | 'time_capsule'
   | 'blueprint_codex'
   | 'harbor_dock'
+  | 'bounty_guild'
   | 'citizen_hall'
   | 'monument';
 
@@ -625,6 +626,20 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     functionalKind: 'harbor_dock',
     functionBadge: '习惯完成志 · 帆船母港',
     requiresCoastline: true,
+    isPrebuiltCore: true,
+  },
+  {
+    moduleCode: 'wonder_bounty_guild',
+    moduleType: 'wonder',
+    label: '悬赏公会',
+    shortLabel: '悬赏公会',
+    description: '【全类型赏金中心】预生成核心建筑，可自由移动（不可拆除），点击创建与管理章节作业、通用作业及多节点复习/学习/预习计划！',
+    previewPath: '/assets/sprites/build-bounty-guild.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'bounty_guild',
+    functionBadge: '多类赏金发布与追踪',
     isPrebuiltCore: true,
   },
   {

@@ -4,7 +4,6 @@ import {
   Activity,
   BatteryCharging,
   BookOpen,
-  Calendar,
   Castle,
   Check,
   CheckCircle2,
@@ -13,7 +12,6 @@ import {
   CloudOff,
   Compass,
   ExternalLink,
-  Flame,
   Footprints,
   Github,
   History,
@@ -25,7 +23,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  ScrollText,
   Search,
   Settings,
   Shield,
@@ -74,16 +71,14 @@ import {
 import { useWorldStore } from '@/store/useWorldStore';
 import {
   BIOME_META,
-  BOUNTY_DIFFICULTY_META,
   CIVILIZATION_STYLE_META,
   type BiomeType,
-  type BountyDifficulty,
   type CivilizationStyle,
   type HabitCategory,
 } from '@/types/world';
 
 export type UnifiedSettingsTab = SettingsModalTab;
-type MobileCourseAccordion = 'subject' | 'chapter' | 'bounty';
+type MobileCourseAccordion = 'subject' | 'chapter';
 
 interface SettingsModalProps {
   readonly session?: Session | null;
@@ -100,37 +95,6 @@ const BIOME_ENTRIES = Object.entries(BIOME_META) as readonly [
   (typeof BIOME_META)[BiomeType],
 ][];
 
-const DIFFICULTY_LIST: readonly BountyDifficulty[] = ['easy', 'medium', 'hard', 'epic'];
-
-const DARK_DIFFICULTY_CLASSES: Readonly<Record<BountyDifficulty, string>> = {
-  easy: 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35',
-  medium: 'bg-sky-500/20 text-sky-200 border border-sky-400/35',
-  hard: 'bg-amber-500/22 text-amber-200 border border-amber-400/40',
-  epic: 'bg-purple-500/22 text-purple-200 border border-purple-400/40',
-};
-
-function formatDeadlineDate(iso: string | null): string {
-  if (!iso) {
-    return '无截止日期';
-  }
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) {
-    return iso.slice(0, 10);
-  }
-  const y = parsed.getFullYear();
-  const m = String(parsed.getMonth() + 1).padStart(2, '0');
-  const d = String(parsed.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getDefaultDeadlineInput(): string {
-  const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 function parseListString(raw: string): string[] {
   return Array.from(
     new Set(
@@ -143,10 +107,11 @@ function parseListString(raw: string): string[] {
 }
 
 /**
- * 统一「设置」弹窗（全端一致三大分栏）：
- * 1. 科目、章节与作业赏金设置（桌面三栏并排；移动端单展开手风琴，每次仅展开一项避免内容遮挡）
- * 2. 账号与云同步（内置 Supabase + PowerSync，仅需直接登录/注册）
- * 3. 防干扰 & 权限（Windows 进程/关键词 + Android 前台服务实时屏蔽、已装应用一键勾选与三项系统权限引导）
+ * 统一「设置」弹窗（全端一致四大分栏）：
+ * 1. 科目与章节设置（桌面双栏并排；移动端单展开手风琴；赏金任务统一收口至主城「悬赏公会」）
+ * 2. 习惯事件设置
+ * 3. 账号与云同步（内置 Supabase + PowerSync，仅需直接登录/注册）
+ * 4. 防干扰 & 权限（Windows 进程/关键词 + Android 前台服务实时屏蔽、已装应用一键勾选与三项系统权限引导）
  */
 const EMPTY_CUSTOM_HABITS: readonly never[] = [];
 
@@ -160,7 +125,6 @@ export function SettingsModal({
 
   const continents = useWorldStore((s) => s.continents);
   const chapters = useWorldStore((s) => s.chapters);
-  const bounties = useWorldStore((s) => s.bounties);
   const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
   const syncState = useWorldStore((s) => s.syncState);
   const syncChannel = useWorldStore((s) => s.syncChannel);
@@ -176,10 +140,6 @@ export function SettingsModal({
   const updateChapter = useWorldStore((s) => s.updateChapter);
   const deleteChapter = useWorldStore((s) => s.deleteChapter);
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
-  const createBounty = useWorldStore((s) => s.createBounty);
-  const updateBounty = useWorldStore((s) => s.updateBounty);
-  const deleteBounty = useWorldStore((s) => s.deleteBounty);
-  const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const addCustomHabit = useWorldStore((s) => s.addCustomHabit);
   const updateCustomHabit = useWorldStore((s) => s.updateCustomHabit);
   const removeCustomHabit = useWorldStore((s) => s.removeCustomHabit);
@@ -187,13 +147,13 @@ export function SettingsModal({
 
   // 顶部分栏
   const [activeTab, setActiveTab] = useState<UnifiedSettingsTab>(storeSettingsTab);
-  // 移动端「科目/章节/作业」单展开手风琴状态
+  // 移动端「科目/章节」单展开手风琴状态
   const [mobileAccordion, setMobileAccordion] = useState<MobileCourseAccordion>('subject');
   // 习惯设置分栏表单
   const [newPhysicalHabitName, setNewPhysicalHabitName] = useState('');
   const [newMentalHabitName, setNewMentalHabitName] = useState('');
 
-  // --- 分栏 1：科目 / 章节 / 作业状态 ---
+  // --- 分栏 1：科目 / 章节状态 ---
   const activeContinents = continents.filter((c) => !c.isDeleted);
   const [selectedContinentId, setSelectedContinentId] = useState<string>(
     activeContinents[0]?.id ?? '',
@@ -207,11 +167,7 @@ export function SettingsModal({
   const [newChapterTitle, setNewChapterTitle] = useState('');
   const [newChapterDesc, setNewChapterDesc] = useState('');
 
-  const [newBountyTitle, setNewBountyTitle] = useState('');
-  const [newBountyDeadline, setNewBountyDeadline] = useState(getDefaultDeadlineInput);
-  const [newBountyDifficulty, setNewBountyDifficulty] = useState<BountyDifficulty>('medium');
-
-  // --- 行内编辑状态：科目 / 章节 / 作业 / 习惯事件 ---
+  // --- 行内编辑状态：科目 / 章节 / 习惯事件 ---
   const [editingContinentId, setEditingContinentId] = useState<string | null>(null);
   const [editContinentName, setEditContinentName] = useState('');
   const [editContinentCiv, setEditContinentCiv] = useState<CivilizationStyle>('clockwork');
@@ -221,16 +177,11 @@ export function SettingsModal({
   const [editChapterTitle, setEditChapterTitle] = useState('');
   const [editChapterDesc, setEditChapterDesc] = useState('');
 
-  const [editingBountyId, setEditingBountyId] = useState<string | null>(null);
-  const [editBountyTitle, setEditBountyTitle] = useState('');
-  const [editBountyDeadline, setEditBountyDeadline] = useState('');
-  const [editBountyDifficulty, setEditBountyDifficulty] = useState<BountyDifficulty>('medium');
-
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editHabitName, setEditHabitName] = useState('');
   const [editHabitCategory, setEditHabitCategory] = useState<HabitCategory>('physical');
 
-  // 删除二次确认弹窗（科目大陆 / 章节城邦 / 作业赏金 / 习惯事件）
+  // 删除二次确认弹窗（科目大陆 / 章节城邦 / 习惯事件）
   const [pendingDeleteConfirm, setPendingDeleteConfirm] = useState<{
     readonly title: string;
     readonly detail: string;
@@ -384,16 +335,6 @@ export function SettingsModal({
   const activeChapter =
     continentChapters.find((ch) => ch.id === resolvedChapterId) ?? null;
 
-  const chapterBounties = activeChapter
-    ? bounties.filter(
-        (b) =>
-          !b.isDeleted &&
-          (b.chapterId === activeChapter.id ||
-            (Boolean(activeChapter.placedNodeId) &&
-              b.cityNodeId === activeChapter.placedNodeId)),
-      )
-    : [];
-
   // --- 分栏 1 处理器 ---
   const handleAddSubject = (e: React.FormEvent) => {
     e.preventDefault();
@@ -425,24 +366,6 @@ export function SettingsModal({
       setNewChapterTitle('');
       setNewChapterDesc('');
     }
-  };
-
-  const handleAddBounty = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeChapter) return;
-    const title = newBountyTitle.trim();
-    if (!title) return;
-    const deadlineIso = newBountyDeadline
-      ? new Date(`${newBountyDeadline}T23:59:00`).toISOString()
-      : null;
-    createBounty({
-      chapterId: activeChapter.id,
-      cityNodeId: activeChapter.placedNodeId ?? '',
-      title,
-      deadline: deadlineIso,
-      difficulty: newBountyDifficulty,
-    });
-    setNewBountyTitle('');
   };
 
   // --- 分栏 2 处理器 ---
@@ -674,10 +597,9 @@ export function SettingsModal({
     }
   };
 
-  const selectedDiffMeta = BOUNTY_DIFFICULTY_META[newBountyDifficulty];
   const configured = isSupabaseConfigured();
 
-  // --- 复用子区块渲染（桌面端三栏同时展开；移动端单展开手风琴） ---
+  // --- 复用子区块渲染（桌面端双栏同时展开；移动端单展开手风琴） ---
   const renderSubjectBody = () => (
     <>
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -876,13 +798,6 @@ export function SettingsModal({
           continentChapters.map((chapter) => {
             const isSelected = chapter.id === resolvedChapterId;
             const isEditing = editingChapterId === chapter.id;
-            const bCount = bounties.filter(
-              (b) =>
-                !b.isDeleted &&
-                (b.chapterId === chapter.id ||
-                  (Boolean(chapter.placedNodeId) &&
-                    b.cityNodeId === chapter.placedNodeId)),
-            ).length;
             const isPlaced = Boolean(chapter.placedNodeId);
 
             if (isEditing) {
@@ -998,7 +913,6 @@ export function SettingsModal({
                     >
                       {isPlaced ? '已安放' : '未安放'}
                     </span>
-                    <span className="text-[#F4EFE6]/55">{bCount} 项作业</span>
                   </div>
 
                   {activeContinent && (
@@ -1046,278 +960,6 @@ export function SettingsModal({
         >
           <BookOpen className="h-3.5 w-3.5" />
           新增课程章节
-        </button>
-      </form>
-    </>
-  );
-
-  const renderBountyBody = () => (
-    <>
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-        {!activeChapter ? (
-          <div className="rounded-xl border border-dashed border-[#F4EFE6]/14 bg-[#121A2E]/40 p-4 text-center text-[11px] text-[#F4EFE6]/50">
-            请先在「章节」栏选择或创建一个课程章节。
-          </div>
-        ) : chapterBounties.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#F4EFE6]/14 bg-[#121A2E]/40 p-4 text-center text-[11px] text-[#F4EFE6]/50">
-            该章节暂无作业赏金。在下方设定截止日期与难度后即可挂载。
-          </div>
-        ) : (
-          chapterBounties.map((bounty) => {
-            const diffKey = bounty.difficulty ?? 'medium';
-            const diffMeta = BOUNTY_DIFFICULTY_META[diffKey];
-            const isCompleted = bounty.status === 'completed';
-            const isEditing = editingBountyId === bounty.id;
-
-            if (isEditing) {
-              const editDiffMeta = BOUNTY_DIFFICULTY_META[editBountyDifficulty];
-              return (
-                <form
-                  key={bounty.id}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!editBountyTitle.trim()) return;
-                    const deadlineIso = editBountyDeadline
-                      ? new Date(`${editBountyDeadline}T23:59:00`).toISOString()
-                      : null;
-                    updateBounty(bounty.id, {
-                      title: editBountyTitle,
-                      deadline: deadlineIso,
-                      difficulty: editBountyDifficulty,
-                    });
-                    setEditingBountyId(null);
-                  }}
-                  className="space-y-2 rounded-xl border border-emerald-400/50 bg-[#0D1A22] p-2.5 shadow-sm"
-                >
-                  <input
-                    value={editBountyTitle}
-                    onChange={(e) => setEditBountyTitle(e.target.value)}
-                    placeholder="作业标题"
-                    autoFocus
-                    className="w-full rounded-lg border border-[#F4EFE6]/16 bg-[#070B16] px-2.5 py-1.5 text-xs text-[#F4EFE6] focus:border-emerald-400/65 focus:outline-none"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <label className="flex flex-1 items-center gap-1.5 rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] px-2 py-1 text-[11px] text-[#F4EFE6]/75">
-                      <Calendar className="h-3 w-3 shrink-0 text-[#38BDF8]" />
-                      <span className="shrink-0">截止</span>
-                      <input
-                        type="date"
-                        value={editBountyDeadline}
-                        onChange={(e) => setEditBountyDeadline(e.target.value)}
-                        className="min-w-0 flex-1 bg-transparent text-[11px] text-[#F4EFE6] focus:outline-none [color-scheme:dark]"
-                      />
-                    </label>
-                    {editBountyDeadline && (
-                      <button
-                        type="button"
-                        onClick={() => setEditBountyDeadline('')}
-                        title="清除截止日期"
-                        className="rounded-lg border border-[#F4EFE6]/14 px-2 py-1 text-[10px] text-[#94A3B8] hover:text-white"
-                      >
-                        清空
-                      </button>
-                    )}
-                  </div>
-                  <div>
-                    <div className="mb-1 flex items-center justify-between text-[10px] text-[#F4EFE6]/55">
-                      <span>难度</span>
-                      <span>
-                        +{editDiffMeta.reward.aether} 以太 / +{editDiffMeta.reward.stardust} 星尘 / +
-                        {editDiffMeta.reward.obsidian} 黑曜
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-4 gap-1">
-                      {DIFFICULTY_LIST.map((diff) => {
-                        const meta = BOUNTY_DIFFICULTY_META[diff];
-                        const active = editBountyDifficulty === diff;
-                        return (
-                          <button
-                            key={diff}
-                            type="button"
-                            onClick={() => setEditBountyDifficulty(diff)}
-                            className={`rounded-lg py-1 text-[10.5px] font-medium transition ${
-                              active
-                                ? `${DARK_DIFFICULTY_CLASSES[diff]} ring-1 ring-[#F4EFE6]/45`
-                                : 'border border-[#F4EFE6]/10 bg-[#F4EFE6]/5 text-[#F4EFE6]/70 hover:text-white'
-                            }`}
-                          >
-                            {meta.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setEditingBountyId(null)}
-                      className="rounded-lg border border-[#F4EFE6]/15 px-2.5 py-1 text-[10.5px] text-[#94A3B8] transition hover:bg-[#F4EFE6]/10 hover:text-white"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/24 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-100 ring-1 ring-emerald-400/45 transition hover:bg-emerald-500/35"
-                    >
-                      <Check className="h-3 w-3" />
-                      保存
-                    </button>
-                  </div>
-                </form>
-              );
-            }
-
-            return (
-              <div
-                key={bounty.id}
-                className="group rounded-xl border border-[#F4EFE6]/12 bg-[#121A2E]/78 p-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div
-                    className={`text-xs font-semibold leading-snug ${
-                      isCompleted ? 'text-[#F4EFE6]/50 line-through' : 'text-[#F4EFE6]'
-                    }`}
-                  >
-                    {bounty.title}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingBountyId(bounty.id);
-                        setEditBountyTitle(bounty.title);
-                        setEditBountyDeadline(
-                          bounty.deadline ? formatDeadlineDate(bounty.deadline) : '',
-                        );
-                        setEditBountyDifficulty(diffKey);
-                      }}
-                      title="编辑作业赏金"
-                      className="rounded p-1 text-[#F4EFE6]/55 opacity-100 transition hover:bg-emerald-500/20 hover:text-emerald-200 lg:opacity-65 lg:group-hover:opacity-100"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingDeleteConfirm({
-                          title: `确认删除作业赏金「${bounty.title}」？`,
-                          detail: '删除后该作业将从对应城邦与全局赏金总览中移除。',
-                          onConfirm: () => deleteBounty(bounty.id),
-                        })
-                      }
-                      title="删除此作业赏金"
-                      className="rounded p-1 text-[#F4EFE6]/45 opacity-100 transition hover:bg-red-500/20 hover:text-red-300 lg:opacity-65 lg:group-hover:opacity-100"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-semibold ${DARK_DIFFICULTY_CLASSES[diffKey]}`}
-                  >
-                    难度：{diffMeta.label}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6]/8 px-2 py-0.5 text-[#F4EFE6]/70">
-                    <Calendar className="h-2.5 w-2.5 text-[#38BDF8]" />
-                    截止 {formatDeadlineDate(bounty.deadline)}
-                  </span>
-                </div>
-
-                <div className="mt-2 flex items-center justify-between text-[10px]">
-                  <span className="text-[#F4EFE6]/50">
-                    奖励 +{bounty.rewardPreview?.aether ?? diffMeta.reward.aether} 以太 · +
-                    {bounty.rewardPreview?.stardust ?? diffMeta.reward.stardust} 星尘
-                  </span>
-                  {isCompleted ? (
-                    <span className="font-medium text-emerald-400">已完成</span>
-                  ) : activeChapter.placedNodeId ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        startFocusSession(activeChapter.placedNodeId!, bounty.id);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md bg-[#38BDF8]/22 px-2 py-0.5 font-medium text-[#E0F2FE] ring-1 ring-[#38BDF8]/40 transition hover:bg-[#38BDF8]/35"
-                    >
-                      <Flame className="h-2.5 w-2.5" />
-                      开启专注
-                    </button>
-                  ) : (
-                    <span className="text-[#FCD34D]/80">安放城市后可专注</span>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      <form
-        onSubmit={handleAddBounty}
-        className="mt-3 space-y-2 border-t border-[#F4EFE6]/10 pt-3"
-      >
-        <input
-          value={newBountyTitle}
-          onChange={(e) => setNewBountyTitle(e.target.value)}
-          disabled={!activeChapter}
-          placeholder="输入作业或实验标题（如：Lab 4 缓存优化）"
-          className="w-full rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] px-2.5 py-1.5 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/35 focus:border-emerald-400/60 focus:outline-none disabled:opacity-45"
-        />
-
-        <div className="flex items-center gap-2">
-          <label className="flex flex-1 items-center gap-1.5 rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] px-2 py-1 text-[11px] text-[#F4EFE6]/75">
-            <Calendar className="h-3 w-3 shrink-0 text-[#38BDF8]" />
-            <span className="shrink-0">截止</span>
-            <input
-              type="date"
-              value={newBountyDeadline}
-              onChange={(e) => setNewBountyDeadline(e.target.value)}
-              disabled={!activeChapter}
-              className="min-w-0 flex-1 bg-transparent text-[11px] text-[#F4EFE6] focus:outline-none [color-scheme:dark]"
-            />
-          </label>
-        </div>
-
-        <div>
-          <div className="mb-1 flex items-center justify-between text-[10px] text-[#F4EFE6]/55">
-            <span>任务难度</span>
-            <span>
-              +{selectedDiffMeta.reward.aether} 以太 / +{selectedDiffMeta.reward.stardust} 星尘 / +
-              {selectedDiffMeta.reward.obsidian} 黑曜石
-            </span>
-          </div>
-          <div className="grid grid-cols-4 gap-1">
-            {DIFFICULTY_LIST.map((diff) => {
-              const meta = BOUNTY_DIFFICULTY_META[diff];
-              const active = newBountyDifficulty === diff;
-              return (
-                <button
-                  key={diff}
-                  type="button"
-                  disabled={!activeChapter}
-                  onClick={() => setNewBountyDifficulty(diff)}
-                  className={`rounded-lg py-1 text-[11px] font-medium transition ${
-                    active
-                      ? `${DARK_DIFFICULTY_CLASSES[diff]} ring-1 ring-[#F4EFE6]/45`
-                      : 'border border-[#F4EFE6]/10 bg-[#F4EFE6]/5 text-[#F4EFE6]/70 hover:text-white'
-                  }`}
-                >
-                  {meta.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <button
-          type="submit"
-          disabled={!activeChapter}
-          className="flex w-full items-center justify-center gap-1 rounded-lg bg-emerald-500/20 py-1.5 text-xs font-medium text-emerald-100 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/32 disabled:opacity-40"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          添加作业赏金
         </button>
       </form>
     </>
@@ -1395,9 +1037,9 @@ export function SettingsModal({
             }`}
           >
             <Compass className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
-            <span className="hidden lg:inline">科目、章节与作业赏金设置</span>
-            <span className="hidden sm:inline lg:hidden">科目与赏金</span>
-            <span className="whitespace-nowrap sm:hidden">科目赏金</span>
+            <span className="hidden lg:inline">科目与章节设置</span>
+            <span className="hidden sm:inline lg:hidden">科目与章节</span>
+            <span className="whitespace-nowrap sm:hidden">科目章节</span>
           </button>
 
           <button
@@ -1450,11 +1092,11 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* ==================== 分栏 1：科目、章节与作业赏金设置 ==================== */}
+        {/* ==================== 分栏 1：科目与章节设置（赏金任务统一收口至主城「悬赏公会」） ==================== */}
         {activeTab === 'courses' && (
           <>
-            {/* 桌面端 (>= lg)：经典三栏并排 */}
-            <div className="hidden min-h-0 flex-1 grid-cols-3 divide-x divide-[#F4EFE6]/10 overflow-hidden lg:grid">
+            {/* 桌面端 (>= lg)：清晰双栏并排 */}
+            <div className="hidden min-h-0 flex-1 grid-cols-2 divide-x divide-[#F4EFE6]/10 overflow-hidden lg:grid">
               <section className="flex min-h-0 flex-col p-4">
                 <div className="mb-2.5 flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#BAE6FD]">
@@ -1480,22 +1122,9 @@ export function SettingsModal({
                 </div>
                 {renderChapterBody()}
               </section>
-
-              <section className="flex min-h-0 flex-col p-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
-                    <ScrollText className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>3. 作业（赏金任务）</span>
-                  </div>
-                  <span className="truncate text-[10px] text-[#F4EFE6]/55">
-                    {activeChapter ? activeChapter.title : '未选择章节'}
-                  </span>
-                </div>
-                {renderBountyBody()}
-              </section>
             </div>
 
-            {/* 移动端 / Android (< lg)：手风琴收缩布局，每次仅展开一项，内容完整清晰 */}
+            {/* 移动端 / Android (< lg)：双项手风琴收缩布局 */}
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 lg:hidden">
               {/* 手风琴 1：科目 */}
               <div
@@ -1567,43 +1196,6 @@ export function SettingsModal({
                 {mobileAccordion === 'chapter' && (
                   <div className="flex min-h-0 flex-1 flex-col border-t border-[#F4EFE6]/10 p-3">
                     {renderChapterBody()}
-                  </div>
-                )}
-              </div>
-
-              {/* 手风琴 3：作业赏金 */}
-              <div
-                className={`flex min-h-0 flex-col overflow-hidden rounded-2xl border transition-all ${
-                  mobileAccordion === 'bounty'
-                    ? 'flex-1 border-emerald-400/40 bg-[#0F182D]/90'
-                    : 'shrink-0 border-[#F4EFE6]/12 bg-[#0E1526]/70'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setMobileAccordion('bounty')}
-                  className="flex w-full shrink-0 items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <ScrollText className="h-4 w-4 shrink-0 text-emerald-400" />
-                    <span className="text-xs font-semibold text-emerald-200">
-                      3. 作业（赏金任务）
-                    </span>
-                  </div>
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="max-w-[120px] truncate rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] text-emerald-300">
-                      {chapterBounties.length} 项赏金
-                    </span>
-                    <ChevronDown
-                      className={`h-4 w-4 shrink-0 text-[#94A3B8] transition-transform ${
-                        mobileAccordion === 'bounty' ? 'rotate-180 text-emerald-400' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
-                {mobileAccordion === 'bounty' && (
-                  <div className="flex min-h-0 flex-1 flex-col border-t border-[#F4EFE6]/10 p-3">
-                    {renderBountyBody()}
                   </div>
                 )}
               </div>

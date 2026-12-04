@@ -61,6 +61,8 @@ import {
   type CitizenOutfit,
   type ExhibitRarity,
 } from '@/types/world';
+import { isValidBountyRecord } from '@/utils/bountyUrgency';
+import { BountyGuildPanel } from './BountyGuildPanel';
 
 const RARITY_STYLES: Readonly<
   Record<ExhibitRarity, { readonly label: string; readonly cls: string }>
@@ -259,13 +261,10 @@ export function HomelandBuildingModal() {
   const validActiveBounties = useMemo(() => {
     const validNodeIds = new Set(validActiveNodes.map((n) => n.id));
     const validChapterIds = new Set(validActiveChapters.map((ch) => ch.id));
-    return bounties.filter(
-      (b) =>
-        !b.isDeleted &&
-        ((Boolean(b.cityNodeId) && validNodeIds.has(b.cityNodeId)) ||
-          (Boolean(b.chapterId) && validChapterIds.has(b.chapterId!))),
+    return bounties.filter((b) =>
+      isValidBountyRecord(b, activeContinentIdSet, validNodeIds, validChapterIds),
     );
-  }, [bounties, validActiveNodes, validActiveChapters]);
+  }, [bounties, activeContinentIdSet, validActiveNodes, validActiveChapters]);
 
   const allAhaNotes = useMemo(() => {
     const out: {
@@ -2470,6 +2469,8 @@ export function HomelandBuildingModal() {
       <Mail className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'harbor_dock' ? (
       <Anchor className="h-4.5 w-4.5 text-[#38BDF8]" />
+    ) : kind === 'bounty_guild' ? (
+      <ScrollText className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'citizen_hall' ? (
       <Users className="h-4.5 w-4.5 text-emerald-400" />
     ) : kind === 'monument' ? (
@@ -2526,11 +2527,13 @@ export function HomelandBuildingModal() {
                   ? renderTimeCapsuleBody()
                   : kind === 'harbor_dock'
                     ? renderHarborDockBody()
-                    : kind === 'citizen_hall'
-                      ? renderCitizenHallBody()
-                      : kind === 'monument'
-                        ? renderMonumentBody()
-                        : renderBlueprintCodexBody()}
+                    : kind === 'bounty_guild'
+                      ? <BountyGuildPanel onCloseModal={closeModal} />
+                      : kind === 'citizen_hall'
+                        ? renderCitizenHallBody()
+                        : kind === 'monument'
+                          ? renderMonumentBody()
+                          : renderBlueprintCodexBody()}
         </div>
       </div>
 
