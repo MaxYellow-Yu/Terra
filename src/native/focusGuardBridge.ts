@@ -83,6 +83,7 @@ interface TerraAndroidGuardNative {
   startFocusGuard(anchorTitle: string, blockedPackagesJson: string): string;
   updateFocusGuardRules?(blockedPackagesJson: string): string;
   stopFocusGuard(): string;
+  configureCloudFocusSync?(configJson: string): string;
   getInstalledApps?(): string;
   previewBreathingOverlay(anchorTitle: string, targetLabel: string): string;
   setKeepScreenOn?(enabled: boolean): string;
@@ -136,6 +137,34 @@ export function loadFocusGuardRules(): FocusGuardRules {
 export function saveFocusGuardRules(rules: FocusGuardRules): void {
   if (typeof window !== 'undefined') {
     window.localStorage.setItem(GUARD_RULES_STORAGE_KEY, JSON.stringify(rules));
+    window.dispatchEvent(new Event('terra:guard-rules-updated'));
+  }
+}
+
+export interface AndroidCloudFocusSyncPayload {
+  readonly supabaseUrl: string;
+  readonly supabaseAnonKey: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly userId: string;
+  readonly blockedPackages: readonly string[];
+  readonly guardEnabled: boolean;
+  readonly alwaysOnAndroid: boolean;
+  readonly localFocusActive: boolean;
+  readonly localAnchorTitle: string;
+}
+
+/** 将云端会话与防干扰配置下发至 Android 原生后台服务，支持息屏/后台常驻监听电脑端专注并自动唤起 */
+export function syncAndroidCloudFocusConfig(payload: AndroidCloudFocusSyncPayload): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.configureCloudFocusSync) {
+    return false;
+  }
+  try {
+    return bridge.configureCloudFocusSync(JSON.stringify(payload)) === 'ok';
+  } catch (err) {
+    console.warn('[TerraFocusGuard] configureCloudFocusSync failed:', err);
+    return false;
   }
 }
 

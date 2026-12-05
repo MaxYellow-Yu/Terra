@@ -61,12 +61,29 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(guardBridge, "TerraAndroidGuard")
   }
 
+  override fun onNewIntent(intent: android.content.Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    if (intent.getBooleanExtra(
+        com.terra.pioneer.focusguard.FocusGuardForegroundService.EXTRA_FROM_CLOUD_WAKEUP,
+        false,
+      )
+    ) {
+      attachedWebView?.post {
+        attachedWebView?.evaluateJavascript(
+          "window.dispatchEvent(new Event('terra:cloud-focus-wakeup'));",
+          null,
+        )
+      }
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     if (::guardBridge.isInitialized) {
       guardBridge.reapplyKeepScreenOnIfNeeded()
     }
-    // 从系统授权页返回或息屏唤醒后，主动通知前端立即刷新权限状态与专注计时
+    // 从系统授权页返回、跨端专注唤起或息屏唤醒后，主动通知前端立即刷新云端状态、权限与专注计时
     attachedWebView?.post {
       attachedWebView?.evaluateJavascript(
         "window.dispatchEvent(new Event('terra:android-resume'));",

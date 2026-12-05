@@ -18,6 +18,10 @@ import {
   type ContinentRuin,
   type CourseChapter,
   type CustomHabitItem,
+  type DailyActivityRecord,
+  type DailyCompletedBountyEntry,
+  type DailyCompletedHabitEntry,
+  type DailyLitNodeEntry,
   type EntityId,
   type FocusSession,
   type HabitCategory,
@@ -27,6 +31,8 @@ import {
   type HomelandCitizen,
   type HomelandLink,
   type HomelandSpirit,
+  type MilestoneCategory,
+  type MilestoneMoment,
   type MuseumExhibit,
   type MuseumWing,
   type ResourceInventory,
@@ -295,6 +301,7 @@ export interface WorldUIState {
   readonly latestRuinLoot: RuinTreasureReward | null;
   readonly ruinFeedback: string | null;
   readonly lastBuildFeedback: string | null;
+  readonly pendingDailySummaryDate: string | null;
   readonly cameraFlyRequest: CameraFlyRequest | null;
   readonly chainDiscoveryEvent: ChainDiscoveryEvent | null;
   readonly focusSession: FocusSession;
@@ -541,6 +548,33 @@ export interface WorldActions {
   openTimeCapsule(capsuleId: EntityId): { readonly ok: boolean; readonly reason?: string };
   deleteTimeCapsule(capsuleId: EntityId): void;
   claimObservatoryEchoBonus(): { readonly ok: boolean; readonly earnedStardust: number };
+
+  // 荣光纪念厅（成就感与重要时刻记录）
+  addMilestoneMoment(input: {
+    readonly title: string;
+    readonly content: string;
+    readonly category: MilestoneCategory;
+    readonly happenedDate: string;
+    readonly continentName?: string;
+    readonly photoDataUrl?: string;
+  }): MilestoneMoment | null;
+  updateMilestoneMoment(
+    momentId: EntityId,
+    patch: {
+      readonly title?: string;
+      readonly content?: string;
+      readonly category?: MilestoneCategory;
+      readonly happenedDate?: string;
+      readonly continentName?: string;
+      readonly photoDataUrl?: string;
+    },
+  ): MilestoneMoment | null;
+  toggleMilestonePin(momentId: EntityId): void;
+  deleteMilestoneMoment(momentId: EntityId): void;
+
+  // 星露谷风格一日结算页面（跨 24:00 自动触发，亦支持在观象台主动回看）
+  openDailySummary(dateStr?: string): void;
+  dismissDailySummary(): void;
 
   // 母港居民系统（拓荒驿馆招募、更名、告别；支持指定已解锁的文明专属移民外观）
   recruitCitizen(
@@ -1021,6 +1055,92 @@ function isContinentCleared(
   };
 }
 
+function mergeDailyLedger(
+  prevMap: Readonly<Record<string, DailyActivityRecord>> | undefined,
+  dateStr: string,
+  delta: {
+    readonly aether?: number;
+    readonly stardust?: number;
+    readonly obsidian?: number;
+    readonly insightShards?: number;
+    readonly focusSeconds?: number;
+    readonly focusSessions?: number;
+    readonly litNode?: DailyLitNodeEntry;
+    readonly completedBounty?: DailyCompletedBountyEntry;
+    readonly completedHabit?: DailyCompletedHabitEntry;
+    readonly removedHabitName?: string;
+  },
+): Readonly<Record<string, DailyActivityRecord>> {
+  const existing: DailyActivityRecord = prevMap?.[dateStr] ?? {
+    date: dateStr,
+    earnedAether: 0,
+    earnedStardust: 0,
+    earnedObsidian: 0,
+    earnedInsightShards: 0,
+    focusSeconds: 0,
+    focusSessionsCount: 0,
+    litNodes: [],
+    completedBounties: [],
+    completedHabits: [],
+  };
+
+  let litNodes = existing.litNodes;
+  if (delta.litNode && !litNodes.some((n) => n.id === delta.litNode!.id)) {
+    litNodes = [...litNodes, delta.litNode];
+  }
+
+  let completedBounties = existing.completedBounties;
+  if (
+    delta.completedBounty &&
+    !completedBounties.some((b) => b.id === delta.completedBounty!.id)
+  ) {
+    completedBounties = [...completedBounties, delta.completedBounty];
+  }
+
+  let completedHabits = existing.completedHabits;
+  if (delta.removedHabitName) {
+    completedHabits = completedHabits.filter((h) => h.name !== delta.removedHabitName);
+  }
+  if (
+    delta.completedHabit &&
+    !completedHabits.some(
+      (h) =>
+        h.name === delta.completedHabit!.name &&
+        h.category === delta.completedHabit!.category,
+    )
+  ) {
+    completedHabits = [...completedHabits, delta.completedHabit];
+  }
+
+  const nextEntry: DailyActivityRecord = {
+    date: dateStr,
+    earnedAether: existing.earnedAether + Math.max(0, Math.round(delta.aether ?? 0)),
+    earnedStardust: existing.earnedStardust + Math.max(0, Math.round(delta.stardust ?? 0)),
+    earnedObsidian: existing.earnedObsidian + Math.max(0, Math.round(delta.obsidian ?? 0)),
+    earnedInsightShards:
+      existing.earnedInsightShards + Math.max(0, Math.round(delta.insightShards ?? 0)),
+    focusSeconds: existing.focusSeconds + Math.max(0, Math.round(delta.focusSeconds ?? 0)),
+    focusSessionsCount:
+      existing.focusSessionsCount + Math.max(0, Math.round(delta.focusSessions ?? 0)),
+    litNodes,
+    completedBounties,
+    completedHabits,
+  };
+
+  const merged: Record<string, DailyActivityRecord> = {
+    ...(prevMap ?? {}),
+    [dateStr]: nextEntry,
+  };
+  // 仅保留最近 45 天单日档案，控制云端同步体积紧凑
+  const keys = Object.keys(merged).sort();
+  if (keys.length > 45) {
+    for (const oldKey of keys.slice(0, keys.length - 45)) {
+      delete merged[oldKey];
+    }
+  }
+  return merged;
+}
+
 function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
   return {
     schemaVersion: state.schemaVersion,
@@ -1045,6 +1165,10 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     museumWings: state.museumWings ?? DEFAULT_MUSEUM_WINGS,
     museumExhibits: state.museumExhibits ?? [],
     timeCapsules: state.timeCapsules ?? [],
+    milestoneMoments: state.milestoneMoments ?? [],
+    dailyStatsByDate: state.dailyStatsByDate ?? {},
+    lastActiveDate: state.lastActiveDate ?? null,
+    lastDailySummaryDate: state.lastDailySummaryDate ?? null,
     lastObservatoryEchoDate: state.lastObservatoryEchoDate ?? null,
     activeFocusSession: normalizeFocusSessionForSync(state.focusSession),
     lastSyncedAt: state.lastSyncedAt,
@@ -1090,6 +1214,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       latestRuinLoot: null,
       ruinFeedback: null,
       lastBuildFeedback: null,
+      pendingDailySummaryDate: null,
       cameraFlyRequest: null,
       chainDiscoveryEvent: null,
       focusSession: INITIAL_FOCUS_SESSION,
@@ -1932,6 +2057,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
             updatedAt: nowIso,
           },
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, getLocalDateString(), {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            obsidian: earnedObsidian,
+          }),
           ruinFeedback: null,
           museumExhibits: [newExhibit, ...currentExhibits],
           unlockedBlueprints: unlockedBpEntry
@@ -2098,6 +2228,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           };
         });
 
+        const targetContinent = state.continents.find(
+          (c) => c.id === target.continentId && !c.isDeleted,
+        );
+        const todayStr = getLocalDateString();
+
         set({
           nodes: workingNodes,
           bounties: updatedBounties,
@@ -2115,6 +2250,18 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
             updatedAt: nowIso,
           },
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, todayStr, {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            litNode: !alreadyLit
+              ? {
+                  id: target.id,
+                  nodeType: target.nodeType,
+                  title: target.title,
+                  continentName: targetContinent?.name ?? '未知大陆',
+                }
+              : undefined,
+          }),
           chainDiscoveryEvent: null,
         });
 
@@ -3040,8 +3187,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           updatedAt: nowIso,
         };
 
+        const todayStr = getLocalDateString();
         set({
           bounties: state.bounties.map((b) => (b.id === bountyId ? completed : b)),
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, todayStr, {
+            completedBounty: {
+              id: target.id,
+              title: target.title,
+              difficulty: target.difficulty ?? 'medium',
+            },
+          }),
         });
 
         return completed;
@@ -3107,6 +3262,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               }
             : null;
 
+        const todayStr = getLocalDateString();
         set((curr) => ({
           bounties: curr.bounties.map((b) =>
             b.id === bountyId
@@ -3132,6 +3288,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
             updatedAt: nowIso,
           },
+          dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            obsidian: earnedObsidian,
+            completedBounty: {
+              id: target.id,
+              title: target.title,
+              difficulty: target.difficulty ?? 'medium',
+            },
+          }),
           unlockedBlueprints: rolledBlueprint
             ? [
                 ...curr.unlockedBlueprints,
@@ -3195,19 +3361,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         const nowIso = new Date().toISOString();
         const reward = target.rewardPreview ?? { aether: 35, stardust: 15, obsidian: 20 };
+        const earnedAether = applyGoldenBonus(reward.aether ?? 0, state.habitState);
+        const earnedStardust = applyGoldenBonus(reward.stardust ?? 0, state.habitState);
+        const earnedObsidian = applyGoldenBonus(reward.obsidian ?? 0, state.habitState);
         const nextHabitState: HabitState = {
           ...state.habitState,
           resources: {
             ...state.habitState.resources,
-            aether:
-              state.habitState.resources.aether +
-              applyGoldenBonus(reward.aether ?? 0, state.habitState),
-            stardust:
-              state.habitState.resources.stardust +
-              applyGoldenBonus(reward.stardust ?? 0, state.habitState),
-            obsidian:
-              state.habitState.resources.obsidian +
-              applyGoldenBonus(reward.obsidian ?? 0, state.habitState),
+            aether: state.habitState.resources.aether + earnedAether,
+            stardust: state.habitState.resources.stardust + earnedStardust,
+            obsidian: state.habitState.resources.obsidian + earnedObsidian,
           },
           updatedAt: nowIso,
         };
@@ -3217,6 +3380,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             b.id === bountyId ? { ...b, lootClaimed: true, updatedAt: nowIso } : b,
           ),
           habitState: nextHabitState,
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, getLocalDateString(), {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            obsidian: earnedObsidian,
+          }),
         });
 
         return nextHabitState;
@@ -3391,6 +3559,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           customHabits: nextHabits,
           habitState: nextHabitState,
           habitLogs: nextLogs,
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, todayStr, {
+            completedHabit: nextDone
+              ? { name: target.name, category: target.category }
+              : undefined,
+            removedHabitName: !nextDone ? target.name : undefined,
+          }),
           ...(feedback ? { lastBuildFeedback: feedback } : {}),
         });
       },
@@ -3486,10 +3660,28 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
+        // 4. 跨 24:00 首次进入应用：自动弹出上一活跃日的「星露谷风格一日结算」页面
+        const todayStr = getLocalDateString(new Date(now));
+        let nextLastActiveDate = state.lastActiveDate ?? null;
+        let nextPendingDailySummaryDate = state.pendingDailySummaryDate;
+        if (!nextLastActiveDate) {
+          nextLastActiveDate = todayStr;
+          changed = true;
+        } else if (nextLastActiveDate < todayStr) {
+          const settleTargetDate = nextLastActiveDate;
+          nextLastActiveDate = todayStr;
+          if (state.lastDailySummaryDate !== settleTargetDate) {
+            nextPendingDailySummaryDate = settleTargetDate;
+          }
+          changed = true;
+        }
+
         if (changed) {
           set({
             habitState: nextHabitState,
             activeSpirits: nextSpirits,
+            lastActiveDate: nextLastActiveDate,
+            pendingDailySummaryDate: nextPendingDailySummaryDate,
             ...(feedback ? { lastBuildFeedback: feedback } : {}),
           });
         }
@@ -3714,6 +3906,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
             updatedAt: nowIso,
           },
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, getLocalDateString(), {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            obsidian: earnedObsidian,
+          }),
           museumExhibits: [fleetCurio, ...currentExhibits],
           unlockedBlueprints: nextBlueprints,
           latestFleetLoot: reward,
@@ -3908,9 +4105,95 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
             updatedAt: nowIso,
           },
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, todayStr, {
+            stardust: earnedStardust,
+          }),
           lastBuildFeedback: '观象台顿悟重温完成：获得今日回响灵感星尘 +5！',
         });
         return { ok: true, earnedStardust };
+      },
+
+      addMilestoneMoment: (input) => {
+        const cleanTitle = input.title.trim();
+        if (!cleanTitle) return null;
+        const nowIso = new Date().toISOString();
+        const moment: MilestoneMoment = {
+          id: generateUUID(),
+          title: cleanTitle,
+          content: input.content.trim(),
+          category: input.category,
+          happenedDate: input.happenedDate || getLocalDateString(),
+          continentName: input.continentName?.trim() || undefined,
+          photoDataUrl: input.photoDataUrl,
+          isPinned: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        set((state) => ({
+          milestoneMoments: [moment, ...(state.milestoneMoments ?? [])],
+          lastBuildFeedback: `已在荣光纪念厅铭刻高光时刻「${cleanTitle}」`,
+        }));
+        return moment;
+      },
+
+      updateMilestoneMoment: (momentId, patch) => {
+        const state = get();
+        const list = state.milestoneMoments ?? [];
+        const target = list.find((m) => m.id === momentId);
+        if (!target) return null;
+        const nextTitle = patch.title !== undefined ? patch.title.trim() : target.title;
+        if (!nextTitle) return null;
+        const updated: MilestoneMoment = {
+          ...target,
+          title: nextTitle,
+          content: patch.content !== undefined ? patch.content.trim() : target.content,
+          category: patch.category ?? target.category,
+          happenedDate: patch.happenedDate ?? target.happenedDate,
+          continentName:
+            patch.continentName !== undefined
+              ? patch.continentName.trim() || undefined
+              : target.continentName,
+          photoDataUrl:
+            patch.photoDataUrl !== undefined ? patch.photoDataUrl : target.photoDataUrl,
+          updatedAt: new Date().toISOString(),
+        };
+        set({
+          milestoneMoments: list.map((m) => (m.id === momentId ? updated : m)),
+        });
+        return updated;
+      },
+
+      toggleMilestonePin: (momentId) => {
+        const nowIso = new Date().toISOString();
+        set((state) => ({
+          milestoneMoments: (state.milestoneMoments ?? []).map((m) =>
+            m.id === momentId ? { ...m, isPinned: !m.isPinned, updatedAt: nowIso } : m,
+          ),
+        }));
+      },
+
+      deleteMilestoneMoment: (momentId) => {
+        set((state) => ({
+          milestoneMoments: (state.milestoneMoments ?? []).filter((m) => m.id !== momentId),
+        }));
+      },
+
+      openDailySummary: (dateStr) => {
+        const target = dateStr ?? getLocalDateString();
+        set({ pendingDailySummaryDate: target });
+      },
+
+      dismissDailySummary: () => {
+        const state = get();
+        const settledDate = state.pendingDailySummaryDate;
+        const todayStr = getLocalDateString();
+        set({
+          pendingDailySummaryDate: null,
+          lastActiveDate: todayStr,
+          ...(settledDate && settledDate < todayStr
+            ? { lastDailySummaryDate: settledDate }
+            : {}),
+        });
       },
 
       recruitCitizen: (customName, preferredOutfit) => {
@@ -4090,6 +4373,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           },
           activeSpirits: state.activeSpirits.filter((sp) => sp.id !== target.id),
           latestSpiritReward: reward,
+          dailyStatsByDate: mergeDailyLedger(state.dailyStatsByDate, getLocalDateString(), {
+            aether: earnedAether,
+            stardust: earnedStardust,
+            obsidian: earnedObsidian,
+          }),
           lastBuildFeedback: `星辉灵兽馈赠：${parts.join(' · ')}`,
         });
 
@@ -4481,6 +4769,17 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               },
               updatedAt: nowIso,
             },
+            dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+              aether: earnedAether,
+              stardust: earnedStardust,
+              obsidian: earnedObsidian,
+              insightShards: earnedInsightShards,
+              focusSeconds: elapsedSeconds,
+              focusSessions: 1,
+              completedHabit: markDoneNow
+                ? { name: habit.name, category: habit.category }
+                : undefined,
+            }),
             lastBuildFeedback: fleetLaunchedNow
               ? `已在「${habit.name}」完成专注，探索者帆船已启航！（当前专注 ${Math.round(voyagePreview.focusMinutes)}m · 习惯完成 ${voyagePreview.completionPercent}% · 预计倍率 ${voyagePreview.multiplier}x）`
               : `已累计「${habit.name}」专注时长（当前航程专注 ${Math.round(voyagePreview.focusMinutes)}m · 习惯完成 ${voyagePreview.completionPercent}% · 预计倍率 ${voyagePreview.multiplier}x）`,
@@ -4664,12 +4963,27 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
           const companionReport = applyCompanionSettlement();
           persistActiveFocusSession(null);
-          set({
+          set((curr) => ({
+            dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+              aether: earnedAether,
+              stardust: earnedStardust,
+              obsidian: earnedObsidian,
+              insightShards: earnedInsightShards,
+              focusSeconds: elapsedSeconds,
+              focusSessions: 1,
+              completedBounty: resolved
+                ? {
+                    id: bounty.id,
+                    title: bounty.title,
+                    difficulty: bounty.difficulty ?? 'medium',
+                  }
+                : undefined,
+            }),
             focusSession: {
               ...INITIAL_FOCUS_SESSION,
               phase: 'resting',
             },
-          });
+          }));
 
           return {
             nodeId: null,
@@ -4965,13 +5279,36 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         // 3. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
         const companionReport = applyCompanionSettlement();
 
+        // 记录本次节点/赏金专注的时长、净增资源与已完成赏金至当日账本（lightNode 已计入自身点亮资源，避免重复叠加）
+        const lightNodeAether = resolved && !targetNode.isDeleted ? (targetNode.status === 'lit' ? 0 : applyGoldenBonus(targetNode.nodeType === 'wonder' ? 45 : 24, state.habitState)) : 0;
+        const lightNodeStardust = resolved && !targetNode.isDeleted ? (targetNode.status === 'lit' ? 0 : applyGoldenBonus(10, state.habitState)) : 0;
+        const completedBountyEntry =
+          completedBountyIdForModal
+            ? get().bounties.find((b) => b.id === completedBountyIdForModal) ?? null
+            : null;
+
         persistActiveFocusSession(null);
-        set({
+        set((curr) => ({
+          dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+            aether: Math.max(0, earnedAether - lightNodeAether),
+            stardust: Math.max(0, earnedStardust - lightNodeStardust),
+            obsidian: earnedObsidian,
+            insightShards: earnedInsightShards,
+            focusSeconds: elapsedSeconds,
+            focusSessions: 1,
+            completedBounty: completedBountyEntry
+              ? {
+                  id: completedBountyEntry.id,
+                  title: completedBountyEntry.title,
+                  difficulty: completedBountyEntry.difficulty ?? 'medium',
+                }
+              : undefined,
+          }),
           focusSession: {
             ...INITIAL_FOCUS_SESSION,
             phase: 'resting',
           },
-        });
+        }));
 
         return {
           nodeId: targetNode.id,
@@ -5030,6 +5367,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           museumExhibits:
             snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
           timeCapsules: snapshot.timeCapsules ?? [],
+          milestoneMoments: snapshot.milestoneMoments ?? [],
+          dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
+          lastActiveDate: snapshot.lastActiveDate ?? curr.lastActiveDate ?? null,
+          lastDailySummaryDate:
+            snapshot.lastDailySummaryDate ?? curr.lastDailySummaryDate ?? null,
+          pendingDailySummaryDate:
+            curr.pendingDailySummaryDate &&
+            snapshot.lastDailySummaryDate === curr.pendingDailySummaryDate
+              ? null
+              : curr.pendingDailySummaryDate,
           lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
           focusSession: nextFocusSession,
           selectedNodeId: isRemoteFocusActive
@@ -5089,6 +5436,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           museumWings: persisted.museumWings ?? currentState.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits: persisted.museumExhibits ?? currentState.museumExhibits ?? [],
           timeCapsules: persisted.timeCapsules ?? currentState.timeCapsules ?? [],
+          milestoneMoments: persisted.milestoneMoments ?? currentState.milestoneMoments ?? [],
+          dailyStatsByDate: persisted.dailyStatsByDate ?? currentState.dailyStatsByDate ?? {},
+          lastActiveDate: persisted.lastActiveDate ?? currentState.lastActiveDate ?? null,
+          lastDailySummaryDate:
+            persisted.lastDailySummaryDate ?? currentState.lastDailySummaryDate ?? null,
           lastObservatoryEchoDate:
             persisted.lastObservatoryEchoDate ?? currentState.lastObservatoryEchoDate ?? null,
         };

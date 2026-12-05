@@ -720,6 +720,103 @@ export interface TimeCapsuleLetter {
   readonly openedAt: ISODateString | null;
 }
 
+/** 荣光纪念厅：成就感与重要时刻类别 */
+export type MilestoneCategory =
+  | 'achievement'
+  | 'flow_peak'
+  | 'life_moment'
+  | 'courage'
+  | 'small_joy';
+
+export interface MilestoneCategoryMeta {
+  readonly id: MilestoneCategory;
+  readonly label: string;
+  readonly symbol: string;
+  readonly accentClass: string;
+}
+
+export const MILESTONE_CATEGORY_META: Readonly<
+  Record<MilestoneCategory, MilestoneCategoryMeta>
+> = {
+  achievement: {
+    id: 'achievement',
+    label: '成就突破',
+    symbol: '🏆',
+    accentClass: 'border-amber-400/45 bg-amber-500/18 text-amber-200',
+  },
+  flow_peak: {
+    id: 'flow_peak',
+    label: '心流高光',
+    symbol: '✨',
+    accentClass: 'border-sky-400/45 bg-sky-500/18 text-sky-200',
+  },
+  life_moment: {
+    id: 'life_moment',
+    label: '重要节点',
+    symbol: '🌟',
+    accentClass: 'border-purple-400/45 bg-purple-500/18 text-purple-200',
+  },
+  courage: {
+    id: 'courage',
+    label: '克服畏难',
+    symbol: '🔥',
+    accentClass: 'border-rose-400/45 bg-rose-500/18 text-rose-200',
+  },
+  small_joy: {
+    id: 'small_joy',
+    label: '微小确幸',
+    symbol: '🌿',
+    accentClass: 'border-emerald-400/45 bg-emerald-500/18 text-emerald-200',
+  },
+};
+
+/** 荣光纪念厅珍藏的成就感 / 重要时刻记录 */
+export interface MilestoneMoment {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly content: string;
+  readonly category: MilestoneCategory;
+  /** 发生日期 YYYY-MM-DD */
+  readonly happenedDate: string;
+  readonly continentName?: string;
+  readonly photoDataUrl?: string;
+  readonly isPinned?: boolean;
+  readonly createdAt: ISODateString;
+  readonly updatedAt: ISODateString;
+}
+
+/** 每日 24:00 日终结算（星露谷风格）单日统计档案 */
+export interface DailyLitNodeEntry {
+  readonly id: EntityId;
+  readonly nodeType: WorldNodeType;
+  readonly title: string;
+  readonly continentName: string;
+}
+
+export interface DailyCompletedBountyEntry {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly difficulty: BountyDifficulty;
+}
+
+export interface DailyCompletedHabitEntry {
+  readonly name: string;
+  readonly category: HabitCategory;
+}
+
+export interface DailyActivityRecord {
+  readonly date: string;
+  readonly earnedAether: number;
+  readonly earnedStardust: number;
+  readonly earnedObsidian: number;
+  readonly earnedInsightShards: number;
+  readonly focusSeconds: number;
+  readonly focusSessionsCount: number;
+  readonly litNodes: readonly DailyLitNodeEntry[];
+  readonly completedBounties: readonly DailyCompletedBountyEntry[];
+  readonly completedHabits: readonly DailyCompletedHabitEntry[];
+}
+
 /** 通关整片科目大陆后颁发的荣誉纪念记录（用于解锁免费纪念碑与拓荒编年史） */
 export interface ClearedContinentRecord {
   readonly continentId: EntityId;
@@ -757,6 +854,12 @@ export interface WorldSnapshot {
   readonly museumWings?: readonly MuseumWing[];
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];
+  readonly milestoneMoments?: readonly MilestoneMoment[];
+  readonly dailyStatsByDate?: Readonly<Record<string, DailyActivityRecord>>;
+  /** 最近一次活跃的本地日期 YYYY-MM-DD（用于跨 24:00 触发一日结算页面） */
+  readonly lastActiveDate?: string | null;
+  /** 最近一次已弹窗展示过日终结算的本地日期 YYYY-MM-DD */
+  readonly lastDailySummaryDate?: string | null;
   readonly lastObservatoryEchoDate?: string | null;
   /** 正在进行中的跨端实时专注会话（空闲或已结算时为 null） */
   readonly activeFocusSession?: FocusSession | null;

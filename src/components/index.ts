@@ -11,3 +11,4 @@ export * from './BountyOverviewModal';
 export * from './HomelandBuildingModal';
 export * from './CloudSyncAuthModal';
 export * from './BreathingGuardOverlay';
+export * from './DailySummaryModal';

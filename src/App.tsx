@@ -12,6 +12,7 @@ import {
   BountyOverviewModal,
   BreathingGuardOverlay,
   DailyHabitsCard,
+  DailySummaryModal,
   FocusSanctum,
   HabitEnginePanel,
   HomelandBuildingModal,
@@ -22,13 +23,18 @@ import {
   WorldTitleHeader,
 } from '@/components';
 import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
-import { getCurrentSession, getSupabaseClient } from '@/db/supabaseClient';
-import { startPowerSyncBridge, stopPowerSyncBridge } from '@/db/powerSyncManager';
+import { getCurrentSession, getSupabaseClient, getSyncConfig } from '@/db/supabaseClient';
+import {
+  forcePullCloudSync,
+  startPowerSyncBridge,
+  stopPowerSyncBridge,
+} from '@/db/powerSyncManager';
 import {
   detectRuntimePlatform,
   loadFocusGuardRules,
   startNativeFocusGuard,
   stopNativeFocusGuard,
+  syncAndroidCloudFocusConfig,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
@@ -103,19 +109,67 @@ export function App() {
     };
   }, []);
 
-  // 2. 专注模式切换或开启 Android 常驻护航时，自动启停双端原生 10 秒呼吸防干扰监听
+  // 2. 专注模式切换、规则变更或登录态变化时，同步双端原生防干扰与 Android 后台云端专注联动
   useEffect(() => {
-    const rules = loadFocusGuardRules();
-    const shouldKeepRunning =
-      isInSanctum ||
-      (detectRuntimePlatform() === 'android' && rules.enabled && rules.alwaysOnAndroid);
+    const syncNativeGuard = () => {
+      const rules = loadFocusGuardRules();
+      const platform = detectRuntimePlatform();
+      if (platform === 'android') {
+        const cfg = getSyncConfig();
+        const synced = syncAndroidCloudFocusConfig({
+          supabaseUrl: session?.access_token ? cfg.supabaseUrl : '',
+          supabaseAnonKey: session?.access_token ? cfg.supabaseAnonKey : '',
+          accessToken: session?.access_token ?? '',
+          refreshToken: session?.refresh_token ?? '',
+          userId: session?.user.id ?? '',
+          blockedPackages: rules.blockedAndroidPackages,
+          guardEnabled: rules.enabled,
+          alwaysOnAndroid: rules.alwaysOnAndroid,
+          localFocusActive: isInSanctum,
+          localAnchorTitle: focusAnchorTitle || '当前专注探索任务',
+        });
+        if (synced) {
+          return;
+        }
+      }
 
-    if (shouldKeepRunning) {
-      void startNativeFocusGuard(focusAnchorTitle || '当前专注探索任务', rules);
-    } else {
-      void stopNativeFocusGuard();
+      const shouldKeepRunning =
+        isInSanctum ||
+        (platform === 'android' && rules.enabled && rules.alwaysOnAndroid);
+      if (shouldKeepRunning) {
+        void startNativeFocusGuard(focusAnchorTitle || '当前专注探索任务', rules);
+      } else {
+        void stopNativeFocusGuard();
+      }
+    };
+
+    syncNativeGuard();
+    window.addEventListener('terra:guard-rules-updated', syncNativeGuard);
+    return () => {
+      window.removeEventListener('terra:guard-rules-updated', syncNativeGuard);
+    };
+  }, [isInSanctum, focusAnchorTitle, session]);
+
+  // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，立即强制拉取一次云端快照以瞬时进入专注页面
+  useEffect(() => {
+    if (!session?.user.id) {
+      return;
     }
-  }, [isInSanctum, focusAnchorTitle]);
+    const uid = session.user.id;
+    let lastPullAt = 0;
+    const handleWakePull = () => {
+      const now = Date.now();
+      if (now - lastPullAt < 2500) return;
+      lastPullAt = now;
+      void forcePullCloudSync(uid);
+    };
+    window.addEventListener('terra:android-resume', handleWakePull);
+    window.addEventListener('terra:cloud-focus-wakeup', handleWakePull);
+    return () => {
+      window.removeEventListener('terra:android-resume', handleWakePull);
+      window.removeEventListener('terra:cloud-focus-wakeup', handleWakePull);
+    };
+  }, [session?.user.id]);
 
   // 2.5 定时巡检习惯生命周期：仅在水合完成后运行，避免冷启动瞬间未水合种子提前触发写入
   useEffect(() => {
@@ -436,8 +490,11 @@ export function App() {
         onClose={() => setBountyOverviewOpen(false)}
       />
 
-      {/* 主城五大特殊功能建筑交互面板（博物院/观象台/炼金温室/时光邮局/蓝图藏经阁） */}
+      {/* 主城功能建筑交互面板（博物院/观象台/炼金温室/时光邮局/荣光纪念厅/悬赏公会/蓝图藏经阁） */}
       <HomelandBuildingModal />
+
+      {/* 每日 24:00 后首次打开弹出的星露谷风一日结算手账 */}
+      {!isInSanctum && <DailySummaryModal />}
 
       {/* Web 预览态 10 秒呼吸减速带全屏半透明遮罩 */}
       {previewBreathingOpen && (

@@ -28,6 +28,7 @@ import {
   Star,
   Telescope,
   Trash2,
+  Trophy,
   UserPlus,
   Users,
   X,
@@ -63,6 +64,7 @@ import {
 } from '@/types/world';
 import { isValidBountyRecord } from '@/utils/bountyUrgency';
 import { BountyGuildPanel } from './BountyGuildPanel';
+import { MilestoneHallPanel } from './MilestoneHallPanel';
 
 const RARITY_STYLES: Readonly<
   Record<ExhibitRarity, { readonly label: string; readonly cls: string }>
@@ -181,6 +183,7 @@ export function HomelandBuildingModal() {
   const setStudyCompanion = useWorldStore((s) => s.setStudyCompanion);
   const enterContinent = useWorldStore((s) => s.enterContinent);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const openDailySummary = useWorldStore((s) => s.openDailySummary);
 
   // --- 博物馆状态 ---
   const [selectedWingId, setSelectedWingId] = useState<string>('all');
@@ -820,6 +823,30 @@ export function HomelandBuildingModal() {
 
     return (
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-5">
+        {/* 每日结算手账快捷回看入口 */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#F59E0B]/30 bg-gradient-to-r from-[#1A1628]/90 via-[#121D35]/90 to-[#0F192E]/90 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#FEF3C7]">
+              <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" />
+              每日结算手账（每日 24:00 后首次打开自动弹出）
+            </div>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              随时翻阅今日或往日的资源收获、点亮地标、达成赏金、专注时长与习惯完成度
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              closeModal();
+              openDailySummary(todayStr);
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/20 px-3 py-1.5 text-[11px] font-bold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[#F59E0B]" />
+            翻阅今日 / 历史日结手账
+          </button>
+        </div>
+
         {/* 编年史核心 KPI 仪表盘 */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-2xl border border-[#F59E0B]/25 bg-[#0F192E] p-3">
@@ -2471,6 +2498,8 @@ export function HomelandBuildingModal() {
       <Anchor className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'bounty_guild' ? (
       <ScrollText className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'milestone_hall' ? (
+      <Trophy className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'citizen_hall' ? (
       <Users className="h-4.5 w-4.5 text-emerald-400" />
     ) : kind === 'monument' ? (
@@ -2529,7 +2558,9 @@ export function HomelandBuildingModal() {
                     ? renderHarborDockBody()
                     : kind === 'bounty_guild'
                       ? <BountyGuildPanel onCloseModal={closeModal} />
-                      : kind === 'citizen_hall'
+                      : kind === 'milestone_hall'
+                        ? <MilestoneHallPanel />
+                        : kind === 'citizen_hall'
                         ? renderCitizenHallBody()
                         : kind === 'monument'
                           ? renderMonumentBody()

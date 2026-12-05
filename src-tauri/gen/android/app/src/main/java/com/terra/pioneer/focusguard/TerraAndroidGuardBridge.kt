@@ -126,9 +126,54 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
 
     @JavascriptInterface
     fun stopFocusGuard(): String {
-        FocusGuardForegroundService.stop(activity.applicationContext)
+        FocusGuardForegroundService.stopLocalFocus(activity.applicationContext)
         overlayController.dismiss()
         return "ok"
+    }
+
+    @JavascriptInterface
+    fun configureCloudFocusSync(configJson: String?): String {
+        if (configJson.isNullOrBlank()) return "empty"
+        return try {
+            val obj = JSONObject(configJson)
+            val supaUrl = obj.optString("supabaseUrl", "")
+            val supaAnon = obj.optString("supabaseAnonKey", "")
+            val accessToken = obj.optString("accessToken", "")
+            val refreshToken = obj.optString("refreshToken", "")
+            val userId = obj.optString("userId", "")
+            val guardEnabled = obj.optBoolean("guardEnabled", true)
+            val alwaysOn = obj.optBoolean("alwaysOnAndroid", false)
+            val localFocus = obj.optBoolean("localFocusActive", false)
+            val localAnchor = obj.optString("localAnchorTitle", "当前专注探索任务")
+            val pkgsArr = obj.optJSONArray("blockedPackages")
+            val pkgs = if (pkgsArr != null) {
+                buildSet {
+                    for (i in 0 until pkgsArr.length()) {
+                        val p = pkgsArr.optString(i).trim()
+                        if (p.isNotEmpty()) add(p)
+                    }
+                }
+            } else {
+                emptySet()
+            }
+            FocusGuardForegroundService.configureCloudSync(
+                context = activity.applicationContext,
+                supabaseUrl = supaUrl,
+                supabaseAnonKey = supaAnon,
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                userId = userId,
+                packages = pkgs,
+                guardEnabled = guardEnabled,
+                alwaysOnAndroid = alwaysOn,
+                localFocusActive = localFocus,
+                localAnchorTitle = localAnchor,
+            )
+            "ok"
+        } catch (t: Throwable) {
+            Log.w(TAG, "configureCloudFocusSync error", t)
+            "error"
+        }
     }
 
     @JavascriptInterface

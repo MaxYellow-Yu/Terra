@@ -14,6 +14,7 @@ import type {
   ContinentRuin,
   CourseChapter,
   CustomHabitItem,
+  DailyActivityRecord,
   FleetStatus,
   FocusSession,
   HabitLog,
@@ -21,6 +22,7 @@ import type {
   HomelandBuilding,
   HomelandCitizen,
   HomelandLink,
+  MilestoneMoment,
   MuseumExhibit,
   MuseumWing,
   NodeFogStatus,
@@ -148,6 +150,10 @@ interface ExtraSyncEnvelope {
   readonly museumWings?: readonly MuseumWing[];
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];
+  readonly milestoneMoments?: readonly MilestoneMoment[];
+  readonly dailyStatsByDate?: Readonly<Record<string, DailyActivityRecord>>;
+  readonly lastActiveDate?: string | null;
+  readonly lastDailySummaryDate?: string | null;
   readonly lastObservatoryEchoDate?: string | null;
   readonly lastPhysicalMilestoneDate?: string | null;
   readonly fleetFocusSeconds?: number;
@@ -229,6 +235,10 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     museumWings: snapshot.museumWings,
     museumExhibits: snapshot.museumExhibits,
     timeCapsules: snapshot.timeCapsules,
+    milestoneMoments: snapshot.milestoneMoments ?? [],
+    dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
+    lastActiveDate: snapshot.lastActiveDate ?? null,
+    lastDailySummaryDate: snapshot.lastDailySummaryDate ?? null,
     lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
     lastPhysicalMilestoneDate: snapshot.habitState.lastPhysicalMilestoneDate ?? null,
     fleetFocusSeconds: snapshot.habitState.fleetFocusSeconds ?? 0,
@@ -284,6 +294,9 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
     mw: snapshot.museumWings ?? [],
     me: snapshot.museumExhibits ?? [],
     tc: snapshot.timeCapsules ?? [],
+    mm: snapshot.milestoneMoments ?? [],
+    ds: snapshot.dailyStatsByDate ?? {},
+    ld: snapshot.lastDailySummaryDate ?? null,
     oe: snapshot.lastObservatoryEchoDate ?? null,
     cc: snapshot.clearedContinents ?? [],
     cz: snapshot.citizens ?? [],
@@ -752,6 +765,16 @@ function assembleSnapshotFromTables(
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,
+    milestoneMoments: extraEnvelope?.milestoneMoments ?? fallback.milestoneMoments ?? [],
+    dailyStatsByDate: extraEnvelope?.dailyStatsByDate ?? fallback.dailyStatsByDate ?? {},
+    lastActiveDate:
+      extraEnvelope?.lastActiveDate !== undefined
+        ? extraEnvelope.lastActiveDate
+        : (fallback.lastActiveDate ?? null),
+    lastDailySummaryDate:
+      extraEnvelope?.lastDailySummaryDate !== undefined
+        ? extraEnvelope.lastDailySummaryDate
+        : (fallback.lastDailySummaryDate ?? null),
     lastObservatoryEchoDate:
       extraEnvelope?.lastObservatoryEchoDate !== undefined
         ? extraEnvelope.lastObservatoryEchoDate

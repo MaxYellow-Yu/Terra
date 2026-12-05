@@ -16,6 +16,7 @@ export type BuildingFunctionKind =
   | 'blueprint_codex'
   | 'harbor_dock'
   | 'bounty_guild'
+  | 'milestone_hall'
   | 'citizen_hall'
   | 'monument';
 
@@ -656,6 +657,19 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     functionBadge: '博物馆 · 展区与摄影',
   },
   {
+    moduleCode: 'wonder_milestone_hall',
+    moduleType: 'wonder',
+    label: '荣光纪念厅',
+    shortLabel: '荣光纪念厅',
+    description: '【成就与重要时刻】铭刻你感到自豪、有成就感或值得珍藏的人生高光时刻，支持图文珍藏、置顶与随时重温！',
+    previewPath: '/assets/sprites/build-milestone-hall.png',
+    cost: { aether: 85, stardust: 48, obsidian: 28 },
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'milestone_hall',
+    functionBadge: '成就感与重要时刻档案',
+  },
+  {
     moduleCode: 'wonder_observatory',
     moduleType: 'wonder',
     label: '星穹观象台',
@@ -1204,14 +1218,15 @@ export function getCitizenAffinityInfo(rawAffinity: number | undefined): {
 
 /**
  * 计算一次专注会话为伴读伙伴带来的经验值与亲密值成长：
- * 采用非线性（超线性）心流曲线，连续专注时间越长，单位时间的成长效率越高。
+ * 采用非线性（超线性）心流曲线，连续专注时间越长，单位时间的成长效率越高；
+ * 数值按细水长流节奏校准（为早期版本的 1/10，60 分钟专注约 +21 EXP / +9 亲密）。
  */
 export function computeCompanionFocusGrowth(
   elapsedSeconds: number,
   ahaCount: number,
   resolved: boolean,
 ): { readonly earnedExp: number; readonly earnedAffinity: number } {
-  if (elapsedSeconds < 5) {
+  if (elapsedSeconds < 60) {
     return { earnedExp: 0, earnedAffinity: 0 };
   }
   const mins = elapsedSeconds / 60;
@@ -1220,9 +1235,9 @@ export function computeCompanionFocusGrowth(
     mins <= 5
       ? 1
       : 1 + Math.min(1.15, Math.pow((Math.min(mins, 120) - 5) / 55, 1.15) * 0.75);
-  const earnedExp =
-    Math.max(1, Math.round(mins * 2 * flowBoost)) + ahaCount * 6 + (resolved ? 10 : 0);
-  const earnedAffinity =
-    Math.max(1, Math.round(mins * 0.85 * flowBoost)) + ahaCount * 2 + (resolved ? 4 : 0);
+  const rawExp = (mins * 2 * flowBoost + ahaCount * 6 + (resolved ? 10 : 0)) / 10;
+  const rawAffinity = (mins * 0.85 * flowBoost + ahaCount * 2 + (resolved ? 4 : 0)) / 10;
+  const earnedExp = Math.round(rawExp);
+  const earnedAffinity = Math.round(rawAffinity);
   return { earnedExp, earnedAffinity };
 }
