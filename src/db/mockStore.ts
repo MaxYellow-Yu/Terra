@@ -599,9 +599,13 @@ export interface WorldActions {
   settleFocusSession(resolved: boolean): FocusSettlementSummary | null;
   endFocusSession(): void;
 
-  // 快照操作（兼容未来 PowerSync 全量/增量注入）
+  // 快照操作与独立专注态注入（专注快车道与世界数据通道解耦）
   extractSnapshot(): WorldSnapshot;
-  hydrateFromSnapshot(snapshot: WorldSnapshot): void;
+  hydrateFromSnapshot(
+    snapshot: WorldSnapshot,
+    options?: { readonly preserveFocus?: boolean },
+  ): void;
+  applyRemoteFocusSession(remote: FocusSession | null): void;
   resetToSeed(): WorldSnapshot;
 }
 
@@ -914,10 +918,11 @@ function hydrateFocusSessionFromRemote(
   nodes: readonly WorldNode[],
   customHabits: readonly CustomHabitItem[],
   bounties: readonly CityBounty[] = [],
+  allowUnresolvedTarget = false,
 ): FocusSession {
   if (
     !remote ||
-    (!remote.nodeId && !remote.habitId && !remote.bountyId) ||
+    (!remote.nodeId && !remote.habitId && !remote.bountyId && !remote.anchorTitle) ||
     !remote.startedAt ||
     (remote.phase !== 'takeoff' && remote.phase !== 'cruise')
   ) {
@@ -925,11 +930,13 @@ function hydrateFocusSessionFromRemote(
   }
   const startedMs = Date.parse(remote.startedAt);
   const nowMs = Date.now();
-  const targetValid = remote.nodeId
-    ? nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
-    : remote.habitId
-      ? customHabits.some((h) => h.id === remote.habitId)
-      : bounties.some((b) => b.id === remote.bountyId && !b.isDeleted);
+  const targetValid = allowUnresolvedTarget
+    ? true
+    : remote.nodeId
+      ? nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
+      : remote.habitId
+        ? customHabits.some((h) => h.id === remote.habitId)
+        : bounties.some((b) => b.id === remote.bountyId && !b.isDeleted);
   if (
     Number.isNaN(startedMs) ||
     nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
@@ -5336,19 +5343,48 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       extractSnapshot: () => pickSnapshot(get()),
 
-      hydrateFromSnapshot: (snapshot) => {
-        const nextFocusSession =
-          snapshot.activeFocusSession !== undefined
+      applyRemoteFocusSession: (remote) => {
+        const curr = get();
+        const nextFocusSession = hydrateFocusSessionFromRemote(
+          remote,
+          curr.nodes,
+          curr.customHabits ?? DEFAULT_FALLBACK_HABITS,
+          curr.bounties,
+          true,
+        );
+        const isRemoteFocusActive =
+          nextFocusSession.phase === 'takeoff' || nextFocusSession.phase === 'cruise';
+        persistActiveFocusSession(isRemoteFocusActive ? nextFocusSession : null);
+        set((state) => ({
+          focusSession: nextFocusSession,
+          selectedNodeId:
+            isRemoteFocusActive &&
+            nextFocusSession.nodeId &&
+            state.nodes.some((n) => n.id === nextFocusSession.nodeId && !n.isDeleted)
+              ? nextFocusSession.nodeId
+              : state.selectedNodeId,
+        }));
+      },
+
+      hydrateFromSnapshot: (snapshot, options) => {
+        const preserveFocus = options?.preserveFocus === true;
+        const currFocus = get().focusSession;
+        const nextFocusSession = preserveFocus
+          ? currFocus
+          : snapshot.activeFocusSession !== undefined
             ? hydrateFocusSessionFromRemote(
                 snapshot.activeFocusSession,
                 snapshot.nodes,
                 snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
                 snapshot.bounties,
+                true,
               )
-            : get().focusSession;
+            : currFocus;
         const isRemoteFocusActive =
           nextFocusSession.phase === 'takeoff' || nextFocusSession.phase === 'cruise';
-        persistActiveFocusSession(isRemoteFocusActive ? nextFocusSession : null);
+        if (!preserveFocus) {
+          persistActiveFocusSession(isRemoteFocusActive ? nextFocusSession : null);
+        }
 
         const nextBuildings = ensurePrebuiltCoreBuildings(
           snapshot.buildings,
@@ -5378,10 +5414,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? null
               : curr.pendingDailySummaryDate,
           lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
-          focusSession: nextFocusSession,
-          selectedNodeId: isRemoteFocusActive
-            ? nextFocusSession.nodeId
-            : curr.selectedNodeId,
+          focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
+          selectedNodeId:
+            !preserveFocus && isRemoteFocusActive
+              ? nextFocusSession.nodeId
+              : curr.selectedNodeId,
           syncState: 'synced',
         }));
         get().tickHabitLifecycle();

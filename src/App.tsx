@@ -25,9 +25,9 @@ import {
 import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
 import { getCurrentSession, getSupabaseClient, getSyncConfig } from '@/db/supabaseClient';
 import {
-  forcePullCloudSync,
   startPowerSyncBridge,
   stopPowerSyncBridge,
+  syncOnAppResume,
 } from '@/db/powerSyncManager';
 import {
   detectRuntimePlatform,
@@ -57,6 +57,7 @@ export function App() {
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
 
   const [session, setSession] = useState<Session | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [previewBreathingOpen, setPreviewBreathingOpen] = useState(false);
   const [bountyOverviewOpen, setBountyOverviewOpen] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
@@ -75,16 +76,23 @@ export function App() {
   const lastViewKeyRef = useRef(viewKey);
   const prevSelectionSigRef = useRef('');
 
-  // 1. Supabase Session 持久化监听 + PowerSync 实时同步桥接
+  // 1. Supabase Session 持久化监听 + 双通道实时同步桥接
   useEffect(() => {
     let mounted = true;
-    void getCurrentSession().then((initial) => {
-      if (!mounted) return;
-      setSession(initial);
-      if (initial?.user.id) {
-        void startPowerSyncBridge(initial.user.id);
-      }
-    });
+    void getCurrentSession()
+      .then((initial) => {
+        if (!mounted) return;
+        setSession(initial);
+        setSessionChecked(true);
+        if (initial?.user.id) {
+          void startPowerSyncBridge(initial.user.id);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setSessionChecked(true);
+        }
+      });
 
     const client = getSupabaseClient();
     if (!client) {
@@ -96,6 +104,7 @@ export function App() {
     const { data: sub } = client.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
+      setSessionChecked(true);
       if (nextSession?.user.id) {
         void startPowerSyncBridge(nextSession.user.id);
       } else {
@@ -110,7 +119,11 @@ export function App() {
   }, []);
 
   // 2. 专注模式切换、规则变更或登录态变化时，同步双端原生防干扰与 Android 后台云端专注联动
+  //    注意：必须等待 sessionChecked === true 后再下发，防止冷启动前 200ms 误传空凭证杀掉后台护航服务！
   useEffect(() => {
+    if (!sessionChecked) {
+      return;
+    }
     const syncNativeGuard = () => {
       const rules = loadFocusGuardRules();
       const platform = detectRuntimePlatform();
@@ -148,26 +161,26 @@ export function App() {
     return () => {
       window.removeEventListener('terra:guard-rules-updated', syncNativeGuard);
     };
-  }, [isInSanctum, focusAnchorTitle, session]);
+  }, [isInSanctum, focusAnchorTitle, session, sessionChecked]);
 
-  // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，立即强制拉取一次云端快照以瞬时进入专注页面
+  // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，执行安全同步（优先同步专注态，绝不覆盖未上传的本地世界改动）
   useEffect(() => {
     if (!session?.user.id) {
       return;
     }
     const uid = session.user.id;
-    let lastPullAt = 0;
-    const handleWakePull = () => {
+    let lastSyncAt = 0;
+    const handleWakeSync = () => {
       const now = Date.now();
-      if (now - lastPullAt < 2500) return;
-      lastPullAt = now;
-      void forcePullCloudSync(uid);
+      if (now - lastSyncAt < 800) return;
+      lastSyncAt = now;
+      void syncOnAppResume(uid);
     };
-    window.addEventListener('terra:android-resume', handleWakePull);
-    window.addEventListener('terra:cloud-focus-wakeup', handleWakePull);
+    window.addEventListener('terra:android-resume', handleWakeSync);
+    window.addEventListener('terra:cloud-focus-wakeup', handleWakeSync);
     return () => {
-      window.removeEventListener('terra:android-resume', handleWakePull);
-      window.removeEventListener('terra:cloud-focus-wakeup', handleWakePull);
+      window.removeEventListener('terra:android-resume', handleWakeSync);
+      window.removeEventListener('terra:cloud-focus-wakeup', handleWakeSync);
     };
   }, [session?.user.id]);
 

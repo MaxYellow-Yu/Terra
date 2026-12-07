@@ -57,8 +57,13 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             put("overlayGranted", hasOverlayPermission())
             put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations())
             put("guardRunning", FocusGuardForegroundService.isRunning)
+            put("shieldActive", FocusGuardForegroundService.isShieldActive)
+            put("localFocusActive", FocusGuardForegroundService.isLocalFocusActive)
+            put("remoteFocusActive", FocusGuardForegroundService.isRemoteFocusActive)
             put("blockedCount", FocusGuardForegroundService.blockedPackages.size)
             put("lastObservedPackage", FocusGuardForegroundService.lastObservedPackage ?: "")
+            put("lastCloudPollStatus", FocusGuardForegroundService.lastCloudPollStatus)
+            put("lastGuardDebugNote", FocusGuardForegroundService.lastGuardDebugNote)
             put("platform", "android")
         }
         return obj.toString()

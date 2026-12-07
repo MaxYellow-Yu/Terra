@@ -39,11 +39,17 @@ class BreathingOverlayController(private val context: Context) {
     var isShowing: Boolean = false
         private set
 
+    fun isActuallyShowing(): Boolean {
+        val v = rootView
+        return isShowing && v != null && v.isAttachedToWindow
+    }
+
     fun show(
         anchorTitle: String,
         targetLabel: String,
         onReturnToWorkbench: () -> Unit,
         onProceedAnyway: () -> Unit,
+        onShowFailed: (() -> Unit)? = null,
     ) {
         mainHandler.post {
             dismissInternal()
@@ -164,13 +170,27 @@ class BreathingOverlayController(private val context: Context) {
                 }
             }
 
+            container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    isShowing = true
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (rootView === v) {
+                        isShowing = false
+                    }
+                }
+            })
+
             try {
                 windowManager.addView(container, params)
                 rootView = container
                 isShowing = true
             } catch (t: Throwable) {
                 android.util.Log.e("TerraBreathingOverlay", "Failed to add overlay window", t)
+                rootView = null
                 isShowing = false
+                onShowFailed?.invoke()
                 return@post
             }
 

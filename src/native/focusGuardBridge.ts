@@ -16,8 +16,13 @@ export interface AndroidPermissionStatus {
   readonly overlayGranted: boolean;
   readonly batteryOptimizationIgnored?: boolean;
   readonly guardRunning?: boolean;
+  readonly shieldActive?: boolean;
+  readonly localFocusActive?: boolean;
+  readonly remoteFocusActive?: boolean;
   readonly blockedCount?: number;
   readonly lastObservedPackage?: string;
+  readonly lastCloudPollStatus?: string;
+  readonly lastGuardDebugNote?: string;
   readonly platform: 'android' | 'windows' | 'web';
 }
 
@@ -318,9 +323,16 @@ export async function checkAndroidGuardPermissions(): Promise<AndroidPermissionS
         overlayGranted: Boolean(parsed.overlayGranted),
         batteryOptimizationIgnored: Boolean(parsed.batteryOptimizationIgnored),
         guardRunning: Boolean(parsed.guardRunning),
+        shieldActive: Boolean(parsed.shieldActive),
+        localFocusActive: Boolean(parsed.localFocusActive),
+        remoteFocusActive: Boolean(parsed.remoteFocusActive),
         blockedCount: typeof parsed.blockedCount === 'number' ? parsed.blockedCount : 0,
         lastObservedPackage:
           typeof parsed.lastObservedPackage === 'string' ? parsed.lastObservedPackage : '',
+        lastCloudPollStatus:
+          typeof parsed.lastCloudPollStatus === 'string' ? parsed.lastCloudPollStatus : '',
+        lastGuardDebugNote:
+          typeof parsed.lastGuardDebugNote === 'string' ? parsed.lastGuardDebugNote : '',
         platform: 'android',
       };
     } catch {

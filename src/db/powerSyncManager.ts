@@ -36,19 +36,80 @@ import type {
   WorldNodeType,
   WorldSnapshot,
 } from '@/types/world';
-import { terraPowerSyncSchema, type TerraSQLiteDatabase } from './powerSyncSchema';
-import { NIL_UUID, TerraSupabaseConnector } from './powerSyncConnector';
-import {
-  getSupabaseClient,
-  isPowerSyncConfigured,
-  isSupabaseConfigured,
-} from './supabaseClient';
+import { terraPowerSyncSchema } from './powerSyncSchema';
+import { NIL_UUID } from './powerSyncConnector';
+import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { useMockWorldStore } from './mockStore';
 
 /** 存于 unlocked_blueprints 表中的系统扩展元信息行标识（兼容 001 建表脚本实现 100% 全字段同步） */
 const EXTRA_STATE_MODULE_CODE = '__terra_ext_v1__';
+/** 独立的极轻量专注实时状态行标识（约 300 字节，与世界/建筑同步彻底分离，零延迟双端同步） */
+const FOCUS_LIVE_MODULE_CODE = '__terra_focus_v1__';
 const SYNC_BACKUP_STORAGE_KEY = 'terra-cloud-sync-backups-v1';
+const DEVICE_ID_STORAGE_KEY = 'terra-sync-device-id-v1';
 const MAX_SYNC_BACKUPS = 8;
+
+function getOrCreateDeviceId(): string {
+  if (typeof window === 'undefined') {
+    return 'ssr-device';
+  }
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.length >= 8) {
+      return existing;
+    }
+    const next =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, next);
+    return next;
+  } catch {
+    return `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+const LOCAL_DEVICE_ID = getOrCreateDeviceId();
+
+interface FocusLiveEnvelope {
+  readonly v: 1;
+  readonly updatedAtMs: number;
+  readonly deviceId: string;
+  readonly session: FocusSession | null;
+}
+
+function parseWatermarkMs(ts: string | null | undefined): number {
+  if (!ts) return 0;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function normalizeLiveFocus(session: FocusSession | null | undefined): FocusSession | null {
+  if (
+    !session ||
+    (!session.nodeId && !session.habitId && !session.bountyId && !session.anchorTitle) ||
+    !session.startedAt ||
+    (session.phase !== 'takeoff' && session.phase !== 'cruise')
+  ) {
+    return null;
+  }
+  return {
+    nodeId: session.nodeId ?? null,
+    bountyId: session.bountyId ?? null,
+    habitId: session.habitId ?? null,
+    anchorTitle: session.anchorTitle ?? '',
+    phase: 'takeoff',
+    startedAt: session.startedAt,
+    elapsedSeconds: 0,
+    sessionDistractionsBlocked: Math.max(0, Math.floor(session.sessionDistractionsBlocked ?? 0)),
+    pendingBrainDumps: Array.isArray(session.pendingBrainDumps) ? session.pendingBrainDumps : [],
+    pendingAhaNotes: Array.isArray(session.pendingAhaNotes) ? session.pendingAhaNotes : [],
+  };
+}
+
+function computeFocusCoreHash(session: FocusSession | null | undefined): string {
+  return JSON.stringify(normalizeLiveFocus(session));
+}
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -254,30 +315,10 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
   };
 }
 
-/** 计算业务内容哈希（排除易变的 sync 时间戳字段，避免拉取与推送互相触发死循环） */
+/** 计算世界业务内容哈希（彻底排除专注会话与易变时间戳，避免专注启停触发 11 表重型同步） */
 function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
   const { updatedAt: _ignoredUpdatedAt, ...habitStateCore } = snapshot.habitState;
   void _ignoredUpdatedAt;
-  const activeFocusCore =
-    snapshot.activeFocusSession &&
-    (snapshot.activeFocusSession.nodeId ||
-      snapshot.activeFocusSession.habitId ||
-      snapshot.activeFocusSession.bountyId) &&
-    snapshot.activeFocusSession.startedAt &&
-    (snapshot.activeFocusSession.phase === 'takeoff' ||
-      snapshot.activeFocusSession.phase === 'cruise')
-      ? {
-          nodeId: snapshot.activeFocusSession.nodeId,
-          bountyId: snapshot.activeFocusSession.bountyId,
-          habitId: snapshot.activeFocusSession.habitId ?? null,
-          anchorTitle: snapshot.activeFocusSession.anchorTitle,
-          startedAt: snapshot.activeFocusSession.startedAt,
-          sessionDistractionsBlocked:
-            snapshot.activeFocusSession.sessionDistractionsBlocked,
-          pendingBrainDumps: snapshot.activeFocusSession.pendingBrainDumps,
-          pendingAhaNotes: snapshot.activeFocusSession.pendingAhaNotes,
-        }
-      : null;
   return JSON.stringify({
     c: snapshot.continents,
     ch: snapshot.chapters,
@@ -301,7 +342,6 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
     cc: snapshot.clearedContinents ?? [],
     cz: snapshot.citizens ?? [],
     sc: snapshot.studyCompanionId ?? null,
-    fs: activeFocusCore,
   });
 }
 
@@ -427,10 +467,32 @@ function remapDemoIdsForUser(snapshot: WorldSnapshot, userId: string): WorldSnap
 let powerSyncInstance: PowerSyncDatabase | null = null;
 let storeSubscriberInitialized = false;
 let isApplyingRemoteToStore = false;
+let isApplyingRemoteFocus = false;
+
+// --- 通道 B：世界数据同步状态（带本地脏修改版本锁与按表增量哈希） ---
 let lastSyncedContentHash = '';
+let lastObservedWorldHash = '';
+let localWorldRevision = 0;
+let lastPushedWorldRevision = 0;
 let lastRemoteTimestamp: string | null = null;
+let lastRemoteWatermarkMs = 0;
 let pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let worldPullInFlight = false;
+let pushInFlight = false;
+let pendingPushSnapshot: WorldSnapshot | null = null;
+const lastPushedTableHashes = new Map<string, string>();
+
+// --- 通道 A：专注态零延迟快车道状态 ---
+let lastSyncedFocusHash = '';
+let lastAppliedFocusUpdatedAtMs = 0;
+let focusPushInFlight = false;
+let pendingFocusEnvelope: FocusLiveEnvelope | null = null;
+let focusPollTimer: ReturnType<typeof setInterval> | null = null;
+let liveBroadcastChannel: RealtimeChannel | null = null;
+let liveBroadcastReady = false;
+
+// --- 全局会话与生命周期 ---
 let realtimeChannel: RealtimeChannel | null = null;
 let powerSyncWatchAbort: AbortController | null = null;
 let activeUserId: string | null = null;
@@ -438,9 +500,51 @@ let startingForUserId: string | null = null;
 let initialSyncReady = false;
 let snapshotTableMode: 'unknown' | 'available' | 'missing' = 'unknown';
 let powerSyncAuthHint: string | null = null;
-let pushInFlight = false;
-let pendingPushSnapshot: WorldSnapshot | null = null;
 let lifecycleCleanup: (() => void) | null = null;
+
+function hasPendingLocalWorldEdits(): boolean {
+  if (pushInFlight || pushDebounceTimer !== null || pendingPushSnapshot !== null) {
+    return true;
+  }
+  if (localWorldRevision > lastPushedWorldRevision) {
+    return true;
+  }
+  if (!lastSyncedContentHash) {
+    return false;
+  }
+  const currentHash = computeSnapshotContentHash(useMockWorldStore.getState().extractSnapshot());
+  return currentHash !== lastSyncedContentHash;
+}
+
+function getFocusLiveRowId(userId: string): string {
+  return deterministicScopedUuid(userId, FOCUS_LIVE_MODULE_CODE);
+}
+
+function computeTableHashMap(snapshot: WorldSnapshot): Readonly<Record<string, string>> {
+  return {
+    continents: JSON.stringify(snapshot.continents),
+    chapters: JSON.stringify(snapshot.chapters),
+    ruins: JSON.stringify(snapshot.ruins),
+    nodes: JSON.stringify(snapshot.nodes),
+    obelisks: JSON.stringify(snapshot.obelisks),
+    buildings: JSON.stringify(snapshot.buildings),
+    links: JSON.stringify(snapshot.homelandLinks ?? []),
+    bounties: JSON.stringify(snapshot.bounties),
+    habitLogs: JSON.stringify(snapshot.habitLogs),
+    blueprints: JSON.stringify({
+      ub: snapshot.unlockedBlueprints,
+      ext: extractExtraEnvelope(snapshot),
+    }),
+  };
+}
+
+function seedTableHashesFromSnapshot(snapshot: WorldSnapshot): void {
+  const hashes = computeTableHashMap(snapshot);
+  lastPushedTableHashes.clear();
+  for (const [k, v] of Object.entries(hashes)) {
+    lastPushedTableHashes.set(k, v);
+  }
+}
 
 /** 获取全局单例 PowerSync 本地 SQLite 数据库 */
 export function getTerraPowerSyncDb(): PowerSyncDatabase {
@@ -662,8 +766,12 @@ function assembleSnapshotFromTables(
   let extraEnvelope: ExtraSyncEnvelope | null = null;
   const unlockedBlueprints: UnlockedBlueprint[] = [];
   for (const r of bundle.blueprints) {
-    if (asStr(r.module_code) === EXTRA_STATE_MODULE_CODE) {
+    const code = asStr(r.module_code);
+    if (code === EXTRA_STATE_MODULE_CODE) {
       extraEnvelope = safeParseJson<ExtraSyncEnvelope | null>(asStr(r.name), null);
+      continue;
+    }
+    if (code === FOCUS_LIVE_MODULE_CODE) {
       continue;
     }
     unlockedBlueprints.push({
@@ -947,6 +1055,7 @@ async function upsert11TablesToSupabase(
   snapshot: WorldSnapshot,
   userId: string,
   syncIso: string,
+  incremental = true,
 ): Promise<void> {
   const mustOk = (
     table: string,
@@ -959,232 +1068,274 @@ async function upsert11TablesToSupabase(
     }
   };
 
-  if (snapshot.continents.length > 0) {
-    mustOk(
-      'continents',
-      await client.from('continents').upsert(
-        snapshot.continents.map((c) => ({
-          id: c.id,
-          user_id: userId,
-          name: c.name,
-          description: c.description ?? null,
-          civilization_style: c.civilizationStyle,
-          biome_type: c.biomeType,
-          world_anchor_x: c.worldAnchor.x,
-          world_anchor_y: c.worldAnchor.y,
-          created_at: c.createdAt,
-          updated_at: c.updatedAt,
-          is_deleted: c.isDeleted,
-        })),
+  const nextHashes = computeTableHashMap(snapshot);
+  const isDirty = (key: string): boolean =>
+    !incremental || lastPushedTableHashes.get(key) !== nextHashes[key];
+
+  // 第 1 批并行写入（无外键前置依赖的基础表）
+  const wave1: Promise<void>[] = [];
+
+  if (isDirty('continents') && snapshot.continents.length > 0) {
+    wave1.push(
+      Promise.resolve(
+        client.from('continents').upsert(
+          snapshot.continents.map((c) => ({
+            id: c.id,
+            user_id: userId,
+            name: c.name,
+            description: c.description ?? null,
+            civilization_style: c.civilizationStyle,
+            biome_type: c.biomeType,
+            world_anchor_x: c.worldAnchor.x,
+            world_anchor_y: c.worldAnchor.y,
+            created_at: c.createdAt,
+            updated_at: c.updatedAt,
+            is_deleted: c.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('continents', res)),
+    );
+  }
+
+  if (isDirty('buildings') && snapshot.buildings.length > 0) {
+    wave1.push(
+      Promise.resolve(
+        client.from('homeland_buildings').upsert(
+          snapshot.buildings.map((b) => ({
+            id: b.id,
+            user_id: userId,
+            location_id: b.locationId,
+            grid_x: b.gridX,
+            grid_y: b.gridY,
+            x: b.x ?? b.gridX,
+            y: b.y ?? b.gridY,
+            module_type: b.moduleType,
+            module_code: b.moduleCode,
+            label: b.label ?? null,
+            rotation: b.rotation,
+            stack_level: b.stackLevel,
+            created_at: b.createdAt,
+            updated_at: b.updatedAt,
+            is_deleted: b.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('homeland_buildings', res)),
+    );
+  }
+
+  if (isDirty('habitLogs') && snapshot.habitLogs.length > 0) {
+    wave1.push(
+      Promise.resolve(
+        client.from('habit_logs').upsert(
+          snapshot.habitLogs.map((hl) => ({
+            id: hl.id,
+            user_id: userId,
+            category: hl.category,
+            habit_name: hl.habitName,
+            logged_date: hl.loggedDate,
+            created_at: hl.createdAt,
+          })),
+        ),
+      ).then((res) => mustOk('habit_logs', res)),
+    );
+  }
+
+  if (isDirty('blueprints')) {
+    const blueprintPayload = [
+      ...snapshot.unlockedBlueprints.map((ub) => ({
+        id: ub.id,
+        user_id: userId,
+        module_code: ub.moduleCode,
+        module_type: ub.moduleType,
+        name: ub.name,
+        unlocked_via: ub.unlockedVia,
+        unlocked_at: ub.unlockedAt,
+      })),
+      {
+        id: userId,
+        user_id: userId,
+        module_code: EXTRA_STATE_MODULE_CODE,
+        module_type: 'meta',
+        name: JSON.stringify(extractExtraEnvelope(snapshot)),
+        unlocked_via: 'system_meta',
+        unlocked_at: syncIso,
+      },
+    ];
+    wave1.push(
+      Promise.resolve(client.from('unlocked_blueprints').upsert(blueprintPayload)).then((res) =>
+        mustOk('unlocked_blueprints', res),
       ),
     );
   }
 
-  if (snapshot.chapters.length > 0) {
-    mustOk(
-      'course_chapters',
-      await client.from('course_chapters').upsert(
-        snapshot.chapters.map((ch) => ({
-          id: ch.id,
-          user_id: userId,
-          continent_id: ch.continentId,
-          title: ch.title,
-          description: ch.description ?? null,
-          placed_node_id: isValidUuid(ch.placedNodeId) ? ch.placedNodeId : null,
-          created_at: ch.createdAt,
-          updated_at: ch.updatedAt,
-          is_deleted: ch.isDeleted,
-        })),
-      ),
+  if (wave1.length > 0) {
+    await Promise.all(wave1);
+  }
+
+  // 第 2 批并行写入（依赖 continents / buildings 的中层表）
+  const wave2: Promise<void>[] = [];
+
+  if (isDirty('chapters') && snapshot.chapters.length > 0) {
+    wave2.push(
+      Promise.resolve(
+        client.from('course_chapters').upsert(
+          snapshot.chapters.map((ch) => ({
+            id: ch.id,
+            user_id: userId,
+            continent_id: ch.continentId,
+            title: ch.title,
+            description: ch.description ?? null,
+            placed_node_id: isValidUuid(ch.placedNodeId) ? ch.placedNodeId : null,
+            created_at: ch.createdAt,
+            updated_at: ch.updatedAt,
+            is_deleted: ch.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('course_chapters', res)),
     );
   }
 
-  if (snapshot.ruins.length > 0) {
-    mustOk(
-      'continent_ruins',
-      await client.from('continent_ruins').upsert(
-        snapshot.ruins.map((r) => ({
-          id: r.id,
-          user_id: userId,
-          continent_id: r.continentId,
-          title: r.title,
-          biome_type: r.biomeType,
-          x: r.x,
-          y: r.y,
-          opened: r.opened,
-          opened_at: r.openedAt,
-        })),
-      ),
+  if (isDirty('ruins') && snapshot.ruins.length > 0) {
+    wave2.push(
+      Promise.resolve(
+        client.from('continent_ruins').upsert(
+          snapshot.ruins.map((r) => ({
+            id: r.id,
+            user_id: userId,
+            continent_id: r.continentId,
+            title: r.title,
+            biome_type: r.biomeType,
+            x: r.x,
+            y: r.y,
+            opened: r.opened,
+            opened_at: r.openedAt,
+          })),
+        ),
+      ).then((res) => mustOk('continent_ruins', res)),
     );
   }
 
-  if (snapshot.nodes.length > 0) {
-    mustOk(
-      'world_nodes',
-      await client.from('world_nodes').upsert(
-        snapshot.nodes.map((n) => ({
-          id: n.id,
-          user_id: userId,
-          continent_id: n.continentId,
-          chapter_id: isValidUuid(n.chapterId) ? n.chapterId : null,
-          node_type: n.nodeType,
-          title: n.title,
-          description: n.description ?? null,
-          x: n.x,
-          y: n.y,
-          fog_radius: n.fogRadius,
-          status: n.status,
-          aha_notes_json: n.ahaNotes,
-          brain_dumps_json: n.brainDumps,
-          blocked_distractions_count: n.blockedDistractionsCount,
-          total_focus_seconds: n.totalFocusSeconds,
-          last_visited_at: n.lastVisitedAt || n.updatedAt || n.createdAt || syncIso,
-          created_at: n.createdAt,
-          updated_at: n.updatedAt,
-          is_deleted: n.isDeleted,
-        })),
-      ),
+  if (isDirty('nodes') && snapshot.nodes.length > 0) {
+    wave2.push(
+      Promise.resolve(
+        client.from('world_nodes').upsert(
+          snapshot.nodes.map((n) => ({
+            id: n.id,
+            user_id: userId,
+            continent_id: n.continentId,
+            chapter_id: isValidUuid(n.chapterId) ? n.chapterId : null,
+            node_type: n.nodeType,
+            title: n.title,
+            description: n.description ?? null,
+            x: n.x,
+            y: n.y,
+            fog_radius: n.fogRadius,
+            status: n.status,
+            aha_notes_json: n.ahaNotes,
+            brain_dumps_json: n.brainDumps,
+            blocked_distractions_count: n.blockedDistractionsCount,
+            total_focus_seconds: n.totalFocusSeconds,
+            last_visited_at: n.lastVisitedAt || n.updatedAt || n.createdAt || syncIso,
+            created_at: n.createdAt,
+            updated_at: n.updatedAt,
+            is_deleted: n.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('world_nodes', res)),
     );
   }
 
-  if (snapshot.obelisks.length > 0) {
-    mustOk(
-      'teleport_obelisks',
-      await client.from('teleport_obelisks').upsert(
-        snapshot.obelisks.map((o) => ({
-          id: o.id,
-          user_id: userId,
-          node_a_id: o.nodeAId,
-          node_b_id: o.nodeBId,
-          connection_note: o.connectionNote,
-          rune_symbol: o.runeSymbol,
-          created_at: o.createdAt,
-          updated_at: o.updatedAt,
-          is_deleted: o.isDeleted,
-        })),
-      ),
+  if (isDirty('links')) {
+    wave2.push(
+      (async () => {
+        const localLinks = snapshot.homelandLinks ?? [];
+        const existingLinksRes = await client
+          .from('homeland_links')
+          .select('id')
+          .eq('user_id', userId);
+        if (!existingLinksRes.error && existingLinksRes.data) {
+          const activeIds = new Set(localLinks.map((l) => l.id));
+          const removedIds = existingLinksRes.data
+            .map((row) => asStr((row as Record<string, unknown>).id))
+            .filter((id) => id && !activeIds.has(id));
+          if (removedIds.length > 0) {
+            await client.from('homeland_links').delete().in('id', removedIds);
+          }
+        }
+        if (localLinks.length > 0) {
+          mustOk(
+            'homeland_links',
+            await client.from('homeland_links').upsert(
+              localLinks.map((l) => ({
+                id: l.id,
+                user_id: userId,
+                kind: l.kind,
+                from_id: l.fromId,
+                to_id: l.toId,
+                created_at: l.createdAt,
+              })),
+            ),
+          );
+        }
+      })(),
     );
   }
 
-  if (snapshot.buildings.length > 0) {
-    mustOk(
-      'homeland_buildings',
-      await client.from('homeland_buildings').upsert(
-        snapshot.buildings.map((b) => ({
-          id: b.id,
-          user_id: userId,
-          location_id: b.locationId,
-          grid_x: b.gridX,
-          grid_y: b.gridY,
-          x: b.x ?? b.gridX,
-          y: b.y ?? b.gridY,
-          module_type: b.moduleType,
-          module_code: b.moduleCode,
-          label: b.label ?? null,
-          rotation: b.rotation,
-          stack_level: b.stackLevel,
-          created_at: b.createdAt,
-          updated_at: b.updatedAt,
-          is_deleted: b.isDeleted,
-        })),
-      ),
+  if (wave2.length > 0) {
+    await Promise.all(wave2);
+  }
+
+  // 第 3 批并行写入（依赖 world_nodes 的石碑/赏金表 + 最终推进水位线的 habit_states）
+  const wave3: Promise<void>[] = [];
+
+  if (isDirty('obelisks') && snapshot.obelisks.length > 0) {
+    wave3.push(
+      Promise.resolve(
+        client.from('teleport_obelisks').upsert(
+          snapshot.obelisks.map((o) => ({
+            id: o.id,
+            user_id: userId,
+            node_a_id: o.nodeAId,
+            node_b_id: o.nodeBId,
+            connection_note: o.connectionNote,
+            rune_symbol: o.runeSymbol,
+            created_at: o.createdAt,
+            updated_at: o.updatedAt,
+            is_deleted: o.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('teleport_obelisks', res)),
     );
   }
 
-  const localLinks = snapshot.homelandLinks ?? [];
-  const existingLinksRes = await client
-    .from('homeland_links')
-    .select('id')
-    .eq('user_id', userId);
-  if (!existingLinksRes.error && existingLinksRes.data) {
-    const activeIds = new Set(localLinks.map((l) => l.id));
-    const removedIds = existingLinksRes.data
-      .map((row) => asStr((row as Record<string, unknown>).id))
-      .filter((id) => id && !activeIds.has(id));
-    if (removedIds.length > 0) {
-      await client.from('homeland_links').delete().in('id', removedIds);
-    }
-  }
-  if (localLinks.length > 0) {
-    mustOk(
-      'homeland_links',
-      await client.from('homeland_links').upsert(
-        localLinks.map((l) => ({
-          id: l.id,
-          user_id: userId,
-          kind: l.kind,
-          from_id: l.fromId,
-          to_id: l.toId,
-          created_at: l.createdAt,
-        })),
-      ),
+  if (isDirty('bounties') && snapshot.bounties.length > 0) {
+    wave3.push(
+      Promise.resolve(
+        client.from('city_bounties').upsert(
+          snapshot.bounties.map((bo) => ({
+            id: bo.id,
+            user_id: userId,
+            city_node_id: isValidUuid(bo.cityNodeId) ? bo.cityNodeId : NIL_UUID,
+            chapter_id: isValidUuid(bo.chapterId) ? bo.chapterId : null,
+            title: bo.title,
+            description: bo.description ?? null,
+            deadline: bo.deadline,
+            difficulty: bo.difficulty,
+            status: bo.status,
+            loot_claimed: bo.lootClaimed,
+            reward_preview_json: bo.rewardPreview ?? null,
+            created_at: bo.createdAt,
+            updated_at: bo.updatedAt,
+            is_deleted: bo.isDeleted,
+          })),
+        ),
+      ).then((res) => mustOk('city_bounties', res)),
     );
   }
 
-  if (snapshot.bounties.length > 0) {
-    mustOk(
-      'city_bounties',
-      await client.from('city_bounties').upsert(
-        snapshot.bounties.map((bo) => ({
-          id: bo.id,
-          user_id: userId,
-          city_node_id: isValidUuid(bo.cityNodeId) ? bo.cityNodeId : NIL_UUID,
-          chapter_id: isValidUuid(bo.chapterId) ? bo.chapterId : null,
-          title: bo.title,
-          description: bo.description ?? null,
-          deadline: bo.deadline,
-          difficulty: bo.difficulty,
-          status: bo.status,
-          loot_claimed: bo.lootClaimed,
-          reward_preview_json: bo.rewardPreview ?? null,
-          created_at: bo.createdAt,
-          updated_at: bo.updatedAt,
-          is_deleted: bo.isDeleted,
-        })),
-      ),
-    );
+  if (wave3.length > 0) {
+    await Promise.all(wave3);
   }
-
-  if (snapshot.habitLogs.length > 0) {
-    mustOk(
-      'habit_logs',
-      await client.from('habit_logs').upsert(
-        snapshot.habitLogs.map((hl) => ({
-          id: hl.id,
-          user_id: userId,
-          category: hl.category,
-          habit_name: hl.habitName,
-          logged_date: hl.loggedDate,
-          created_at: hl.createdAt,
-        })),
-      ),
-    );
-  }
-
-  const blueprintPayload = [
-    ...snapshot.unlockedBlueprints.map((ub) => ({
-      id: ub.id,
-      user_id: userId,
-      module_code: ub.moduleCode,
-      module_type: ub.moduleType,
-      name: ub.name,
-      unlocked_via: ub.unlockedVia,
-      unlocked_at: ub.unlockedAt,
-    })),
-    {
-      id: userId,
-      user_id: userId,
-      module_code: EXTRA_STATE_MODULE_CODE,
-      module_type: 'meta',
-      name: JSON.stringify(extractExtraEnvelope(snapshot)),
-      unlocked_via: 'system_meta',
-      unlocked_at: syncIso,
-    },
-  ];
-  mustOk(
-    'unlocked_blueprints',
-    await client.from('unlocked_blueprints').upsert(blueprintPayload),
-  );
 
   const hs = snapshot.habitState;
   mustOk(
@@ -1205,14 +1356,20 @@ async function upsert11TablesToSupabase(
       updated_at: syncIso,
     }),
   );
+
+  for (const [k, v] of Object.entries(nextHashes)) {
+    lastPushedTableHashes.set(k, v);
+  }
 }
 
 async function pushToSupabaseDirect(
   client: SupabaseClient,
   snapshot: WorldSnapshot,
   userId: string,
+  options?: { readonly incremental?: boolean },
 ): Promise<{ readonly syncIso: string; readonly channelLabel: string }> {
   const syncIso = new Date().toISOString();
+  const incremental = options?.incremental !== false;
 
   if (snapshotTableMode !== 'missing') {
     const snapRes = await client.from('terra_world_snapshots').upsert({
@@ -1239,64 +1396,265 @@ async function pushToSupabaseDirect(
   }
 
   try {
-    await upsert11TablesToSupabase(client, snapshot, userId, syncIso);
+    await upsert11TablesToSupabase(client, snapshot, userId, syncIso, incremental);
   } catch (err) {
     const pgCode = (err as Error & { pgCode?: string }).pgCode;
     if (pgCode === '42501') {
       const remapped = remapDemoIdsForUser(snapshot, userId);
-      await upsert11TablesToSupabase(client, remapped, userId, syncIso);
+      await upsert11TablesToSupabase(client, remapped, userId, syncIso, false);
       isApplyingRemoteToStore = true;
-      useMockWorldStore.getState().hydrateFromSnapshot(remapped);
+      useMockWorldStore.getState().hydrateFromSnapshot(remapped, { preserveFocus: true });
       isApplyingRemoteToStore = false;
-      lastSyncedContentHash = computeSnapshotContentHash(remapped);
+      const remappedHash = computeSnapshotContentHash(remapped);
+      lastSyncedContentHash = remappedHash;
+      lastObservedWorldHash = remappedHash;
     } else {
       throw err;
     }
   }
 
-  return { syncIso, channelLabel: 'Supabase 11表直连云同步' };
+  return { syncIso, channelLabel: 'Supabase 增量并行云同步' };
 }
 
 function formatChannelStatus(baseLabel: string): string {
   return powerSyncAuthHint ? `${baseLabel}（${powerSyncAuthHint}）` : baseLabel;
 }
 
-/** 轻量检查远端水位线（仅 1 行查询），仅当远端确实有新变更时才触发全量拉取并在覆盖前自动留存回退快照 */
-async function checkAndPullIfRemoteChanged(
+// ============================================================================
+// 通道 A（零延迟快车道）：专注态独立实时通道（Realtime Broadcast + 300B 独立状态行）
+// ============================================================================
+
+async function pushFocusLiveRow(
+  client: SupabaseClient,
   userId: string,
-  backupReason = '云端实时更新前自动备份',
-): Promise<boolean> {
-  const client = getSupabaseClient();
-  if (!client || activeUserId !== userId || pushInFlight) {
+  envelope: FocusLiveEnvelope,
+): Promise<void> {
+  const res = await client.from('unlocked_blueprints').upsert({
+    id: getFocusLiveRowId(userId),
+    user_id: userId,
+    module_code: FOCUS_LIVE_MODULE_CODE,
+    module_type: 'focus_live',
+    name: JSON.stringify(envelope),
+    unlocked_via: 'system_focus',
+    unlocked_at: new Date(envelope.updatedAtMs).toISOString(),
+  });
+  if (res.error) {
+    console.warn('[TerraFocusLive] Row upsert warning:', res.error.message);
+  }
+}
+
+async function pullFocusLiveRow(
+  client: SupabaseClient,
+  userId: string,
+): Promise<FocusLiveEnvelope | null> {
+  const res = await client
+    .from('unlocked_blueprints')
+    .select('name')
+    .eq('user_id', userId)
+    .eq('module_code', FOCUS_LIVE_MODULE_CODE)
+    .limit(1)
+    .maybeSingle();
+  if (res.error || !res.data) {
+    return null;
+  }
+  const raw = asStr((res.data as Record<string, unknown>).name);
+  const parsed = safeParseJson<Partial<FocusLiveEnvelope> | null>(raw, null);
+  if (
+    !parsed ||
+    typeof parsed.updatedAtMs !== 'number' ||
+    !Number.isFinite(parsed.updatedAtMs)
+  ) {
+    return null;
+  }
+  return {
+    v: 1,
+    updatedAtMs: parsed.updatedAtMs,
+    deviceId: typeof parsed.deviceId === 'string' ? parsed.deviceId : '',
+    session: parsed.session ?? null,
+  };
+}
+
+function broadcastLiveMessage(event: 'focus_state' | 'world_updated', payload: Record<string, unknown>): void {
+  if (!liveBroadcastChannel || !liveBroadcastReady) {
+    return;
+  }
+  try {
+    void liveBroadcastChannel.send({
+      type: 'broadcast',
+      event,
+      payload,
+    });
+  } catch {
+    // 忽略瞬时 WebSocket 不可用，数据库状态行兜底
+  }
+}
+
+function applyIncomingFocusEnvelope(envelope: FocusLiveEnvelope): boolean {
+  if (envelope.deviceId && envelope.deviceId === LOCAL_DEVICE_ID) {
+    return false;
+  }
+  if (focusPushInFlight || pendingFocusEnvelope !== null) {
+    return false;
+  }
+  if (envelope.updatedAtMs <= lastAppliedFocusUpdatedAtMs) {
     return false;
   }
 
+  lastAppliedFocusUpdatedAtMs = envelope.updatedAtMs;
+  const normalized = normalizeLiveFocus(envelope.session);
+  const nextHash = computeFocusCoreHash(normalized);
+  lastSyncedFocusHash = nextHash;
+
+  const currHash = computeFocusCoreHash(useMockWorldStore.getState().focusSession);
+  if (currHash === nextHash) {
+    return false;
+  }
+
+  isApplyingRemoteFocus = true;
+  try {
+    useMockWorldStore.getState().applyRemoteFocusSession(normalized);
+  } finally {
+    isApplyingRemoteFocus = false;
+  }
+  return true;
+}
+
+async function flushFocusPush(envelope: FocusLiveEnvelope, userId: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client || activeUserId !== userId) {
+    return;
+  }
+  if (focusPushInFlight) {
+    pendingFocusEnvelope = envelope;
+    return;
+  }
+
+  focusPushInFlight = true;
+  try {
+    await pushFocusLiveRow(client, userId, envelope);
+  } catch (err) {
+    console.warn('[TerraFocusLive] Push failed:', err);
+  } finally {
+    focusPushInFlight = false;
+    if (pendingFocusEnvelope && activeUserId === userId) {
+      const next = pendingFocusEnvelope;
+      pendingFocusEnvelope = null;
+      void flushFocusPush(next, userId);
+    }
+  }
+}
+
+function enqueueImmediateFocusPush(session: FocusSession, userId: string): void {
+  const normalized = normalizeLiveFocus(session);
+  const nextHash = computeFocusCoreHash(normalized);
+  if (nextHash === lastSyncedFocusHash) {
+    return;
+  }
+  lastSyncedFocusHash = nextHash;
+  const updatedAtMs = Math.max(Date.now(), lastAppliedFocusUpdatedAtMs + 1);
+  lastAppliedFocusUpdatedAtMs = updatedAtMs;
+
+  const envelope: FocusLiveEnvelope = {
+    v: 1,
+    updatedAtMs,
+    deviceId: LOCAL_DEVICE_ID,
+    session: normalized,
+  };
+
+  // 0ms 零延迟：先通过 Realtime Broadcast 毫秒级通知另一端，再并行落盘至 300B 独立状态行
+  broadcastLiveMessage('focus_state', {
+    v: envelope.v,
+    updatedAtMs: envelope.updatedAtMs,
+    deviceId: envelope.deviceId,
+    session: envelope.session,
+  });
+  void flushFocusPush(envelope, userId);
+}
+
+async function pullFocusLiveAndApply(userId: string): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client || activeUserId !== userId || focusPushInFlight || pendingFocusEnvelope !== null) {
+    return false;
+  }
+  try {
+    const remote = await pullFocusLiveRow(client, userId);
+    if (!remote) {
+      return false;
+    }
+    return applyIncomingFocusEnvelope(remote);
+  } catch (err) {
+    console.warn('[TerraFocusLive] Poll failed:', err);
+    return false;
+  }
+}
+
+/**
+ * 轻量检查远端世界水位线（仅 1 行查询）：
+ * - 毫秒级数值比对（彻底消除 Postgres `+00:00` 与 JS `Z` 字符串误判导致的无限重拉）；
+ * - 拉取前与拉取后双重校验 `localWorldRevision` 与未上传脏改动，绝不覆盖刚安放的城邦/建筑！
+ * - 拉取后只更新世界数据（`preserveFocus: true`），绝不干扰专注态！
+ */
+async function checkAndPullIfRemoteChanged(
+  userId: string,
+  backupReason = '云端实时更新前自动备份',
+  options?: { readonly forceCheck?: boolean },
+): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client || activeUserId !== userId || worldPullInFlight || hasPendingLocalWorldEdits()) {
+    return false;
+  }
+
+  worldPullInFlight = true;
   try {
     const remoteTs = await fetchRemoteWatermark(client, userId);
-    if (!remoteTs || remoteTs === lastRemoteTimestamp) {
+    const remoteMs = parseWatermarkMs(remoteTs);
+    if (!remoteTs || (!options?.forceCheck && remoteMs <= lastRemoteWatermarkMs + 250)) {
       return false;
     }
 
+    if (hasPendingLocalWorldEdits()) {
+      return false;
+    }
+
+    const revBeforePull = localWorldRevision;
     const localBefore = useMockWorldStore.getState().extractSnapshot();
     const pulled = await pullFromSupabaseDirect(client, userId, localBefore);
     if (!pulled.snapshot) {
       return false;
     }
 
+    // 关键防覆盖门禁：网络拉取期间若用户进行了任何本地操作，立即放弃本次远端覆盖！
+    if (
+      activeUserId !== userId ||
+      localWorldRevision !== revBeforePull ||
+      hasPendingLocalWorldEdits()
+    ) {
+      return false;
+    }
+
     const remoteHash = computeSnapshotContentHash(pulled.snapshot);
     const localHash = computeSnapshotContentHash(localBefore);
+    const pulledMs = Math.max(remoteMs, parseWatermarkMs(pulled.updatedAt));
+    lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pulledMs);
     lastRemoteTimestamp = pulled.updatedAt ?? remoteTs;
 
     if (remoteHash !== localHash) {
-      // 安全防误覆盖：若本地与远端内容不同，先自动保存本机快照到历史回退列表
       saveSyncBackup(backupReason, localBefore);
 
       lastSyncedContentHash = remoteHash;
+      lastObservedWorldHash = remoteHash;
+      seedTableHashesFromSnapshot(pulled.snapshot);
       isApplyingRemoteToStore = true;
-      useMockWorldStore.getState().hydrateFromSnapshot(pulled.snapshot);
-      isApplyingRemoteToStore = false;
+      try {
+        useMockWorldStore
+          .getState()
+          .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+      } finally {
+        isApplyingRemoteToStore = false;
+      }
     } else {
       lastSyncedContentHash = remoteHash;
+      lastObservedWorldHash = remoteHash;
     }
 
     useMockWorldStore.getState().setSyncStatus({
@@ -1305,66 +1663,18 @@ async function checkAndPullIfRemoteChanged(
       syncError: null,
       lastSyncedAt: lastRemoteTimestamp,
     });
-    return true;
+    return remoteHash !== localHash;
   } catch (err) {
     console.warn('[TerraCloudSync] Background pull check failed:', err);
     return false;
+  } finally {
+    worldPullInFlight = false;
   }
 }
 
 // ============================================================================
 // 通道 2（可选离线 SQLite 加速）：PowerSync 读写与安全防覆盖接入
 // ============================================================================
-
-async function readSnapshotFromPowerSync(
-  db: PowerSyncDatabase,
-  userId: string,
-  fallback: WorldSnapshot,
-): Promise<WorldSnapshot | null> {
-  const [
-    continents,
-    chapters,
-    ruins,
-    nodes,
-    obelisks,
-    buildings,
-    links,
-    bounties,
-    habitStates,
-    habitLogs,
-    blueprints,
-  ] = await Promise.all([
-    db.getAll<TerraSQLiteDatabase['continents']>('SELECT * FROM continents'),
-    db.getAll<TerraSQLiteDatabase['course_chapters']>('SELECT * FROM course_chapters'),
-    db.getAll<TerraSQLiteDatabase['continent_ruins']>('SELECT * FROM continent_ruins'),
-    db.getAll<TerraSQLiteDatabase['world_nodes']>('SELECT * FROM world_nodes'),
-    db.getAll<TerraSQLiteDatabase['teleport_obelisks']>('SELECT * FROM teleport_obelisks'),
-    db.getAll<TerraSQLiteDatabase['homeland_buildings']>('SELECT * FROM homeland_buildings'),
-    db.getAll<TerraSQLiteDatabase['homeland_links']>('SELECT * FROM homeland_links'),
-    db.getAll<TerraSQLiteDatabase['city_bounties']>('SELECT * FROM city_bounties'),
-    db.getAll<TerraSQLiteDatabase['habit_states']>('SELECT * FROM habit_states LIMIT 1'),
-    db.getAll<TerraSQLiteDatabase['habit_logs']>('SELECT * FROM habit_logs'),
-    db.getAll<TerraSQLiteDatabase['unlocked_blueprints']>('SELECT * FROM unlocked_blueprints'),
-  ]);
-
-  return assembleSnapshotFromTables(
-    {
-      continents: continents as unknown as Record<string, unknown>[],
-      chapters: chapters as unknown as Record<string, unknown>[],
-      ruins: ruins as unknown as Record<string, unknown>[],
-      nodes: nodes as unknown as Record<string, unknown>[],
-      obelisks: obelisks as unknown as Record<string, unknown>[],
-      buildings: buildings as unknown as Record<string, unknown>[],
-      links: links as unknown as Record<string, unknown>[],
-      bounties: bounties as unknown as Record<string, unknown>[],
-      habitStates: habitStates as unknown as Record<string, unknown>[],
-      habitLogs: habitLogs as unknown as Record<string, unknown>[],
-      blueprints: blueprints as unknown as Record<string, unknown>[],
-    },
-    userId,
-    fallback,
-  );
-}
 
 /** 将快照写入本地 PowerSync SQLite（保留导出以兼容旧调用） */
 export async function pushSnapshotToPowerSync(
@@ -1600,78 +1910,8 @@ export async function pushSnapshotToPowerSync(
   });
 }
 
-async function startOptionalPowerSyncChannel(userId: string): Promise<void> {
-  if (!isPowerSyncConfigured()) {
-    return;
-  }
-  try {
-    const db = getTerraPowerSyncDb();
-    const connector = new TerraSupabaseConnector();
-    await db.init();
-
-    db.registerListener({
-      statusChanged: (status) => {
-        if (activeUserId !== userId) return;
-        const downloadErr = status.dataFlowStatus?.downloadError;
-        if (downloadErr) {
-          powerSyncAuthHint = null;
-        }
-      },
-    });
-
-    await db.connect(connector);
-    await db.waitForFirstSync();
-    if (activeUserId !== userId) {
-      return;
-    }
-
-    powerSyncWatchAbort?.abort();
-    powerSyncWatchAbort = new AbortController();
-    const signal = powerSyncWatchAbort.signal;
-
-    db.onChangeWithCallback(
-      {
-        onChange: async () => {
-          if (activeUserId !== userId || pushInFlight) return;
-          const localBefore = useMockWorldStore.getState().extractSnapshot();
-          const nextSnap = await readSnapshotFromPowerSync(db, userId, localBefore);
-          if (nextSnap) {
-            const hash = computeSnapshotContentHash(nextSnap);
-            if (hash !== lastSyncedContentHash) {
-              saveSyncBackup('PowerSync 远端同步前自动备份', localBefore);
-              lastSyncedContentHash = hash;
-              isApplyingRemoteToStore = true;
-              useMockWorldStore.getState().hydrateFromSnapshot(nextSnap);
-              isApplyingRemoteToStore = false;
-            }
-          }
-        },
-      },
-      {
-        tables: [
-          'continents',
-          'course_chapters',
-          'continent_ruins',
-          'world_nodes',
-          'teleport_obelisks',
-          'homeland_buildings',
-          'homeland_links',
-          'city_bounties',
-          'habit_states',
-          'habit_logs',
-          'unlocked_blueprints',
-        ],
-        throttleMs: 250,
-        signal,
-      },
-    );
-  } catch (err) {
-    console.warn('[TerraPowerSync] Secondary channel unavailable (Supabase direct sync active):', err);
-  }
-}
-
 // ============================================================================
-// 统一自动双端同步队列 + 生命周期启动/停止 + 手动双向同步 + 一键回退
+// 双通道自动同步队列（通道 A 专注零延迟直达 + 通道 B 世界数据本地优先防覆盖）
 // ============================================================================
 
 function ensureStoreAutoPushSubscriber(): void {
@@ -1680,22 +1920,44 @@ function ensureStoreAutoPushSubscriber(): void {
   }
   storeSubscriberInitialized = true;
   useMockWorldStore.subscribe((state) => {
-    if (isApplyingRemoteToStore || !activeUserId || !initialSyncReady) {
+    if (!activeUserId || !initialSyncReady) {
       return;
     }
     const uid = activeUserId;
-    const snap = state.extractSnapshot();
-    const hash = computeSnapshotContentHash(snap);
-    if (hash === lastSyncedContentHash) {
+
+    // 1. 通道 A：专注态变化 0ms 零延迟直推（Realtime Broadcast + 300B 独立状态行）
+    if (!isApplyingRemoteFocus && !isApplyingRemoteToStore) {
+      const focusHash = computeFocusCoreHash(state.focusSession);
+      if (focusHash !== lastSyncedFocusHash) {
+        enqueueImmediateFocusPush(state.focusSession, uid);
+      }
+    }
+
+    // 2. 通道 B：世界数据变化（城邦/建筑/赏金/习惯等）独立增量推送，带本地脏修改版本锁
+    if (isApplyingRemoteToStore) {
       return;
     }
+    const snap = state.extractSnapshot();
+    const worldHash = computeSnapshotContentHash(snap);
+    if (worldHash === lastObservedWorldHash) {
+      return;
+    }
+    lastObservedWorldHash = worldHash;
+    if (worldHash === lastSyncedContentHash) {
+      return;
+    }
+
+    // 立刻递增本地脏修改版本号：阻止任何正在飞行中的云端拉取覆盖刚安放的城邦或建筑！
+    localWorldRevision += 1;
+
     if (pushDebounceTimer) {
       clearTimeout(pushDebounceTimer);
     }
     pushDebounceTimer = setTimeout(() => {
+      pushDebounceTimer = null;
       const latestSnap = useMockWorldStore.getState().extractSnapshot();
       void flushLocalPush(latestSnap, uid);
-    }, 350);
+    }, 320);
   });
 }
 
@@ -1706,7 +1968,7 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   }
 
   const hash = computeSnapshotContentHash(snapshot);
-  if (hash === lastSyncedContentHash) {
+  if (hash === lastSyncedContentHash && localWorldRevision <= lastPushedWorldRevision) {
     return;
   }
 
@@ -1716,26 +1978,27 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   }
 
   pushInFlight = true;
+  const pushingRev = localWorldRevision;
   try {
-    // 防意外覆盖校验：上传前若检测到另一端在我们离线期间已推进了云端水位线，
-    // 先将即将被覆盖的旧云端版本存入本机回退历史，确保绝不永久丢失任何一端的改动！
-    if (lastRemoteTimestamp) {
-      try {
-        const remoteTs = await fetchRemoteWatermark(client, userId);
-        if (remoteTs && remoteTs !== lastRemoteTimestamp) {
-          const remoteCheck = await pullFromSupabaseDirect(client, userId, snapshot);
-          if (remoteCheck.snapshot) {
-            saveSyncBackup('自动上传冲突保护（保留覆盖前云端版本）', remoteCheck.snapshot);
-          }
-        }
-      } catch {
-        // 忽略水位预检瞬态网络异常，继续推送本次本地修改
-      }
+    const res = await pushToSupabaseDirect(client, snapshot, userId, { incremental: true });
+    const pushedMs = parseWatermarkMs(res.syncIso);
+    lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pushedMs);
+    lastRemoteTimestamp = res.syncIso;
+
+    // 仅当推送期间没有产生更新的本地改动时才将已同步哈希推进到本次版本
+    if (localWorldRevision === pushingRev) {
+      lastSyncedContentHash = hash;
+      lastPushedWorldRevision = pushingRev;
+    } else {
+      lastPushedWorldRevision = Math.max(lastPushedWorldRevision, pushingRev);
     }
 
-    const res = await pushToSupabaseDirect(client, snapshot, userId);
-    lastSyncedContentHash = hash;
-    lastRemoteTimestamp = res.syncIso;
+    // 推送完成后通过 Realtime Broadcast 瞬时通知另一台设备拉取最新世界数据
+    broadcastLiveMessage('world_updated', {
+      deviceId: LOCAL_DEVICE_ID,
+      updatedAtMs: pushedMs,
+    });
+
     useMockWorldStore.getState().setSyncStatus({
       syncState: 'synced',
       syncChannel: formatChannelStatus(res.channelLabel),
@@ -1751,16 +2014,79 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
     });
   } finally {
     pushInFlight = false;
-    if (pendingPushSnapshot && activeUserId === userId) {
-      const queued = pendingPushSnapshot;
-      pendingPushSnapshot = null;
-      void flushLocalPush(queued, userId);
+    if (activeUserId === userId) {
+      if (pendingPushSnapshot) {
+        const queued = pendingPushSnapshot;
+        pendingPushSnapshot = null;
+        void flushLocalPush(queued, userId);
+      } else if (localWorldRevision > lastPushedWorldRevision) {
+        const latestSnap = useMockWorldStore.getState().extractSnapshot();
+        void flushLocalPush(latestSnap, userId);
+      }
     }
   }
 }
 
+/** 安全的前台恢复/跨端唤醒同步：绝不覆盖本地尚未上传的脏改动！ */
+export async function syncOnAppResume(userId: string): Promise<void> {
+  if (!userId || activeUserId !== userId || !initialSyncReady) {
+    return;
+  }
+  // 1. 专注态零延迟优先拉取（300B 独立行，带单调时间戳保护）
+  void pullFocusLiveAndApply(userId);
+
+  // 2. 世界数据：若本地有未上传改动，优先推上去；本地干净时才检查远端是否更新
+  if (hasPendingLocalWorldEdits()) {
+    const latestSnap = useMockWorldStore.getState().extractSnapshot();
+    void flushLocalPush(latestSnap, userId);
+    return;
+  }
+  await checkAndPullIfRemoteChanged(userId, '切回前台同步覆盖前备份');
+}
+
 function attachRealtimeAndPolling(client: SupabaseClient, userId: string): void {
-  // 1. 若 terra_world_snapshots 表可用，订阅 Supabase Realtime 毫秒级推送
+  // 1. 统一 Supabase Realtime Broadcast 房间（零 SQL 配置，50~150ms 跨端直达专注态与世界变更信号）
+  if (liveBroadcastChannel) {
+    void client.removeChannel(liveBroadcastChannel);
+    liveBroadcastChannel = null;
+    liveBroadcastReady = false;
+  }
+  liveBroadcastChannel = client
+    .channel(`terra-live:${userId}`, {
+      config: {
+        broadcast: { self: false },
+      },
+    })
+    .on('broadcast', { event: 'focus_state' }, (msg) => {
+      const payload = (msg as { payload?: Partial<FocusLiveEnvelope> })?.payload;
+      if (
+        !payload ||
+        typeof payload.updatedAtMs !== 'number' ||
+        !Number.isFinite(payload.updatedAtMs)
+      ) {
+        return;
+      }
+      applyIncomingFocusEnvelope({
+        v: 1,
+        updatedAtMs: payload.updatedAtMs,
+        deviceId: typeof payload.deviceId === 'string' ? payload.deviceId : '',
+        session: payload.session ?? null,
+      });
+    })
+    .on('broadcast', { event: 'world_updated' }, (msg) => {
+      const payload = (msg as { payload?: { deviceId?: string; updatedAtMs?: number } })?.payload;
+      if (payload?.deviceId === LOCAL_DEVICE_ID) {
+        return;
+      }
+      void checkAndPullIfRemoteChanged(userId, '另一端实时同步覆盖前自动备份', {
+        forceCheck: true,
+      });
+    })
+    .subscribe((status) => {
+      liveBroadcastReady = status === 'SUBSCRIBED';
+    });
+
+  // 2. 若 terra_world_snapshots 表可用，额外订阅 Postgres Changes 作为补充信号
   if (snapshotTableMode === 'available') {
     if (realtimeChannel) {
       void client.removeChannel(realtimeChannel);
@@ -1782,7 +2108,17 @@ function attachRealtimeAndPolling(client: SupabaseClient, userId: string): void 
       .subscribe();
   }
 
-  // 2. 高频轻量水位线轮询（可见时每 3.5 秒仅查 1 行 updated_at，彻底兜底移动端 WebView WebSocket 休眠）
+  // 3. 通道 A 专注态兜底轻量轮询（仅查 300B 独立行，每 2.5 秒兜底移动端 WebView WebSocket 休眠）
+  if (focusPollTimer) {
+    clearInterval(focusPollTimer);
+  }
+  focusPollTimer = setInterval(() => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void pullFocusLiveAndApply(userId);
+    }
+  }, 2_500);
+
+  // 4. 通道 B 世界数据低频水位线巡检（每 6 秒仅查 1 行 updated_at，且本地有脏改动时绝对跳过）
   if (pollTimer) {
     clearInterval(pollTimer);
   }
@@ -1790,32 +2126,34 @@ function attachRealtimeAndPolling(client: SupabaseClient, userId: string): void 
     if (typeof document === 'undefined' || document.visibilityState === 'visible') {
       void checkAndPullIfRemoteChanged(userId, '自动同步覆盖前本地备份');
     }
-  }, 3_500);
+  }, 6_000);
 
-  // 3. 回到前台 / 恢复联网瞬间拉取
+  // 5. 回到前台 / 恢复联网瞬间安全同步（本地有脏改动先上行，绝不误覆盖）
   lifecycleCleanup?.();
   if (typeof window !== 'undefined') {
     const onResumeOrOnline = () => {
       if (document.visibilityState === 'hidden') return;
-      void checkAndPullIfRemoteChanged(userId, '切回前台同步覆盖前备份');
+      void syncOnAppResume(userId);
     };
     window.addEventListener('focus', onResumeOrOnline);
     window.addEventListener('online', onResumeOrOnline);
     window.addEventListener('terra:android-resume', onResumeOrOnline);
+    window.addEventListener('terra:cloud-focus-wakeup', onResumeOrOnline);
     document.addEventListener('visibilitychange', onResumeOrOnline);
     lifecycleCleanup = () => {
       window.removeEventListener('focus', onResumeOrOnline);
       window.removeEventListener('online', onResumeOrOnline);
       window.removeEventListener('terra:android-resume', onResumeOrOnline);
+      window.removeEventListener('terra:cloud-focus-wakeup', onResumeOrOnline);
       document.removeEventListener('visibilitychange', onResumeOrOnline);
     };
   }
 }
 
 /**
- * 登录后启动统一多端实时云同步桥接：
- * - 始终无条件挂载自动上行监听，避免首次瞬态报错导致后续修改不再自动上传；
- * - 严格等待本地 Persist 水合与云端首次拉取后再放行自动上传，并在覆盖本地前自动留存历史回退点。
+ * 登录后启动统一双通道多端实时云同步桥接：
+ * - 通道 A（专注态零延迟快车道）：Realtime Broadcast + 300B 独立状态行；
+ * - 通道 B（世界数据增量并行通道）：本地脏修改版本锁 + 毫秒级水位线，杜绝覆盖刚进行的操作。
  */
 export async function startPowerSyncBridge(userId: string): Promise<void> {
   if (!isSupabaseConfigured()) {
@@ -1835,12 +2173,14 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
   initialSyncReady = false;
   powerSyncAuthHint = null;
   lastRemoteTimestamp = null;
+  lastRemoteWatermarkMs = 0;
+  localWorldRevision = 0;
+  lastPushedWorldRevision = 0;
+  lastPushedTableHashes.clear();
 
-  // 无论首次网络是否波动，先挂载本地自动推送监听器
   ensureStoreAutoPushSubscriber();
 
   try {
-    // 严格先等待本地 IndexedDB / LocalStorage 水合完成，再调用 setSyncStatus，避免未水合前触发 persist 写入
     await waitForStoreHydration();
     if (activeUserId !== userId) {
       return;
@@ -1853,7 +2193,11 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
     });
 
     const localSnapshot = useMockWorldStore.getState().extractSnapshot();
-    const pulled = await pullFromSupabaseDirect(client, userId, localSnapshot);
+    // 并行拉取世界数据与独立专注实时状态行
+    const [pulled, remoteFocusEnvelope] = await Promise.all([
+      pullFromSupabaseDirect(client, userId, localSnapshot),
+      pullFocusLiveRow(client, userId).catch(() => null),
+    ]);
 
     if (activeUserId !== userId) {
       return;
@@ -1867,31 +2211,72 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       }
 
       lastSyncedContentHash = remoteHash;
+      lastObservedWorldHash = remoteHash;
       lastRemoteTimestamp = pulled.updatedAt ?? pulled.snapshot.lastSyncedAt;
+      lastRemoteWatermarkMs = parseWatermarkMs(lastRemoteTimestamp);
+      seedTableHashesFromSnapshot(pulled.snapshot);
 
       isApplyingRemoteToStore = true;
-      useMockWorldStore.getState().hydrateFromSnapshot(pulled.snapshot);
-      isApplyingRemoteToStore = false;
+      try {
+        useMockWorldStore
+          .getState()
+          .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+      } finally {
+        isApplyingRemoteToStore = false;
+      }
+
+      // 独立初始化专注态（优先采用 __terra_focus_v1__，否则回退快照中的 activeFocusSession）
+      const fallbackFocus = pulled.snapshot.activeFocusSession ?? null;
+      const effectiveFocus = remoteFocusEnvelope ? remoteFocusEnvelope.session : fallbackFocus;
+      const effectiveFocusTs = remoteFocusEnvelope
+        ? remoteFocusEnvelope.updatedAtMs
+        : parseWatermarkMs(lastRemoteTimestamp);
+
+      lastAppliedFocusUpdatedAtMs = Math.max(lastAppliedFocusUpdatedAtMs, effectiveFocusTs);
+      lastSyncedFocusHash = computeFocusCoreHash(effectiveFocus);
+      isApplyingRemoteFocus = true;
+      try {
+        useMockWorldStore.getState().applyRemoteFocusSession(effectiveFocus);
+      } finally {
+        isApplyingRemoteFocus = false;
+      }
 
       useMockWorldStore.getState().setSyncStatus({
         syncState: 'synced',
-        syncChannel: formatChannelStatus(pulled.channelLabel),
+        syncChannel: formatChannelStatus(`${pulled.channelLabel} · 专注实时直连`),
         syncError: null,
         lastSyncedAt: lastRemoteTimestamp,
       });
     } else {
-      const pushed = await pushToSupabaseDirect(client, localSnapshot, userId);
+      const pushed = await pushToSupabaseDirect(client, localSnapshot, userId, {
+        incremental: false,
+      });
       if (activeUserId !== userId) {
         return;
       }
-      lastSyncedContentHash = computeSnapshotContentHash(
-        useMockWorldStore.getState().extractSnapshot(),
-      );
+      const latestSnap = useMockWorldStore.getState().extractSnapshot();
+      const latestHash = computeSnapshotContentHash(latestSnap);
+      lastSyncedContentHash = latestHash;
+      lastObservedWorldHash = latestHash;
       lastRemoteTimestamp = pushed.syncIso;
+      lastRemoteWatermarkMs = parseWatermarkMs(pushed.syncIso);
+      seedTableHashesFromSnapshot(latestSnap);
+
+      // 同步初始化专注实时状态行
+      const currentFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
+      const initFocusMs = Date.now();
+      lastAppliedFocusUpdatedAtMs = initFocusMs;
+      lastSyncedFocusHash = computeFocusCoreHash(currentFocus);
+      void pushFocusLiveRow(client, userId, {
+        v: 1,
+        updatedAtMs: initFocusMs,
+        deviceId: LOCAL_DEVICE_ID,
+        session: currentFocus,
+      });
 
       useMockWorldStore.getState().setSyncStatus({
         syncState: 'synced',
-        syncChannel: formatChannelStatus(pushed.channelLabel),
+        syncChannel: formatChannelStatus(`${pushed.channelLabel} · 专注实时直连`),
         syncError: null,
         lastSyncedAt: pushed.syncIso,
       });
@@ -1899,11 +2284,13 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
 
     initialSyncReady = true;
     attachRealtimeAndPolling(client, userId);
-    void startOptionalPowerSyncChannel(userId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[TerraCloudSync] Initial sync failed:', msg);
-    // 允许后续手动重试或恢复联网后自动续传，绝不卡死在僵死状态
+    const localSnap = useMockWorldStore.getState().extractSnapshot();
+    const localHash = computeSnapshotContentHash(localSnap);
+    lastObservedWorldHash = localHash;
+    lastSyncedFocusHash = computeFocusCoreHash(useMockWorldStore.getState().focusSession);
     initialSyncReady = true;
     attachRealtimeAndPolling(client, userId);
     useMockWorldStore.getState().setSyncStatus({
@@ -1937,18 +2324,23 @@ export async function syncNowWithCloud(): Promise<{
     return { ok: false, message: 'Supabase 未配置' };
   }
 
-  // 先检查是否有尚未上传的本地改动；若无本地脏改动则主动拉取云端最新
-  const snap = store.extractSnapshot();
-  const localHash = computeSnapshotContentHash(snap);
-  if (localHash !== lastSyncedContentHash) {
+  // 先同步专注实时状态
+  const focusChanged = await pullFocusLiveAndApply(uid);
+
+  // 再检查世界数据：本地有脏改动优先上传，否则主动拉取云端最新
+  if (hasPendingLocalWorldEdits()) {
+    const snap = store.extractSnapshot();
     await flushLocalPush(snap, uid);
     store.setBuildFeedback('已将本机最新修改同步至云端');
     return { ok: true, message: '已将本机最新修改同步至云端' };
   }
 
-  const changed = await checkAndPullIfRemoteChanged(uid, '顶部刷新同步前自动备份');
-  store.setBuildFeedback(changed ? '已从云端同步最新数据' : '当前已是云端最新数据');
-  return { ok: true, message: changed ? '已从云端同步最新数据' : '当前已是云端最新数据' };
+  const worldChanged = await checkAndPullIfRemoteChanged(uid, '顶部刷新同步前自动备份', {
+    forceCheck: true,
+  });
+  const anyChanged = focusChanged || worldChanged;
+  store.setBuildFeedback(anyChanged ? '已从云端同步最新数据' : '当前已是云端最新数据');
+  return { ok: true, message: anyChanged ? '已从云端同步最新数据' : '当前已是云端最新数据' };
 }
 
 /** 手动将当前设备全部本地数据强制推送到云端（推送前自动备份旧云端版本） */
@@ -1965,7 +2357,6 @@ export async function forcePushCloudSync(
     syncError: null,
   });
   try {
-    // 推送前尝试备份现有云端版本，防止误点覆盖
     try {
       const prevCloud = await pullFromSupabaseDirect(client, userId, snap);
       if (
@@ -1978,11 +2369,35 @@ export async function forcePushCloudSync(
       // 忽略读取旧云端异常
     }
 
-    const res = await pushToSupabaseDirect(client, snap, userId);
-    lastSyncedContentHash = computeSnapshotContentHash(
-      useMockWorldStore.getState().extractSnapshot(),
-    );
+    lastPushedTableHashes.clear();
+    const res = await pushToSupabaseDirect(client, snap, userId, { incremental: false });
+    const latestSnap = useMockWorldStore.getState().extractSnapshot();
+    const latestHash = computeSnapshotContentHash(latestSnap);
+    lastSyncedContentHash = latestHash;
+    lastObservedWorldHash = latestHash;
+    lastPushedWorldRevision = localWorldRevision;
     lastRemoteTimestamp = res.syncIso;
+    lastRemoteWatermarkMs = parseWatermarkMs(res.syncIso);
+    seedTableHashesFromSnapshot(latestSnap);
+
+    // 同步推送独立专注状态行并广播
+    const normalizedFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
+    const focusMs = Math.max(Date.now(), lastAppliedFocusUpdatedAtMs + 1);
+    lastAppliedFocusUpdatedAtMs = focusMs;
+    lastSyncedFocusHash = computeFocusCoreHash(normalizedFocus);
+    const focusEnv: FocusLiveEnvelope = {
+      v: 1,
+      updatedAtMs: focusMs,
+      deviceId: LOCAL_DEVICE_ID,
+      session: normalizedFocus,
+    };
+    await pushFocusLiveRow(client, userId, focusEnv);
+    broadcastLiveMessage('focus_state', { ...focusEnv });
+    broadcastLiveMessage('world_updated', {
+      deviceId: LOCAL_DEVICE_ID,
+      updatedAtMs: lastRemoteWatermarkMs,
+    });
+
     initialSyncReady = true;
     activeUserId = userId;
     ensureStoreAutoPushSubscriber();
@@ -1990,13 +2405,13 @@ export async function forcePushCloudSync(
 
     useMockWorldStore.getState().setSyncStatus({
       syncState: 'synced',
-      syncChannel: formatChannelStatus(res.channelLabel),
+      syncChannel: formatChannelStatus(`${res.channelLabel} · 专注实时直连`),
       syncError: null,
       lastSyncedAt: res.syncIso,
     });
     return {
       ok: true,
-      message: `已将本机最新全部数据上传至云端（${res.channelLabel}），另一台设备数秒内自动同步！`,
+      message: `已将本机最新全部数据上传至云端（${res.channelLabel}），另一台设备将即时同步！`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2022,7 +2437,10 @@ export async function forcePullCloudSync(
   });
   try {
     const localBefore = useMockWorldStore.getState().extractSnapshot();
-    const pulled = await pullFromSupabaseDirect(client, userId, localBefore);
+    const [pulled, remoteFocus] = await Promise.all([
+      pullFromSupabaseDirect(client, userId, localBefore),
+      pullFocusLiveRow(client, userId).catch(() => null),
+    ]);
     if (!pulled.snapshot) {
       useMockWorldStore.getState().setSyncStatus({
         syncState: 'synced',
@@ -2035,21 +2453,47 @@ export async function forcePullCloudSync(
       };
     }
 
-    if (computeSnapshotContentHash(pulled.snapshot) !== computeSnapshotContentHash(localBefore)) {
+    const remoteHash = computeSnapshotContentHash(pulled.snapshot);
+    if (remoteHash !== computeSnapshotContentHash(localBefore)) {
       saveSyncBackup('手动拉取云端前的本机版本', localBefore);
     }
 
-    lastSyncedContentHash = computeSnapshotContentHash(pulled.snapshot);
+    lastSyncedContentHash = remoteHash;
+    lastObservedWorldHash = remoteHash;
+    lastPushedWorldRevision = localWorldRevision;
     lastRemoteTimestamp = pulled.updatedAt ?? new Date().toISOString();
+    lastRemoteWatermarkMs = parseWatermarkMs(lastRemoteTimestamp);
+    seedTableHashesFromSnapshot(pulled.snapshot);
     initialSyncReady = true;
     activeUserId = userId;
+
     isApplyingRemoteToStore = true;
-    useMockWorldStore.getState().hydrateFromSnapshot(pulled.snapshot);
-    isApplyingRemoteToStore = false;
+    try {
+      useMockWorldStore
+        .getState()
+        .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+    } finally {
+      isApplyingRemoteToStore = false;
+    }
+
+    const effectiveFocus = remoteFocus
+      ? remoteFocus.session
+      : (pulled.snapshot.activeFocusSession ?? null);
+    lastAppliedFocusUpdatedAtMs = Math.max(
+      lastAppliedFocusUpdatedAtMs,
+      remoteFocus?.updatedAtMs ?? lastRemoteWatermarkMs,
+    );
+    lastSyncedFocusHash = computeFocusCoreHash(effectiveFocus);
+    isApplyingRemoteFocus = true;
+    try {
+      useMockWorldStore.getState().applyRemoteFocusSession(effectiveFocus);
+    } finally {
+      isApplyingRemoteFocus = false;
+    }
 
     useMockWorldStore.getState().setSyncStatus({
       syncState: 'synced',
-      syncChannel: formatChannelStatus(pulled.channelLabel),
+      syncChannel: formatChannelStatus(`${pulled.channelLabel} · 专注实时直连`),
       syncError: null,
       lastSyncedAt: lastRemoteTimestamp,
     });
@@ -2081,20 +2525,35 @@ export async function restoreSyncBackup(
   saveSyncBackup('执行版本回退前的当前状态', currentLocal);
 
   isApplyingRemoteToStore = true;
-  useMockWorldStore.getState().hydrateFromSnapshot(target.snapshot);
-  isApplyingRemoteToStore = false;
+  try {
+    useMockWorldStore.getState().hydrateFromSnapshot(target.snapshot, { preserveFocus: true });
+  } finally {
+    isApplyingRemoteToStore = false;
+  }
 
   const uid = userId ?? activeUserId;
   if (uid) {
     const client = getSupabaseClient();
     if (client) {
       try {
-        const res = await pushToSupabaseDirect(client, target.snapshot, uid);
-        lastSyncedContentHash = computeSnapshotContentHash(target.snapshot);
+        lastPushedTableHashes.clear();
+        const res = await pushToSupabaseDirect(client, target.snapshot, uid, {
+          incremental: false,
+        });
+        const targetHash = computeSnapshotContentHash(target.snapshot);
+        lastSyncedContentHash = targetHash;
+        lastObservedWorldHash = targetHash;
+        lastPushedWorldRevision = localWorldRevision;
         lastRemoteTimestamp = res.syncIso;
+        lastRemoteWatermarkMs = parseWatermarkMs(res.syncIso);
+        seedTableHashesFromSnapshot(target.snapshot);
+        broadcastLiveMessage('world_updated', {
+          deviceId: LOCAL_DEVICE_ID,
+          updatedAtMs: lastRemoteWatermarkMs,
+        });
         useMockWorldStore.getState().setSyncStatus({
           syncState: 'synced',
-          syncChannel: formatChannelStatus(res.channelLabel),
+          syncChannel: formatChannelStatus(`${res.channelLabel} · 专注实时直连`),
           syncError: null,
           lastSyncedAt: res.syncIso,
         });
@@ -2123,8 +2582,16 @@ export async function stopPowerSyncBridge(): Promise<void> {
   startingForUserId = null;
   initialSyncReady = false;
   lastSyncedContentHash = '';
+  lastObservedWorldHash = '';
+  localWorldRevision = 0;
+  lastPushedWorldRevision = 0;
   lastRemoteTimestamp = null;
+  lastRemoteWatermarkMs = 0;
   pendingPushSnapshot = null;
+  lastPushedTableHashes.clear();
+  lastSyncedFocusHash = '';
+  lastAppliedFocusUpdatedAtMs = 0;
+  pendingFocusEnvelope = null;
   powerSyncAuthHint = null;
 
   if (pushDebounceTimer) {
@@ -2135,10 +2602,23 @@ export async function stopPowerSyncBridge(): Promise<void> {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  if (focusPollTimer) {
+    clearInterval(focusPollTimer);
+    focusPollTimer = null;
+  }
   lifecycleCleanup?.();
   lifecycleCleanup = null;
 
   const client = getSupabaseClient();
+  if (liveBroadcastChannel && client) {
+    try {
+      await client.removeChannel(liveBroadcastChannel);
+    } catch {
+      // ignore
+    }
+    liveBroadcastChannel = null;
+    liveBroadcastReady = false;
+  }
   if (realtimeChannel && client) {
     try {
       await client.removeChannel(realtimeChannel);

@@ -1881,8 +1881,28 @@ export function SettingsModal({
                       <div className="mt-0.5 text-[10.5px] text-[#94A3B8]">
                         {guardRules.alwaysOnAndroid
                           ? '当前已开启常驻护航：切出到下方屏蔽列表中的任意软件均会弹出 10 秒呼吸遮罩'
-                          : '默认仅在进入专注模式时启动；开启此开关可立即启用后台常驻拦截'}
+                          : '默认在专注期间（含电脑端开启的跨端专注）自动布防；开启此开关可全天候拦截'}
                       </div>
+                      {(androidPerms.lastGuardDebugNote ||
+                        androidPerms.lastCloudPollStatus ||
+                        androidPerms.lastObservedPackage) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-[#7DD3FC]/85">
+                          <span>
+                            布防：{androidPerms.shieldActive ? '已激活' : '待命中'}
+                          </span>
+                          {androidPerms.lastCloudPollStatus && (
+                            <span>云端：{androidPerms.lastCloudPollStatus}</span>
+                          )}
+                          {androidPerms.lastGuardDebugNote && (
+                            <span>状态：{androidPerms.lastGuardDebugNote}</span>
+                          )}
+                          {androidPerms.lastObservedPackage && (
+                            <span className="font-mono text-[#94A3B8]">
+                              最近前景：{androidPerms.lastObservedPackage}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
