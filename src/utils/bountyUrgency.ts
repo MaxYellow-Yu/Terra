@@ -313,3 +313,112 @@ export function getCityBountyBubbleSummary(
     hasUrgent: urgentCount > 0,
   };
 }
+
+// ============================================================================
+// 赏金多日排期校验与日期辅助（严格限定在 今日 ～ 截止日期 含首尾）
+// ============================================================================
+
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function isValidYmdString(ymd: string): boolean {
+  const m = YMD_RE.exec(ymd.trim());
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(year, month - 1, day);
+  return (
+    dt.getFullYear() === year &&
+    dt.getMonth() === month - 1 &&
+    dt.getDate() === day
+  );
+}
+
+/** 提取赏金截止日期的本地自然日 YYYY-MM-DD（无截止日时返回 null） */
+export function getBountyDeadlineYmd(deadlineIso: string | null): string | null {
+  const dl = parseDeadlineToLocalDate(deadlineIso);
+  return dl ? formatYmd(dl) : null;
+}
+
+export interface BountySchedulableBounds {
+  readonly minDate: string;
+  readonly maxDate: string | null;
+  readonly canSchedule: boolean;
+  readonly reason?: string;
+}
+
+/**
+ * 计算赏金允许安排的日期区间：
+ * 严格限定在 今日（含）至 截止日期（含）之间；
+ * 若已逾期（截止日早于今日），不可新增排期；若未设置截止日，则允许今日及之后任意日期。
+ */
+export function getBountySchedulableBounds(
+  bounty: Pick<CityBounty, 'deadline'>,
+  todayYmd: string,
+): BountySchedulableBounds {
+  const maxDate = getBountyDeadlineYmd(bounty.deadline);
+  if (maxDate && maxDate < todayYmd) {
+    return {
+      minDate: todayYmd,
+      maxDate,
+      canSchedule: false,
+      reason: `该赏金已过截止日期（${maxDate}），无法安排新日期`,
+    };
+  }
+  return {
+    minDate: todayYmd,
+    maxDate,
+    canSchedule: true,
+  };
+}
+
+/** 判断指定 YYYY-MM-DD 是否位于该赏金允许安排的 [今日, 截止日] 闭区间内 */
+export function isDateSchedulableForBounty(
+  bounty: Pick<CityBounty, 'deadline'>,
+  dateYmd: string,
+  todayYmd: string,
+): boolean {
+  if (!isValidYmdString(dateYmd)) return false;
+  const bounds = getBountySchedulableBounds(bounty, todayYmd);
+  if (!bounds.canSchedule) return false;
+  if (dateYmd < bounds.minDate) return false;
+  if (bounds.maxDate && dateYmd > bounds.maxDate) return false;
+  return true;
+}
+
+/** 按自然日偏移 YYYY-MM-DD */
+export function shiftYmdDate(dateYmd: string, deltaDays: number): string {
+  const m = YMD_RE.exec(dateYmd.trim());
+  if (!m) return dateYmd;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  dt.setDate(dt.getDate() + deltaDays);
+  return formatYmd(dt);
+}
+
+const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'] as const;
+
+export function formatYmdShortLabel(dateYmd: string, todayYmd: string): string {
+  if (dateYmd === todayYmd) return '今日';
+  if (dateYmd === shiftYmdDate(todayYmd, 1)) return '明日';
+  if (dateYmd === shiftYmdDate(todayYmd, 2)) return '后天';
+  if (dateYmd === shiftYmdDate(todayYmd, -1)) return '昨日';
+  const m = YMD_RE.exec(dateYmd);
+  if (!m) return dateYmd;
+  return `${Number(m[2])}/${Number(m[3])}`;
+}
+
+export function formatYmdFriendlyHeader(dateYmd: string, todayYmd: string): string {
+  const m = YMD_RE.exec(dateYmd);
+  if (!m) return dateYmd;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const wd = WEEKDAY_CN[dt.getDay()] ?? '';
+  const rel =
+    dateYmd === todayYmd
+      ? '今日 · '
+      : dateYmd === shiftYmdDate(todayYmd, 1)
+        ? '明日 · '
+        : dateYmd === shiftYmdDate(todayYmd, -1)
+          ? '昨日 · '
+          : '';
+  return `${rel}${Number(m[2])}月${Number(m[3])}日 周${wd}`;
+}

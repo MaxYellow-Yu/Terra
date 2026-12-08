@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   Calendar,
+  CalendarDays,
   Castle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   FileText,
@@ -17,6 +20,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { getLocalDateString } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
   BOUNTY_DIFFICULTY_META,
@@ -27,8 +31,11 @@ import {
   type WorldNodeType,
 } from '@/types/world';
 import {
+  formatYmdFriendlyHeader,
+  formatYmdShortLabel,
   getStudyPlanProgress,
   isValidBountyRecord,
+  shiftYmdDate,
   sortBountiesByUrgency,
 } from '@/utils/bountyUrgency';
 
@@ -67,15 +74,31 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
+  const startCustomSubtaskFocusSession = useWorldStore(
+    (s) => s.startCustomSubtaskFocusSession,
+  );
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
   const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
   const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
   const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
   const claimBountyLoot = useWorldStore((s) => s.claimBountyLoot);
   const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
+  const openBountyPlanner = useWorldStore((s) => s.openBountyPlanner);
 
+  const todayYmd = getLocalDateString();
+  const [scopeMode, setScopeMode] = useState<'day' | 'all'>('day');
+  const [selectedDateYmd, setSelectedDateYmd] = useState<string>(todayYmd);
   const [filter, setFilter] = useState<'active' | 'urgent' | 'completed'>('active');
   const [kindFilter, setKindFilter] = useState<'all' | BountyKind>('all');
+
+  // 每次打开赏金界面默认切回「当日安排的赏金任务」
+  useEffect(() => {
+    if (open) {
+      setScopeMode('day');
+      setSelectedDateYmd(getLocalDateString());
+      setFilter('active');
+    }
+  }, [open]);
 
   const activeContinents = useMemo(
     () => continents.filter((c) => !c.isDeleted),
@@ -109,13 +132,43 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
     return sortBountiesByUrgency(validBounties);
   }, [bounties, activeContinentIds, activeNodeIds, activeChapterIds]);
 
+  // 汇总每个日期的待办赏金数量（用于快速日期胶囊展示）
+  const scheduledActiveCountByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of sorted) {
+      if (item.bounty.status !== 'active') continue;
+      for (const d of item.bounty.scheduledDates ?? []) {
+        map.set(d, (map.get(d) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [sorted]);
+
+  // 快捷日期胶囊：今日、明日、后天 + 后续已有排期的最近 5 个日期
+  const quickDateChips = useMemo(() => {
+    const base = [todayYmd, shiftYmdDate(todayYmd, 1), shiftYmdDate(todayYmd, 2)];
+    const extra = Array.from(scheduledActiveCountByDate.keys())
+      .filter((d) => d > base[2]!)
+      .sort()
+      .slice(0, 5);
+    return [...base, ...extra];
+  }, [todayYmd, scheduledActiveCountByDate]);
+
   if (!open) {
     return null;
   }
 
-  const activeList = sorted.filter((item) => item.bounty.status === 'active');
+  const scopedSorted =
+    scopeMode === 'day'
+      ? sorted.filter((item) => item.bounty.scheduledDates?.includes(selectedDateYmd))
+      : sorted;
+
+  const activeList = scopedSorted.filter((item) => item.bounty.status === 'active');
   const urgentList = activeList.filter((item) => item.isUrgent);
-  const completedList = sorted.filter((item) => item.bounty.status === 'completed');
+  const completedList = scopedSorted.filter((item) => item.bounty.status === 'completed');
+
+  const todayActiveCount = scheduledActiveCountByDate.get(todayYmd) ?? 0;
+  const allActiveCount = sorted.filter((item) => item.bounty.status === 'active').length;
 
   const visibleItems = (
     filter === 'urgent'
@@ -184,6 +237,17 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
               type="button"
               onClick={() => {
                 onClose();
+                openBountyPlanner();
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/16 px-2.5 py-1.5 text-[11px] font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/28"
+            >
+              <CalendarDays className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <span>日程司</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
                 openBountyGuild();
               }}
               className="inline-flex items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30"
@@ -202,8 +266,138 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
           </div>
         </header>
 
-        {/* 统计概览 + 类型筛选栏 */}
+        {/* 查看视角切换（默认当日安排 / 任意一天 / 全部赏金任务） + 统计概览 + 类型筛选栏 */}
         <div className="space-y-2.5 border-b border-[#F4EFE6]/10 bg-[#080D1A]/75 px-4 py-3 sm:px-5">
+          {/* 视角切换栏：按日安排 vs 全部赏金 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl border border-[#F4EFE6]/14 bg-[#0D1528] p-0.5">
+              <button
+                type="button"
+                onClick={() => setScopeMode('day')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                  scopeMode === 'day'
+                    ? 'bg-[#38BDF8] text-[#070B16]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                <span>按日安排</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                    scopeMode === 'day'
+                      ? 'bg-[#070B16]/20 text-[#070B16]'
+                      : 'bg-[#F4EFE6]/10 text-[#CBD5E1]'
+                  }`}
+                >
+                  {selectedDateYmd === todayYmd
+                    ? `今日 ${todayActiveCount}`
+                    : activeList.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMode('all')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                  scopeMode === 'all'
+                    ? 'bg-[#F59E0B] text-[#070B16]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <ScrollText className="h-3.5 w-3.5" />
+                <span>全部赏金任务</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                    scopeMode === 'all'
+                      ? 'bg-[#070B16]/20 text-[#070B16]'
+                      : 'bg-[#F4EFE6]/10 text-[#CBD5E1]'
+                  }`}
+                >
+                  {allActiveCount}
+                </span>
+              </button>
+            </div>
+
+            {scopeMode === 'day' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDateYmd(shiftYmdDate(selectedDateYmd, -1))}
+                  aria-label="前一天"
+                  className="rounded-lg border border-[#F4EFE6]/14 bg-[#10182B] p-1.5 text-[#CBD5E1] transition hover:bg-[#1A2540] hover:text-white"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <label className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#38BDF8]/35 bg-[#0F1B33] px-2.5 py-1 text-[11px] font-semibold text-[#E0F2FE]">
+                  <Calendar className="h-3 w-3 text-[#38BDF8]" />
+                  <span>{formatYmdFriendlyHeader(selectedDateYmd, todayYmd)}</span>
+                  <input
+                    type="date"
+                    value={selectedDateYmd}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setSelectedDateYmd(e.target.value);
+                      }
+                    }}
+                    aria-label="选择查看日期"
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDateYmd(shiftYmdDate(selectedDateYmd, 1))}
+                  aria-label="后一天"
+                  className="rounded-lg border border-[#F4EFE6]/14 bg-[#10182B] p-1.5 text-[#CBD5E1] transition hover:bg-[#1A2540] hover:text-white"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                {selectedDateYmd !== todayYmd && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDateYmd(todayYmd)}
+                    className="rounded-lg bg-[#38BDF8]/18 px-2 py-1 text-[10.5px] font-semibold text-[#BAE6FD] hover:bg-[#38BDF8]/30"
+                  >
+                    回今日
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 按日视角快捷日期胶囊 */}
+          {scopeMode === 'day' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {quickDateChips.map((d) => {
+                const cnt = scheduledActiveCountByDate.get(d) ?? 0;
+                const active = d === selectedDateYmd;
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setSelectedDateYmd(d)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
+                      active
+                        ? 'bg-[#38BDF8]/24 text-[#E0F2FE] ring-1 ring-[#38BDF8]/50'
+                        : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <span>{formatYmdShortLabel(d, todayYmd)}</span>
+                    {cnt > 0 && (
+                      <span
+                        className={`rounded-full px-1 font-mono text-[9.5px] ${
+                          active
+                            ? 'bg-[#38BDF8]/35 text-white'
+                            : 'bg-[#F59E0B]/20 text-[#FDE68A]'
+                        }`}
+                      >
+                        {cnt}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
@@ -234,7 +428,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
             >
               <span className="flex items-center gap-1 text-[10.5px] font-medium text-[#FDE68A]/85">
                 <Clock className="h-3 w-3 text-[#F59E0B]" />
-                全部待办
+                {scopeMode === 'day' ? '当日待办' : '全部待办'}
               </span>
               <span className="mt-0.5 font-mono text-lg font-bold text-[#FEF3C7]">
                 {activeList.length}
@@ -289,11 +483,46 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
         <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-5">
           {visibleItems.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[#F4EFE6]/16 bg-[#0F1729]/60 px-4 py-10 text-center text-xs text-[#94A3B8]">
-              {filter === 'urgent'
-                ? '太棒了！当前没有任何已过紧急日期的紧急赏金任务。'
-                : filter === 'completed'
-                  ? '暂无已完成的赏金任务。'
-                  : '暂无待办赏金任务，可点击右上角「悬赏公会」发布新任务。'}
+              {scopeMode === 'day' ? (
+                <div className="space-y-3">
+                  <div>
+                    {formatYmdFriendlyHeader(selectedDateYmd, todayYmd)} 暂未安排
+                    {filter === 'urgent'
+                      ? '紧急'
+                      : filter === 'completed'
+                        ? '已完成'
+                        : '待办'}
+                    赏金任务。
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        openBountyPlanner();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#38BDF8] px-3 py-1.5 text-[11px] font-semibold text-[#070B16] transition hover:bg-[#7DD3FC]"
+                    >
+                      <CalendarDays className="h-3.5 w-3.5" />
+                      前往星历日程司排期
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScopeMode('all')}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/16 px-3 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/28"
+                    >
+                      <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+                      查看全部赏金任务 ({allActiveCount})
+                    </button>
+                  </div>
+                </div>
+              ) : filter === 'urgent' ? (
+                '太棒了！当前没有任何已过紧急日期的紧急赏金任务。'
+              ) : filter === 'completed' ? (
+                '暂无已完成的赏金任务。'
+              ) : (
+                '暂无待办赏金任务，可点击右上角「悬赏公会」发布新任务。'
+              )}
             </div>
           ) : (
             visibleItems.map((entry) => {
@@ -496,9 +725,44 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                                 {sub.title}
                               </span>
                             </button>
+                            {!isCompleted && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  startCustomSubtaskFocusSession(bounty.id, sub.id);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#FEF3C7] ring-1 ring-[#F59E0B]/40 hover:bg-[#F59E0B]/32"
+                              >
+                                <Flame className="h-2.5 w-2.5 text-[#F59E0B]" />
+                                专注
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {/* 排期日期胶囊展示 */}
+                  {bounty.scheduledDates && bounty.scheduledDates.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-[#7DD3FC]">
+                        <CalendarDays className="h-3 w-3" />
+                        排期：
+                      </span>
+                      {bounty.scheduledDates.map((d) => (
+                        <span
+                          key={d}
+                          className={`rounded-md px-1.5 py-0.5 font-mono font-medium ${
+                            d === todayYmd
+                              ? 'bg-[#38BDF8]/25 text-[#E0F2FE]'
+                              : 'bg-[#F59E0B]/16 text-[#FDE68A]'
+                          }`}
+                        >
+                          {formatYmdShortLabel(d, todayYmd)}
+                        </span>
+                      ))}
                     </div>
                   )}
 

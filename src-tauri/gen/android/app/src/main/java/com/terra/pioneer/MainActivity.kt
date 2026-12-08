@@ -80,6 +80,8 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    // 第一时间通知护航服务 Terra 已处于前台：立刻撤掉任何残留/排队中的呼吸遮罩，杜绝切回 Terra 后误弹
+    com.terra.pioneer.focusguard.FocusGuardForegroundService.onTerraForegroundChanged(true)
     if (::guardBridge.isInitialized) {
       guardBridge.reapplyKeepScreenOnIfNeeded()
     }
@@ -92,7 +94,13 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onPause() {
+    com.terra.pioneer.focusguard.FocusGuardForegroundService.onTerraForegroundChanged(false)
+    super.onPause()
+  }
+
   override fun onDestroy() {
+    com.terra.pioneer.focusguard.FocusGuardForegroundService.onTerraForegroundChanged(false)
     if (::guardBridge.isInitialized) {
       guardBridge.dispose()
     }

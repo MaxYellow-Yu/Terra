@@ -18,6 +18,8 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
@@ -63,20 +65,25 @@ class FocusGuardForegroundService : Service() {
         private const val NOTIFICATION_ID = 20261
         private const val WAKEUP_NOTIFICATION_ID = 20262
         private const val INTERCEPT_FALLBACK_NOTIFICATION_ID = 20263
-        private const val POLL_INTERVAL_MS = 500L
+        private const val POLL_INTERVAL_MS = 450L
         private const val CLOUD_POLL_INTERVAL_MS = 3_000L
         private const val COOLDOWN_MS = 5 * 60 * 1000L
         private const val MAX_REMOTE_FOCUS_AGE_MS = 24 * 60 * 60 * 1000L
+        private const val RETURN_GRACE_MS = 3_000L
+        private const val RESUME_GRACE_MS = 2_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
 
         const val ACTION_START = "com.terra.pioneer.focusguard.START"
         const val ACTION_UPDATE = "com.terra.pioneer.focusguard.UPDATE"
         const val ACTION_STOP_LOCAL = "com.terra.pioneer.focusguard.STOP_LOCAL"
         const val ACTION_SYNC_CLOUD_CONFIG = "com.terra.pioneer.focusguard.SYNC_CLOUD_CONFIG"
         const val ACTION_STOP_ALL = "com.terra.pioneer.focusguard.STOP_ALL"
+        const val ACTION_ACCESSIBILITY_WAKE = "com.terra.pioneer.focusguard.ACCESSIBILITY_WAKE"
 
         const val EXTRA_ANCHOR_TITLE = "anchor_title"
         const val EXTRA_BLOCKED_PACKAGES = "blocked_packages"
         const val EXTRA_FROM_CLOUD_WAKEUP = "terra_from_cloud_wakeup"
+        const val EXTRA_REALTIME_PACKAGE = "terra_realtime_package"
 
         private const val KEY_BLOCKED_PKGS = "blocked_packages_json"
         private const val KEY_GUARD_ENABLED = "guard_enabled"
@@ -129,7 +136,86 @@ class FocusGuardForegroundService : Service() {
         var lastGuardDebugNote: String = "待命中"
             private set
 
+        @Volatile
+        var isTerraInForeground: Boolean = false
+            private set
+
+        @Volatile
+        private var activeInstance: FocusGuardForegroundService? = null
+
         private val cooldownMap = ConcurrentHashMap<String, Long>()
+
+        /** 不会替代真正前台 App 的系统瞬态层（输入法、通知栏、权限弹窗、管家进程等） */
+        fun isTransientOverlayOrIme(pkg: String): Boolean {
+            val lower = pkg.lowercase(Locale.US)
+            return lower == "android" ||
+                lower == "com.android.systemui" ||
+                lower == "com.huawei.systemmanager" ||
+                lower == "com.huawei.powergenie" ||
+                lower == "com.android.permissioncontroller" ||
+                lower == "com.google.android.permissioncontroller" ||
+                lower.contains("inputmethod") ||
+                lower.contains(".ime") ||
+                lower.contains("keyguard") ||
+                lower.contains("spellchecker")
+        }
+
+        /** 真正的桌面 Launcher（用户按 Home 返回桌面时应重置触发锁） */
+        fun isLauncherPackage(pkg: String): Boolean {
+            val lower = pkg.lowercase(Locale.US)
+            return lower == "com.ohos.sceneboard" ||
+                lower == "com.huawei.android.launcher" ||
+                lower.contains("launcher")
+        }
+
+        /** 由 MainActivity.onResume / onPause 同步调用，提供 100% 精确的进程内前台状态 */
+        fun onTerraForegroundChanged(inForeground: Boolean) {
+            isTerraInForeground = inForeground
+            val svc = activeInstance ?: return
+            if (inForeground) {
+                svc.handleTerraEnteredForeground()
+            } else {
+                svc.scheduleBurstChecks(longArrayOf(250L, 750L, 1_500L))
+            }
+        }
+
+        /** 由 TerraGuardAccessibilityService 在窗口包名变更瞬间（0ms 延迟）调用 */
+        fun onRealtimePackageEvent(context: Context, pkg: String) {
+            lastObservedPackage = pkg
+            val appCtx = context.applicationContext
+            val svc = activeInstance
+            if (pkg == appCtx.packageName || isLauncherPackage(pkg)) {
+                svc?.handleReturnToSafeApp(pkg)
+                return
+            }
+            if (svc != null) {
+                svc.evaluatePackageFromRealtime(pkg)
+                return
+            }
+            // 服务意外被系统杀掉时，若持久化配置显示当前正在布防且打开了干扰软件，立刻拉起服务并拦截！
+            val p = prefs(appCtx)
+            val guardEnabled = p.getBoolean(KEY_GUARD_ENABLED, true)
+            val shieldShouldBeActive = guardEnabled && (
+                p.getBoolean(KEY_LOCAL_FOCUS, false) ||
+                    p.getBoolean(KEY_REMOTE_FOCUS, false) ||
+                    p.getBoolean(KEY_ALWAYS_ON, false)
+                )
+            if (shieldShouldBeActive && loadBlockedPackages(appCtx).contains(pkg)) {
+                val intent = Intent(appCtx, FocusGuardForegroundService::class.java).apply {
+                    action = ACTION_ACCESSIBILITY_WAKE
+                    putExtra(EXTRA_REALTIME_PACKAGE, pkg)
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        appCtx.startForegroundService(intent)
+                    } else {
+                        appCtx.startService(intent)
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to wake guard service from accessibility", t)
+                }
+            }
+        }
 
         private fun prefs(context: Context): SharedPreferences =
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -285,11 +371,13 @@ class FocusGuardForegroundService : Service() {
         }
     }
 
-    private var scheduler: ScheduledExecutorService? = null
+    private var pollThread: HandlerThread? = null
+    private var pollHandler: Handler? = null
     private var cloudScheduler: ScheduledExecutorService? = null
-    private var pollTask: ScheduledFuture<*>? = null
     private var cloudTask: ScheduledFuture<*>? = null
     private var overlayController: BreathingOverlayController? = null
+    private var screenOnWakeLock: PowerManager.WakeLock? = null
+    private var lastWakeLockRenewElapsedMs: Long = 0L
 
     @Volatile
     private var lastTriggeredPackage: String? = null
@@ -300,16 +388,39 @@ class FocusGuardForegroundService : Service() {
     @Volatile
     private var lastNotificationText: String = ""
 
+    @Volatile
+    private var suppressUntilElapsedMs: Long = 0L
+
+    private val burstToken = Any()
+    private val periodicPollRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            try {
+                syncWakeLockState()
+                inspectForegroundApp()
+            } catch (t: Throwable) {
+                Log.w(TAG, "inspectForegroundApp error", t)
+            } finally {
+                if (isRunning) {
+                    pollHandler?.postDelayed(this, POLL_INTERVAL_MS)
+                }
+            }
+        }
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    // 锁屏后清理残留悬浮窗与触发标记，确保解锁直入娱乐软件时能第一时间重新拦截
+                    // 锁屏立刻释放亮屏保活锁、取消排队任务并清理残留悬浮窗与触发标记
+                    releaseWakeLock()
+                    pollHandler?.removeCallbacksAndMessages(burstToken)
                     lastTriggeredPackage = null
                     overlayController?.dismiss()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    lastTriggeredPackage = null
+                    syncWakeLockState()
+                    // 若 Terra 已在前台，仅同步云端状态，绝不重置触发态或误触发遮罩
                     cloudScheduler?.execute {
                         try {
                             pollRemoteFocusFromSupabase()
@@ -317,12 +428,16 @@ class FocusGuardForegroundService : Service() {
                             Log.w(TAG, "Wake cloud poll error", t)
                         }
                     }
-                    scheduler?.execute {
-                        try {
-                            inspectForegroundApp()
-                        } catch (_: Throwable) {
-                        }
+                    if (isTerraInForeground) {
+                        overlayController?.dismiss()
+                        lastTriggeredPackage = null
+                        return
                     }
+                    // 仅在遮罩尚未展示时清除触发标记，并用合并后的快速突发巡检覆盖解锁→点开 QQ 的前 3.5 秒
+                    if (overlayController?.isActuallyShowing() != true) {
+                        lastTriggeredPackage = null
+                    }
+                    scheduleBurstChecks(longArrayOf(150L, 600L, 1_200L, 2_200L, 3_500L))
                 }
             }
         }
@@ -330,10 +445,13 @@ class FocusGuardForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         overlayController = BreathingOverlayController(applicationContext)
-        scheduler = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "terra-focus-guard-poller").apply { isDaemon = true }
+        pollThread = HandlerThread("terra-focus-guard-poller").apply {
+            isDaemon = true
+            start()
         }
+        pollHandler = Handler(pollThread!!.looper)
         cloudScheduler = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "terra-cloud-focus-watcher").apply { isDaemon = true }
         }
@@ -367,9 +485,22 @@ class FocusGuardForegroundService : Service() {
                 lastTriggeredPackage = null
                 if (!isShieldActive) {
                     overlayController?.dismiss()
+                    releaseWakeLock()
                 }
                 promoteOrUpdateForeground()
                 startLoops()
+                syncWakeLockState()
+                return START_STICKY
+            }
+            ACTION_ACCESSIBILITY_WAKE -> {
+                reloadPersistedState()
+                promoteOrUpdateForeground()
+                startLoops()
+                syncWakeLockState()
+                val realtimePkg = intent.getStringExtra(EXTRA_REALTIME_PACKAGE)
+                if (!realtimePkg.isNullOrBlank()) {
+                    evaluatePackageFromRealtime(realtimePkg)
+                }
                 return START_STICKY
             }
             ACTION_START, ACTION_UPDATE, ACTION_SYNC_CLOUD_CONFIG, null -> {
@@ -378,8 +509,12 @@ class FocusGuardForegroundService : Service() {
                     cooldownMap.clear()
                     lastTriggeredPackage = null
                 }
+                if (isTerraInForeground) {
+                    overlayController?.dismiss()
+                }
                 promoteOrUpdateForeground()
                 startLoops()
+                syncWakeLockState()
                 if (intent?.action == ACTION_SYNC_CLOUD_CONFIG || intent == null) {
                     cloudScheduler?.execute {
                         try {
@@ -428,13 +563,21 @@ class FocusGuardForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Throwable) {
         }
         stopGuardingInternal()
-        scheduler?.shutdownNow()
-        scheduler = null
+        pollHandler?.removeCallbacksAndMessages(null)
+        pollHandler = null
+        try {
+            pollThread?.quitSafely()
+        } catch (_: Throwable) {
+        }
+        pollThread = null
         cloudScheduler?.shutdownNow()
         cloudScheduler = null
         super.onDestroy()
@@ -506,20 +649,9 @@ class FocusGuardForegroundService : Service() {
 
     private fun startLoops() {
         isRunning = true
-        if (pollTask == null || pollTask?.isCancelled == true || pollTask?.isDone == true) {
-            pollTask = scheduler?.scheduleWithFixedDelay(
-                {
-                    if (!isRunning) return@scheduleWithFixedDelay
-                    try {
-                        inspectForegroundApp()
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "inspectForegroundApp error", t)
-                    }
-                },
-                200L,
-                POLL_INTERVAL_MS,
-                TimeUnit.MILLISECONDS,
-            )
+        pollHandler?.let { handler ->
+            handler.removeCallbacks(periodicPollRunnable)
+            handler.postDelayed(periodicPollRunnable, 200L)
         }
         if (cloudTask == null || cloudTask?.isCancelled == true || cloudTask?.isDone == true) {
             cloudTask = cloudScheduler?.scheduleWithFixedDelay(
@@ -538,13 +670,115 @@ class FocusGuardForegroundService : Service() {
         }
     }
 
+    private fun handleTerraEnteredForeground() {
+        suppressUntilElapsedMs = SystemClock.elapsedRealtime() + RESUME_GRACE_MS
+        lastTriggeredPackage = null
+        lastKnownForegroundPkg = packageName
+        lastObservedPackage = packageName
+        pollHandler?.removeCallbacksAndMessages(burstToken)
+        overlayController?.dismiss()
+        syncWakeLockState()
+    }
+
+    private fun handleReturnToSafeApp(pkg: String) {
+        lastTriggeredPackage = null
+        lastKnownForegroundPkg = pkg
+        lastObservedPackage = pkg
+        if (pkg == packageName) {
+            suppressUntilElapsedMs = maxOf(
+                suppressUntilElapsedMs,
+                SystemClock.elapsedRealtime() + RESUME_GRACE_MS,
+            )
+        }
+        overlayController?.dismiss()
+    }
+
+    private fun evaluatePackageFromRealtime(pkg: String) {
+        pollHandler?.post {
+            if (!isRunning || !isShieldActive) return@post
+            try {
+                syncWakeLockState()
+                evaluateForegroundPackage(pkg, fromAccessibility = true)
+            } catch (t: Throwable) {
+                Log.w(TAG, "evaluatePackageFromRealtime error", t)
+            }
+        }
+    }
+
+    private fun scheduleBurstChecks(delaysMs: LongArray) {
+        val handler = pollHandler ?: return
+        if (!isRunning) return
+        // 合并重复亮屏/解锁广播，避免解冻瞬间并发堆积多次巡检
+        handler.removeCallbacksAndMessages(burstToken)
+        val nowUptime = SystemClock.uptimeMillis()
+        for (delay in delaysMs) {
+            handler.postAtTime(
+                {
+                    if (!isRunning) return@postAtTime
+                    try {
+                        inspectForegroundApp()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Burst inspectForegroundApp error", t)
+                    }
+                },
+                burstToken,
+                nowUptime + delay,
+            )
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isInteractive
+    }
+
+    /**
+     * 仅在「正在布防 + 屏幕处于点亮状态」时持有轻量 PARTIAL_WAKE_LOCK，锁屏瞬间立即释放：
+     * - 亮屏时 CPU 本就唤醒，几乎 0 额外耗电；
+     * - 能有效阻止华为 HarmonyOS / EMUI PowerGenie 在用户使用手机期间冻结后台护航进程。
+     */
+    private fun syncWakeLockState() {
+        val shouldHold = isRunning && isShieldActive && isScreenInteractive()
+        if (!shouldHold) {
+            releaseWakeLock()
+            return
+        }
+        try {
+            val now = SystemClock.elapsedRealtime()
+            val wl = screenOnWakeLock ?: run {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "terra:focus_guard_active").apply {
+                    setReferenceCounted(false)
+                }.also { screenOnWakeLock = it }
+            }
+            if (!wl.isHeld || (now - lastWakeLockRenewElapsedMs) > 10 * 60 * 1000L) {
+                wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+                lastWakeLockRenewElapsedMs = now
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "syncWakeLockState warning", t)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            screenOnWakeLock?.let { wl ->
+                if (wl.isHeld) {
+                    wl.release()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun stopGuardingInternal() {
         isRunning = false
         isShieldActive = false
-        pollTask?.cancel(true)
-        pollTask = null
+        pollHandler?.removeCallbacks(periodicPollRunnable)
+        pollHandler?.removeCallbacksAndMessages(burstToken)
         cloudTask?.cancel(true)
         cloudTask = null
+        releaseWakeLock()
         lastTriggeredPackage = null
         cooldownMap.clear()
         overlayController?.dismiss()
@@ -670,6 +904,7 @@ class FocusGuardForegroundService : Service() {
                 .putString(KEY_REMOTE_STARTED_AT, remoteStartedAt)
                 .apply()
             reloadPersistedState()
+            syncWakeLockState()
             updateNotificationIfChanged()
 
             // 新的一轮电脑端专注：只在首次发现该 startedAt 时执行自动唤起，避免反复打扰
@@ -680,7 +915,7 @@ class FocusGuardForegroundService : Service() {
                 Log.i(TAG, "Detected PC active focus session: '$cleanAnchor' ($remoteStartedAt)")
                 showRemoteFocusWakeupNotification(cleanAnchor)
                 val currentTop = resolveCurrentForegroundPackage()
-                if (currentTop != packageName && hasOverlayPermission() && !isDeviceLocked()) {
+                if (!isTerraInForeground && currentTop != packageName && hasOverlayPermission() && !isDeviceLocked()) {
                     bringTerraToFront(fromCloudWakeup = true)
                 }
             }
@@ -692,6 +927,7 @@ class FocusGuardForegroundService : Service() {
                 .apply()
             cancelWakeupNotification()
             reloadPersistedState()
+            syncWakeLockState()
             if (!isShieldActive) {
                 overlayController?.dismiss()
             }
@@ -781,6 +1017,19 @@ class FocusGuardForegroundService : Service() {
 
     private fun inspectForegroundApp() {
         if (!isShieldActive) {
+            if (overlayController?.isActuallyShowing() == true) {
+                overlayController?.dismiss()
+            }
+            return
+        }
+        // 最高优先级真理源：只要 Terra Activity 本身正在前台，立刻撤掉遮罩并严禁触发，彻底杜绝 UsageStats 滞后在 Terra 内误弹！
+        if (isTerraInForeground) {
+            lastTriggeredPackage = null
+            lastObservedPackage = packageName
+            lastKnownForegroundPkg = packageName
+            if (overlayController?.isActuallyShowing() == true) {
+                overlayController?.dismiss()
+            }
             return
         }
         if (isDeviceLocked()) {
@@ -790,15 +1039,50 @@ class FocusGuardForegroundService : Service() {
             }
             return
         }
+
+        // 若无障碍服务已连接且刚刚上报过新鲜前台窗口（<= 2.5 秒），优先采用 0ms 实时真相，避免 UsageStats 滞后
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val a11yPkg = TerraGuardAccessibilityService.lastEventPackage
+        val a11yAgeMs = nowElapsed - TerraGuardAccessibilityService.lastEventElapsedMs
+        if (TerraGuardAccessibilityService.isConnected && !a11yPkg.isNullOrBlank() && a11yAgeMs in 0L..2_500L) {
+            evaluateForegroundPackage(a11yPkg, fromAccessibility = true)
+            return
+        }
+
         if (!hasUsageStatsPermission()) {
-            lastGuardDebugNote = "缺少「使用情况访问权限」"
+            if (!TerraGuardAccessibilityService.isConnected) {
+                lastGuardDebugNote = "缺少「使用情况访问权限」或「无障碍」"
+            }
             return
         }
 
         val topPackage = resolveCurrentForegroundPackage() ?: return
+        evaluateForegroundPackage(topPackage, fromAccessibility = false)
+    }
+
+    private fun evaluateForegroundPackage(topPackage: String, fromAccessibility: Boolean) {
+        if (!isShieldActive) {
+            return
+        }
+        if (isTerraInForeground) {
+            lastTriggeredPackage = null
+            lastObservedPackage = packageName
+            if (overlayController?.isActuallyShowing() == true) {
+                overlayController?.dismiss()
+            }
+            return
+        }
+        if (isDeviceLocked()) {
+            lastTriggeredPackage = null
+            if (overlayController?.isActuallyShowing() == true) {
+                overlayController?.dismiss()
+            }
+            return
+        }
+
         lastObservedPackage = topPackage
 
-        // 若呼吸遮罩当前正在展示，检查用户是否已按 Home 回到桌面或切回 Terra，若是则自动收起
+        // 若呼吸遮罩当前正在展示（或已排队挂载），检查用户是否已切回桌面或 Terra，若是则自动收起
         if (overlayController?.isActuallyShowing() == true) {
             if (topPackage == packageName || isLauncherPackage(topPackage)) {
                 overlayController?.dismiss()
@@ -810,6 +1094,12 @@ class FocusGuardForegroundService : Service() {
         // 回到拓荒本体或系统桌面时，重置上次触发标记，确保再次点开娱乐软件立刻拦截
         if (topPackage == packageName || isLauncherPackage(topPackage)) {
             lastTriggeredPackage = null
+            return
+        }
+
+        // 点击「回到工作台」或刚切回 Terra 后的宽限期内，屏蔽滞后的 UsageStats 旧事件，防止连续误弹
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!fromAccessibility && nowElapsed < suppressUntilElapsedMs) {
             return
         }
 
@@ -841,14 +1131,17 @@ class FocusGuardForegroundService : Service() {
             return
         }
 
+        val sourceTag = if (fromAccessibility) "无障碍极速" else "使用情况"
         lastTriggeredPackage = topPackage
-        lastGuardDebugNote = "已拦截 $friendlyName ($topPackage)"
-        Log.i(TAG, "Intercepted blocked package: $topPackage ($friendlyName)")
+        lastGuardDebugNote = "已拦截 $friendlyName ($sourceTag)"
+        Log.i(TAG, "Intercepted blocked package ($sourceTag): $topPackage ($friendlyName)")
 
         overlayController?.show(
             anchorTitle = currentAnchorTitle,
             targetLabel = friendlyName,
             onReturnToWorkbench = {
+                // 给予 3 秒切回宽限期，避免在 MainActivity 完成恢复且 UsageEvents 刷新前再次读取到旧的干扰包名
+                suppressUntilElapsedMs = SystemClock.elapsedRealtime() + RETURN_GRACE_MS
                 lastTriggeredPackage = null
                 bringTerraToFront(fromCloudWakeup = false)
             },
@@ -861,30 +1154,43 @@ class FocusGuardForegroundService : Service() {
                 lastGuardDebugNote = "悬浮窗拉起受阻（已回退通知提醒 $friendlyName）"
                 showInterceptFallbackNotification(friendlyName)
             },
+            shouldAbortBeforeAttach = {
+                isTerraInForeground || !isShieldActive || isDeviceLocked()
+            },
         )
     }
 
     /**
      * 精准解析当前前台包名（彻底修复多 Activity 应用内部跳转 & 长停留盲区，深度适配 HarmonyOS / Android 12+）：
-     * 1. 查询 180 秒窗口内的 UsageEvents，按 `packageName/className` 粒度维护当前活跃 Activity 集合，
-     *    彻底避免 B站/抖音/微信 内切页面时旧 Activity 的 ACTIVITY_STOPPED 晚到 500ms 误将整个 App 判为后台；
+     * 1. 查询 300 秒窗口内的 UsageEvents，按 `packageName/className` 粒度维护当前活跃 Activity 集合，
+     *    彻底避免 B站/抖音/微信/QQ 内切页面时旧 Activity 的 ACTIVITY_STOPPED 晚到 500ms 误将整个 App 判为后台；
      * 2. 严格剔除输入法/SystemUI/权限弹窗等瞬态系统覆层（避免掩盖真正的前台干扰应用），同时保留桌面 Launcher 切换；
-     * 3. 超过 180 秒无新切换事件时，使用 24 小时 `INTERVAL_DAILY` UsageStats 与内存记忆双重兜底（修复 3 分钟短窗口返回空数组的系统坑）。
+     * 3. 锁屏后再解锁若无新 RESUMED 事件，不盲目回退到 24h 旧记录误判，避免锁屏前的旧应用记录污染当前前台。
      */
     private fun resolveCurrentForegroundPackage(): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return lastKnownForegroundPkg
         val now = System.currentTimeMillis()
 
-        val events = usm.queryEvents(now - 180_000L, now)
+        val events = usm.queryEvents(now - 300_000L, now)
         val event = UsageEvents.Event()
         val activeActivities = HashMap<String, Pair<String, Long>>()
         var latestResumedPkg: String? = null
         var latestResumedTs = 0L
+        var latestScreenOffTs = 0L
 
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             val pkg = event.packageName ?: continue
+            if (event.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                event.eventType == UsageEvents.Event.KEYGUARD_SHOWN
+            ) {
+                if (event.timeStamp >= latestScreenOffTs) {
+                    latestScreenOffTs = event.timeStamp
+                }
+                activeActivities.clear()
+                continue
+            }
             if (isTransientOverlayOrIme(pkg)) {
                 continue
             }
@@ -926,13 +1232,16 @@ class FocusGuardForegroundService : Service() {
             return topActivePkg
         }
 
-        // 2. 次选 180 秒内最后一次 RESUMED 的非系统瞬态包名
-        if (latestResumedPkg != null) {
+        // 2. 次选 300 秒内且发生在最近一次锁屏之后的最后一次 RESUMED 包名
+        if (latestResumedPkg != null && latestResumedTs >= latestScreenOffTs) {
             lastKnownForegroundPkg = latestResumedPkg
             return latestResumedPkg
         }
 
-        // 3. 长停留兜底：若内存中已有上一次识别的前台 App，结合 24h INTERVAL_DAILY 校验
+        // 3. 长停留兜底：仅当最近未锁屏或已知不在安全界面时结合 24h INTERVAL_DAILY 校验
+        if (latestScreenOffTs > 0L && latestResumedTs < latestScreenOffTs) {
+            return lastKnownForegroundPkg
+        }
         val dailyStats = usm.queryUsageStats(
             UsageStatsManager.INTERVAL_DAILY,
             now - 24 * 60 * 60 * 1000L,
@@ -949,29 +1258,6 @@ class FocusGuardForegroundService : Service() {
         }
 
         return lastKnownForegroundPkg
-    }
-
-    /** 不会替代真正前台 App 的系统瞬态层（输入法、通知栏、权限弹窗、管家进程等） */
-    private fun isTransientOverlayOrIme(pkg: String): Boolean {
-        val lower = pkg.lowercase(Locale.US)
-        return lower == "android" ||
-            lower == "com.android.systemui" ||
-            lower == "com.huawei.systemmanager" ||
-            lower == "com.huawei.powergenie" ||
-            lower == "com.android.permissioncontroller" ||
-            lower == "com.google.android.permissioncontroller" ||
-            lower.contains("inputmethod") ||
-            lower.contains(".ime") ||
-            lower.contains("keyguard") ||
-            lower.contains("spellchecker")
-    }
-
-    /** 真正的桌面 Launcher（用户按 Home 返回桌面时应重置触发锁） */
-    private fun isLauncherPackage(pkg: String): Boolean {
-        val lower = pkg.lowercase(Locale.US)
-        return lower == "com.ohos.sceneboard" ||
-            lower == "com.huawei.android.launcher" ||
-            lower.contains("launcher")
     }
 
     private fun showInterceptFallbackNotification(targetLabel: String) {

@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">"Terra"</string>
     <string name="main_activity_title">"Terra"</string>
+    <string name="terra_accessibility_service_label">拓荒 · 专注极速防干扰</string>
+    <string name="terra_accessibility_service_description">仅用于监测切换至娱乐应用时的窗口包名（不读取屏幕文字或隐私内容），在专注期间提供 0 延迟呼吸提醒并防止华为/鸿蒙系统锁屏后冻结护航服务。</string>
 </resources>

@@ -15,6 +15,7 @@ export interface AndroidPermissionStatus {
   readonly usageStatsGranted: boolean;
   readonly overlayGranted: boolean;
   readonly batteryOptimizationIgnored?: boolean;
+  readonly accessibilityEnabled?: boolean;
   readonly guardRunning?: boolean;
   readonly shieldActive?: boolean;
   readonly localFocusActive?: boolean;
@@ -85,6 +86,8 @@ interface TerraAndroidGuardNative {
   requestUsageStatsPermission(): string;
   requestOverlayPermission(): string;
   requestIgnoreBatteryOptimizations?(): string;
+  requestAccessibilityPermission?(): string;
+  requestAutoStartSettings?(): string;
   startFocusGuard(anchorTitle: string, blockedPackagesJson: string): string;
   updateFocusGuardRules?(blockedPackagesJson: string): string;
   stopFocusGuard(): string;
@@ -322,6 +325,7 @@ export async function checkAndroidGuardPermissions(): Promise<AndroidPermissionS
         usageStatsGranted: Boolean(parsed.usageStatsGranted),
         overlayGranted: Boolean(parsed.overlayGranted),
         batteryOptimizationIgnored: Boolean(parsed.batteryOptimizationIgnored),
+        accessibilityEnabled: Boolean(parsed.accessibilityEnabled),
         guardRunning: Boolean(parsed.guardRunning),
         shieldActive: Boolean(parsed.shieldActive),
         localFocusActive: Boolean(parsed.localFocusActive),
@@ -460,6 +464,58 @@ export async function requestAndroidBatteryOptimizationIgnore(): Promise<Permiss
     }
   }
   return { ok: false, message: '当前环境无需配置 Android 电池优化豁免。' };
+}
+
+export async function requestAndroidAccessibilityPermission(): Promise<PermissionRequestResult> {
+  const bridge = getAndroidNativeBridge();
+  if (bridge?.requestAccessibilityPermission) {
+    try {
+      const res = bridge.requestAccessibilityPermission();
+      if (res === 'ok') {
+        return {
+          ok: true,
+          message:
+            '已打开系统「无障碍」设置，请在已安装的服务中开启「拓荒 · 专注极速防干扰」（仅读取包名，0 延迟防华为/鸿蒙锁屏冻结）。',
+        };
+      }
+      return {
+        ok: false,
+        message: `无法打开无障碍设置页（${res}），请前往系统设置 → 辅助功能 → 无障碍手动开启「拓荒 · 专注极速防干扰」。`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `打开无障碍设置失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+  return { ok: false, message: '当前环境无需配置 Android 无障碍极速拦截。' };
+}
+
+export async function requestAndroidAutoStartSettings(): Promise<PermissionRequestResult> {
+  const bridge = getAndroidNativeBridge();
+  if (bridge?.requestAutoStartSettings) {
+    try {
+      const res = bridge.requestAutoStartSettings();
+      if (res === 'ok') {
+        return {
+          ok: true,
+          message:
+            '已打开「应用启动管理」，请将 拓荒 · Terra 设为「手动管理」并开启「允许后台活动」，防止锁屏后被系统冻结。',
+        };
+      }
+      return {
+        ok: false,
+        message: `无法直接跳转应用启动管理（${res}），请在系统设置 → 应用和服务 → 应用启动管理中将 拓荒 设为手动管理。`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `打开应用启动管理失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+  return { ok: false, message: '当前环境无需配置应用启动管理。' };
 }
 
 /**

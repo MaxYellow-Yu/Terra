@@ -16,6 +16,7 @@ export type BuildingFunctionKind =
   | 'blueprint_codex'
   | 'harbor_dock'
   | 'bounty_guild'
+  | 'bounty_planner'
   | 'milestone_hall'
   | 'citizen_hall'
   | 'monument';
@@ -641,6 +642,20 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     visualScale: 1.35,
     functionalKind: 'bounty_guild',
     functionBadge: '多类赏金发布与追踪',
+    isPrebuiltCore: true,
+  },
+  {
+    moduleCode: 'wonder_bounty_planner',
+    moduleType: 'wonder',
+    label: '星历日程司',
+    shortLabel: '日程司',
+    description: '【赏金多日排期中心】预生成核心建筑，可自由移动（不可拆除），用于将待办赏金任务多选安排至今日到截止日期之间的任意几天！',
+    previewPath: '/assets/sprites/build-bounty-planner.png',
+    cost: {},
+    emitsLight: 'warm',
+    visualScale: 1.35,
+    functionalKind: 'bounty_planner',
+    functionBadge: '赏金多日排期 · 日程总览',
     isPrebuiltCore: true,
   },
   {

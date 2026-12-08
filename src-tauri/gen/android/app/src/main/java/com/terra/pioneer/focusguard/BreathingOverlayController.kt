@@ -31,17 +31,25 @@ class BreathingOverlayController(private val context: Context) {
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private val stateLock = Any()
     private var rootView: View? = null
     private var timer: CountDownTimer? = null
     private var breathAnimator: ValueAnimator? = null
+    private var generation: Long = 0L
 
     @Volatile
     var isShowing: Boolean = false
         private set
 
-    fun isActuallyShowing(): Boolean {
-        val v = rootView
-        return isShowing && v != null && v.isAttachedToWindow
+    @Volatile
+    private var isPendingShow: Boolean = false
+
+    /**
+     * 只要已经提交了弹窗请求（尚未完成首帧 attach）或正在屏幕上展示，均返回 true，
+     * 彻底杜绝 500ms 轮询、亮屏广播与无障碍回调并发触发导致的多层叠弹。
+     */
+    fun isActuallyShowing(): Boolean = synchronized(stateLock) {
+        isPendingShow || isShowing
     }
 
     fun show(
@@ -50,9 +58,32 @@ class BreathingOverlayController(private val context: Context) {
         onReturnToWorkbench: () -> Unit,
         onProceedAnyway: () -> Unit,
         onShowFailed: (() -> Unit)? = null,
+        shouldAbortBeforeAttach: (() -> Boolean)? = null,
     ) {
+        val myGen: Long
+        synchronized(stateLock) {
+            if (isPendingShow || isShowing) {
+                return
+            }
+            isPendingShow = true
+            generation += 1L
+            myGen = generation
+        }
+
         mainHandler.post {
-            dismissInternal()
+            val aborted = synchronized(stateLock) {
+                myGen != generation || !isPendingShow
+            }
+            if (aborted || shouldAbortBeforeAttach?.invoke() == true) {
+                synchronized(stateLock) {
+                    if (myGen == generation) {
+                        isPendingShow = false
+                    }
+                }
+                return@post
+            }
+
+            dismissViewsOnly()
 
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -114,7 +145,12 @@ class BreathingOverlayController(private val context: Context) {
                 background = roundedDrawable("#38BDF8", dp(14).toFloat())
                 setPadding(dp(22), dp(12), dp(22), dp(12))
                 setOnClickListener {
-                    dismissInternal()
+                    synchronized(stateLock) {
+                        generation += 1L
+                        isPendingShow = false
+                        isShowing = false
+                    }
+                    dismissViewsOnly()
                     onReturnToWorkbench()
                 }
             }
@@ -133,7 +169,12 @@ class BreathingOverlayController(private val context: Context) {
                     marginStart = dp(14)
                 }
                 setOnClickListener {
-                    dismissInternal()
+                    synchronized(stateLock) {
+                        generation += 1L
+                        isPendingShow = false
+                        isShowing = false
+                    }
+                    dismissViewsOnly()
                     onProceedAnyway()
                 }
             }
@@ -172,24 +213,49 @@ class BreathingOverlayController(private val context: Context) {
 
             container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
-                    isShowing = true
+                    synchronized(stateLock) {
+                        if (rootView === v && myGen == generation) {
+                            isPendingShow = false
+                            isShowing = true
+                        }
+                    }
                 }
 
                 override fun onViewDetachedFromWindow(v: View) {
-                    if (rootView === v) {
-                        isShowing = false
+                    synchronized(stateLock) {
+                        if (rootView === v) {
+                            rootView = null
+                            isPendingShow = false
+                            isShowing = false
+                        }
                     }
                 }
             })
 
             try {
                 windowManager.addView(container, params)
-                rootView = container
-                isShowing = true
+                synchronized(stateLock) {
+                    if (myGen != generation) {
+                        // 在 addView 瞬间外部调用了 dismiss()，立刻清理
+                        try {
+                            windowManager.removeView(container)
+                        } catch (_: Throwable) {
+                        }
+                        isPendingShow = false
+                        isShowing = false
+                        return@post
+                    }
+                    rootView = container
+                    isPendingShow = false
+                    isShowing = true
+                }
             } catch (t: Throwable) {
                 android.util.Log.e("TerraBreathingOverlay", "Failed to add overlay window", t)
-                rootView = null
-                isShowing = false
+                synchronized(stateLock) {
+                    rootView = null
+                    isPendingShow = false
+                    isShowing = false
+                }
                 onShowFailed?.invoke()
                 return@post
             }
@@ -224,22 +290,34 @@ class BreathingOverlayController(private val context: Context) {
     }
 
     fun dismiss() {
-        mainHandler.post { dismissInternal() }
+        synchronized(stateLock) {
+            generation += 1L
+            isPendingShow = false
+            isShowing = false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dismissViewsOnly()
+        } else {
+            mainHandler.post { dismissViewsOnly() }
+        }
     }
 
-    private fun dismissInternal() {
+    private fun dismissViewsOnly() {
         timer?.cancel()
         timer = null
         breathAnimator?.cancel()
         breathAnimator = null
-        rootView?.let { view ->
+        val viewToRemove = synchronized(stateLock) {
+            val v = rootView
+            rootView = null
+            v
+        }
+        viewToRemove?.let { view ->
             try {
                 windowManager.removeView(view)
             } catch (_: Throwable) {
             }
         }
-        rootView = null
-        isShowing = false
     }
 
     private fun dp(value: Int): Int =

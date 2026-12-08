@@ -88,6 +88,7 @@ export interface CreateBountyInput {
   readonly chapterId?: EntityId | null;
   readonly targetNodeIds?: readonly EntityId[];
   readonly customSubtasks?: readonly BountyCustomSubtask[];
+  readonly scheduledDates?: readonly string[];
   readonly title: string;
   readonly description?: string;
   readonly deadline: string | null;

@@ -43,7 +43,11 @@ import {
   type WorldNode,
   type WorldSnapshot,
 } from '@/types/world';
-import { isStudyPlanSubtaskDone } from '@/utils/bountyUrgency';
+import {
+  getBountyDeadlineYmd,
+  isDateSchedulableForBounty,
+  isStudyPlanSubtaskDone,
+} from '@/utils/bountyUrgency';
 import type {
   CreateBountyInput,
   CreateContinentInput,
@@ -493,6 +497,8 @@ export interface WorldActions {
   deleteBounty(bountyId: EntityId): void;
   toggleStudyPlanSubtask(bountyId: EntityId, nodeId: EntityId): void;
   toggleCustomBountySubtask(bountyId: EntityId, subtaskId: EntityId): void;
+  toggleBountyScheduledDate(bountyId: EntityId, dateYmd: string): void;
+  setBountyScheduledDates(bountyId: EntityId, dates: readonly string[]): void;
   completeBounty(bountyId: EntityId): CityBounty | null;
   completeAndClaimBounty(bountyId: EntityId): {
     readonly ok: boolean;
@@ -503,6 +509,7 @@ export interface WorldActions {
   } | null;
   claimBountyLoot(bountyId: EntityId): HabitState | null;
   openBountyGuild(): void;
+  openBountyPlanner(): void;
 
   // 动态习惯代谢引擎（支持自定义体力/脑力清单、24点自动返航与极低概率随机多只灵兽）
   addCustomHabit(category: HabitCategory, name: string): CustomHabitItem | null;
@@ -592,9 +599,10 @@ export interface WorldActions {
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
 
-  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金 & 脑力习惯事件）
+  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金、自建子任务 & 脑力习惯事件）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
   startBountyFocusSession(bountyId: EntityId): void;
+  startCustomSubtaskFocusSession(bountyId: EntityId, subtaskId: EntityId): void;
   startHabitFocusSession(habitId: EntityId): void;
   tickFocusSession(deltaSeconds?: number): void;
   captureFocusBrainDump(content: string): void;
@@ -617,6 +625,7 @@ export type MockWorldStoreState = WorldSnapshot & WorldUIState & WorldActions;
 const INITIAL_FOCUS_SESSION: FocusSession = {
   nodeId: null,
   bountyId: null,
+  customSubtaskId: null,
   habitId: null,
   anchorTitle: '',
   phase: 'idle',
@@ -964,8 +973,9 @@ function hydrateFocusSessionFromRemote(
 }
 
 const DEFAULT_BOUNTY_GUILD_POS = { x: -6, y: -66 } as const;
+const DEFAULT_BOUNTY_PLANNER_POS = { x: -74, y: -56 } as const;
 
-/** 确保主岛始终存在预生成核心建筑（「星海船坞」与「悬赏公会」，兼容旧存档自动迁移） */
+/** 确保主岛始终存在预生成核心建筑（「星海船坞」「悬赏公会」「星历日程司」，兼容旧存档自动迁移） */
 function ensurePrebuiltCoreBuildings(
   buildings: readonly HomelandBuilding[],
   userId: EntityId,
@@ -976,7 +986,10 @@ function ensurePrebuiltCoreBuildings(
   const hasGuild = buildings.some(
     (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_guild',
   );
-  if (hasDock && hasGuild) {
+  const hasPlanner = buildings.some(
+    (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_planner',
+  );
+  if (hasDock && hasGuild && hasPlanner) {
     return buildings;
   }
   const nowIso = new Date().toISOString();
@@ -1012,6 +1025,25 @@ function ensurePrebuiltCoreBuildings(
       moduleType: 'wonder',
       moduleCode: 'wonder_bounty_guild',
       label: '悬赏公会',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    });
+  }
+  if (!hasPlanner) {
+    additions.push({
+      id: generateUUID(),
+      userId,
+      locationId: 'homeland',
+      gridX: DEFAULT_BOUNTY_PLANNER_POS.x,
+      gridY: DEFAULT_BOUNTY_PLANNER_POS.y,
+      x: DEFAULT_BOUNTY_PLANNER_POS.x,
+      y: DEFAULT_BOUNTY_PLANNER_POS.y,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_bounty_planner',
+      label: '星历日程司',
       rotation: 0,
       stackLevel: 1,
       createdAt: nowIso,
@@ -3144,6 +3176,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 }))
                 .filter((s) => s.title.length > 0)
             : target.customSubtasks;
+        const nextDeadline = patch.deadline !== undefined ? patch.deadline : target.deadline;
+        const nextDeadlineYmd = getBountyDeadlineYmd(nextDeadline);
+        const trimmedScheduledDates = target.scheduledDates
+          ? target.scheduledDates.filter((d) => !nextDeadlineYmd || d <= nextDeadlineYmd)
+          : undefined;
         const nowIso = new Date().toISOString();
         const updated: CityBounty = {
           ...target,
@@ -3166,12 +3203,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           completedSubtaskNodeIds: nextCompletedIds,
           customSubtasks:
             nextCustomSubtasks && nextCustomSubtasks.length > 0 ? nextCustomSubtasks : undefined,
+          scheduledDates:
+            trimmedScheduledDates && trimmedScheduledDates.length > 0
+              ? trimmedScheduledDates
+              : undefined,
           title: nextTitle,
           description:
             patch.description !== undefined
               ? patch.description.trim() || undefined
               : target.description,
-          deadline: patch.deadline !== undefined ? patch.deadline : target.deadline,
+          deadline: nextDeadline,
           difficulty: nextDifficulty,
           rewardPreview: BOUNTY_DIFFICULTY_META[nextDifficulty].reward,
           updatedAt: nowIso,
@@ -3225,6 +3266,67 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                   customSubtasks: (b.customSubtasks ?? []).map((sub) =>
                     sub.id === subtaskId ? { ...sub, completed: !sub.completed } : sub,
                   ),
+                  updatedAt: nowIso,
+                }
+              : b,
+          ),
+        });
+      },
+
+      toggleBountyScheduledDate: (bountyId, dateYmd) => {
+        const state = get();
+        const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!target) {
+          return;
+        }
+        const todayYmd = getLocalDateString();
+        const current = target.scheduledDates ?? [];
+        const already = current.includes(dateYmd);
+        // 新增排期日期时严格校验：只允许在 [今日, 截止日]（均包含）区间内选择
+        if (!already && !isDateSchedulableForBounty(target, dateYmd, todayYmd)) {
+          return;
+        }
+        const nextDates = already
+          ? current.filter((d) => d !== dateYmd)
+          : Array.from(new Set([...current, dateYmd])).sort();
+        const nowIso = new Date().toISOString();
+        set({
+          bounties: state.bounties.map((b) =>
+            b.id === bountyId
+              ? {
+                  ...b,
+                  scheduledDates: nextDates.length > 0 ? nextDates : undefined,
+                  updatedAt: nowIso,
+                }
+              : b,
+          ),
+        });
+      },
+
+      setBountyScheduledDates: (bountyId, dates) => {
+        const state = get();
+        const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!target) {
+          return;
+        }
+        const todayYmd = getLocalDateString();
+        const existingSet = new Set(target.scheduledDates ?? []);
+        const valid = Array.from(
+          new Set(
+            dates.filter(
+              (d) =>
+                isDateSchedulableForBounty(target, d, todayYmd) ||
+                (existingSet.has(d) && d < todayYmd),
+            ),
+          ),
+        ).sort();
+        const nowIso = new Date().toISOString();
+        set({
+          bounties: state.bounties.map((b) =>
+            b.id === bountyId
+              ? {
+                  ...b,
+                  scheduledDates: valid.length > 0 ? valid : undefined,
                   updatedAt: nowIso,
                 }
               : b,
@@ -3409,6 +3511,26 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
         if (guild) {
           set({ activeFunctionalBuildingId: guild.id });
+        }
+      },
+
+      openBountyPlanner: () => {
+        const state = get();
+        let planner = state.buildings.find(
+          (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_planner',
+        );
+        if (!planner) {
+          const patched = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
+          planner = patched.find(
+            (b) =>
+              !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_planner',
+          );
+          if (patched !== state.buildings) {
+            set({ buildings: patched });
+          }
+        }
+        if (planner) {
+          set({ activeFunctionalBuildingId: planner.id });
         }
       },
 
@@ -4514,8 +4636,41 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nextSession: FocusSession = {
           nodeId: null,
           bountyId: bounty.id,
+          customSubtaskId: null,
           habitId: null,
           anchorTitle: bounty.title,
+          phase: 'takeoff',
+          startedAt: new Date().toISOString(),
+          elapsedSeconds: 0,
+          sessionDistractionsBlocked: 0,
+          pendingBrainDumps: [],
+          pendingAhaNotes: [],
+        };
+        persistActiveFocusSession(nextSession);
+
+        set({
+          activeFunctionalBuildingId: null,
+          inspectedEcology: null,
+          focusSession: nextSession,
+        });
+      },
+
+      startCustomSubtaskFocusSession: (bountyId, subtaskId) => {
+        const state = get();
+        const bounty = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!bounty) {
+          return;
+        }
+        const sub = (bounty.customSubtasks ?? []).find((s) => s.id === subtaskId);
+        if (!sub) {
+          return;
+        }
+        const nextSession: FocusSession = {
+          nodeId: null,
+          bountyId: bounty.id,
+          customSubtaskId: sub.id,
+          habitId: null,
+          anchorTitle: `${bounty.title} · ${sub.title}`,
           phase: 'takeoff',
           startedAt: new Date().toISOString(),
           elapsedSeconds: 0,
@@ -4910,7 +5065,38 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             },
           }));
 
-          if (resolved) {
+          let completedWholeBounty = resolved;
+          if (resolved && session.customSubtaskId) {
+            // 自建子任务专注完成：优先勾选该自建子任务；仅当全部子任务（地图节点+自建）均达标时才自动完成整条赏金
+            const nextCustomSubs = (bounty.customSubtasks ?? []).map((sub) =>
+              sub.id === session.customSubtaskId ? { ...sub, completed: true } : sub,
+            );
+            const nodesById = new Map<string, WorldNode>();
+            for (const n of get().nodes) {
+              if (!n.isDeleted) nodesById.set(n.id, n);
+            }
+            const validTargetIds = (bounty.targetNodeIds ?? []).filter((nid) => nodesById.has(nid));
+            const doneNodeCount = validTargetIds.filter((nid) =>
+              isStudyPlanSubtaskDone(bounty, nid, nodesById),
+            ).length;
+            const doneCustomCount = nextCustomSubs.filter((s) => s.completed).length;
+            const totalSubCount = validTargetIds.length + nextCustomSubs.length;
+            const doneSubCount = doneNodeCount + doneCustomCount;
+
+            if (totalSubCount > 0 && doneSubCount < totalSubCount) {
+              completedWholeBounty = false;
+              set((curr) => ({
+                bounties: curr.bounties.map((b) =>
+                  b.id === bounty.id
+                    ? { ...b, customSubtasks: nextCustomSubs, updatedAt: nowIso }
+                    : b,
+                ),
+                lastBuildFeedback: `赏金「${bounty.title}」子任务进度：${doneSubCount}/${totalSubCount}`,
+              }));
+            }
+          }
+
+          if (completedWholeBounty) {
             const diffMeta = BOUNTY_DIFFICULTY_META[bounty.difficulty ?? 'medium'];
             const reward = bounty.rewardPreview ?? diffMeta.reward;
             const bountyAether = applyGoldenBonus(reward.aether ?? diffMeta.reward.aether, get().habitState);
@@ -4981,7 +5167,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             set((curr) => ({
               bounties: curr.bounties.map((b) =>
                 b.id === bounty.id
-                  ? { ...b, status: 'completed', lootClaimed: true, updatedAt: nowIso }
+                  ? {
+                      ...b,
+                      status: 'completed',
+                      lootClaimed: true,
+                      customSubtasks: b.customSubtasks
+                        ? b.customSubtasks.map((sub) => ({ ...sub, completed: true }))
+                        : undefined,
+                      updatedAt: nowIso,
+                    }
                   : b,
               ),
               habitState: {
@@ -5025,7 +5219,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               insightShards: earnedInsightShards,
               focusSeconds: elapsedSeconds,
               focusSessions: 1,
-              completedBounty: resolved
+              completedBounty: completedWholeBounty
                 ? {
                     id: bounty.id,
                     title: bounty.title,
@@ -5041,7 +5235,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
           return {
             nodeId: null,
-            bountyId: resolved ? bounty.id : null,
+            bountyId: completedWholeBounty ? bounty.id : null,
             resolved,
             elapsedSeconds,
             ahaNotesAdded: ahaCount,

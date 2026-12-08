@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 允许查询桌面可启动应用列表，供防干扰屏蔽勾选与友好名称展示 -->
     <queries>
@@ -52,6 +53,20 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="focus_distraction_guard" />
+        </service>
+
+        <service
+            android:name=".focusguard.TerraGuardAccessibilityService"
+            android:enabled="true"
+            android:exported="false"
+            android:label="@string/terra_accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/terra_accessibility_config" />
         </service>
 
         <provider

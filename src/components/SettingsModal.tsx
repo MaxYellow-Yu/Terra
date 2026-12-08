@@ -56,6 +56,8 @@ import {
   detectRuntimePlatform,
   getInstalledAndroidApps,
   loadFocusGuardRules,
+  requestAndroidAccessibilityPermission,
+  requestAndroidAutoStartSettings,
   requestAndroidBatteryOptimizationIgnore,
   requestAndroidOverlayPermission,
   requestAndroidUsageStatsPermission,
@@ -575,13 +577,25 @@ export function SettingsModal({
     void checkAndroidGuardPermissions().then(setAndroidPerms);
   };
 
+  const handleRequestAccessibility = async () => {
+    const res = await requestAndroidAccessibilityPermission();
+    setPermFeedback({ ok: res.ok, text: res.message });
+    void checkAndroidGuardPermissions().then(setAndroidPerms);
+  };
+
+  const handleRequestAutoStart = async () => {
+    const res = await requestAndroidAutoStartSettings();
+    setPermFeedback({ ok: res.ok, text: res.message });
+    void checkAndroidGuardPermissions().then(setAndroidPerms);
+  };
+
   const handleRefreshPerms = () => {
     setInstalledApps(getInstalledAndroidApps());
     void checkAndroidGuardPermissions().then((next) => {
       setAndroidPerms(next);
       setPermFeedback({
         ok: true,
-        text: `已刷新：使用情况(${next.usageStatsGranted ? '已授权' : '未授权'}) · 悬浮窗(${next.overlayGranted ? '已授权' : '未授权'}) · 护航服务(${next.guardRunning ? `运行中/${next.blockedCount ?? 0}个` : '未启动'})`,
+        text: `已刷新：使用情况(${next.usageStatsGranted ? '已授权' : '未授权'}) · 悬浮窗(${next.overlayGranted ? '已授权' : '未授权'}) · 无障碍(${next.accessibilityEnabled ? '已开启' : '未开启'}) · 护航服务(${next.guardRunning ? `运行中/${next.blockedCount ?? 0}个` : '未启动'})`,
       });
     });
   };
@@ -1989,7 +2003,7 @@ export function SettingsModal({
                           <span>3. 后台保活（忽略电池优化）</span>
                         </div>
                         <div className="text-[10px] text-[#94A3B8]">
-                          防止鸿蒙/安卓系统冻结后台服务，确保切到其他应用时 1 秒内弹窗拦截
+                          防止系统休眠冻结后台服务，确保切到其他应用时稳定弹窗拦截
                         </div>
                       </div>
                       {androidPerms.batteryOptimizationIgnored ? (
@@ -2005,6 +2019,49 @@ export function SettingsModal({
                           去开启 <ExternalLink className="h-3 w-3" />
                         </button>
                       )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[#38BDF8]/30 bg-[#081326] px-3 py-2.5 sm:col-span-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 font-medium text-[#E0F2FE]">
+                          <Shield className="h-3.5 w-3.5 text-[#38BDF8]" />
+                          <span>4. 无障碍极速拦截（华为/鸿蒙强烈推荐）</span>
+                        </div>
+                        <div className="text-[10px] text-[#94A3B8]">
+                          仅监听前台应用包名（不读屏幕内容），0 延迟拦截且不受锁屏后台冻结影响
+                        </div>
+                      </div>
+                      {androidPerms.accessibilityEnabled ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/18 px-2.5 py-1 text-[10.5px] font-medium text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" /> 已开启
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleRequestAccessibility()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#38BDF8]/25 px-3 py-1.5 text-[11px] font-semibold text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 active:scale-95 hover:bg-[#38BDF8]/35"
+                        >
+                          去开启 <ExternalLink className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#080E1C] px-3 py-2.5 sm:col-span-2">
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#E2E8F0]">
+                          5. 应用启动管理（华为/荣耀锁屏防冻结）
+                        </div>
+                        <div className="text-[10px] text-[#94A3B8]">
+                          将 拓荒 · Terra 设为「手动管理 → 允许后台活动」，锁屏数小时后打开 QQ 也能秒拦
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestAutoStart()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#F4EFE6]/18 bg-[#F4EFE6]/8 px-3 py-1.5 text-[11px] font-semibold text-[#E2E8F0] active:scale-95 hover:bg-[#F4EFE6]/14"
+                      >
+                        去设置 <ExternalLink className="h-3 w-3" />
+                      </button>
                     </div>
                   </div>
 

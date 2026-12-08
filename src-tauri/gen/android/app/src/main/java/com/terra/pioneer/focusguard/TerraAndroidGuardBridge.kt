@@ -56,6 +56,7 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             put("usageStatsGranted", hasUsageStatsPermission())
             put("overlayGranted", hasOverlayPermission())
             put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations())
+            put("accessibilityEnabled", TerraGuardAccessibilityService.isServiceEnabled(activity.applicationContext))
             put("guardRunning", FocusGuardForegroundService.isRunning)
             put("shieldActive", FocusGuardForegroundService.isShieldActive)
             put("localFocusActive", FocusGuardForegroundService.isLocalFocusActive)
@@ -104,6 +105,39 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
         }
         candidates.add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
         return launchFirstAvailableIntent(candidates, "battery_opt")
+    }
+
+    @JavascriptInterface
+    fun requestAccessibilityPermission(): String {
+        Log.i(TAG, "requestAccessibilityPermission invoked")
+        val pkgUri = Uri.parse("package:${activity.packageName}")
+        val candidates = listOf(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
+        )
+        return launchFirstAvailableIntent(candidates, "accessibility")
+    }
+
+    @JavascriptInterface
+    fun requestAutoStartSettings(): String {
+        Log.i(TAG, "requestAutoStartSettings invoked")
+        val pkgUri = Uri.parse("package:${activity.packageName}")
+        val candidates = listOf(
+            Intent().setClassName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
+            Intent().setClassName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.optimize.bootstart.BootStartActivity",
+            ),
+            Intent().setClassName(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
+        )
+        return launchFirstAvailableIntent(candidates, "auto_start")
     }
 
     @JavascriptInterface

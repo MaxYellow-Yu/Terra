@@ -245,6 +245,7 @@ interface ExtraSyncEnvelope {
         readonly targetNodeIds?: readonly string[];
         readonly completedSubtaskNodeIds?: readonly string[];
         readonly customSubtasks?: readonly BountyCustomSubtask[];
+        readonly scheduledDates?: readonly string[];
       }
     >
   >;
@@ -275,6 +276,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       readonly targetNodeIds?: readonly string[];
       readonly completedSubtaskNodeIds?: readonly string[];
       readonly customSubtasks?: readonly BountyCustomSubtask[];
+      readonly scheduledDates?: readonly string[];
     }
   > = {};
   for (const bo of snapshot.bounties) {
@@ -284,7 +286,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       bo.continentId ||
       (bo.targetNodeIds && bo.targetNodeIds.length > 0) ||
       (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0) ||
-      (bo.customSubtasks && bo.customSubtasks.length > 0)
+      (bo.customSubtasks && bo.customSubtasks.length > 0) ||
+      (bo.scheduledDates && bo.scheduledDates.length > 0)
     ) {
       bountyExtras[bo.id] = {
         bountyKind: bo.bountyKind,
@@ -293,6 +296,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
         targetNodeIds: bo.targetNodeIds,
         completedSubtaskNodeIds: bo.completedSubtaskNodeIds,
         customSubtasks: bo.customSubtasks,
+        scheduledDates: bo.scheduledDates,
       };
     }
   }
@@ -862,6 +866,7 @@ function assembleSnapshotFromTables(
             targetNodeIds: extra.targetNodeIds,
             completedSubtaskNodeIds: extra.completedSubtaskNodeIds,
             customSubtasks: extra.customSubtasks,
+            scheduledDates: extra.scheduledDates,
           }
         : bo;
     }),

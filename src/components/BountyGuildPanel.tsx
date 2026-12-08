@@ -104,6 +104,9 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
   const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
+  const startCustomSubtaskFocusSession = useWorldStore(
+    (s) => s.startCustomSubtaskFocusSession,
+  );
   const enterContinent = useWorldStore((s) => s.enterContinent);
   const selectNode = useWorldStore((s) => s.selectNode);
   const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
@@ -1158,6 +1161,19 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
                               {sub.title}
                             </span>
                           </button>
+                          {!isCompleted && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCloseModal();
+                                startCustomSubtaskFocusSession(bounty.id, sub.id);
+                              }}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#FEF3C7] ring-1 ring-[#F59E0B]/40 hover:bg-[#F59E0B]/32"
+                            >
+                              <Flame className="h-2.5 w-2.5 text-[#F59E0B]" />
+                              专注
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>

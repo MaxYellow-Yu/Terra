@@ -474,6 +474,8 @@ export interface CityBounty extends SyncMetadata {
   readonly completedSubtaskNodeIds?: readonly EntityId[];
   /** 自输入的自由文本子任务节点（可与地图节点子任务混合追踪） */
   readonly customSubtasks?: readonly BountyCustomSubtask[];
+  /** 在「星历日程司」安排执行的本地日期列表（YYYY-MM-DD，可多选，严格限定在今日至截止日含首尾） */
+  readonly scheduledDates?: readonly string[];
   readonly title: string;
   readonly description?: string;
   /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */
@@ -628,6 +630,8 @@ export interface FocusDraftNote {
 export interface FocusSession {
   readonly nodeId: EntityId | null;
   readonly bountyId: EntityId | null;
+  /** 若由赏金的自建子任务节点唤起专注，记录对应的 BountyCustomSubtask.id */
+  readonly customSubtaskId?: EntityId | null;
   /** 若为脑力习惯事件唤起的专注会话，记录对应的 CustomHabitItem.id */
   readonly habitId?: EntityId | null;
   readonly anchorTitle: string;

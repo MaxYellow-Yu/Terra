@@ -672,6 +672,23 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
       updatedAt: nowIso,
       isDeleted: false,
     },
+    {
+      id: '7a100000-0000-4000-8000-000000000011',
+      userId: DEMO_IDS.USER,
+      locationId: 'homeland',
+      gridX: -74,
+      gridY: -56,
+      x: -74,
+      y: -56,
+      moduleType: 'wonder',
+      moduleCode: 'wonder_bounty_planner',
+      label: '星历日程司',
+      rotation: 0,
+      stackLevel: 1,
+      createdAt: oneDayAgoIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    },
   ];
 
   const chapters: readonly CourseChapter[] = [

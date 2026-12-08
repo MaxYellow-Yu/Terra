@@ -64,6 +64,7 @@ import {
 } from '@/types/world';
 import { isValidBountyRecord } from '@/utils/bountyUrgency';
 import { BountyGuildPanel } from './BountyGuildPanel';
+import { BountyPlannerPanel } from './BountyPlannerPanel';
 import { MilestoneHallPanel } from './MilestoneHallPanel';
 
 const RARITY_STYLES: Readonly<
@@ -2497,6 +2498,8 @@ export function HomelandBuildingModal() {
       <Anchor className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'bounty_guild' ? (
       <ScrollText className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'bounty_planner' ? (
+      <Calendar className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'milestone_hall' ? (
       <Trophy className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'citizen_hall' ? (
@@ -2557,7 +2560,9 @@ export function HomelandBuildingModal() {
                     ? renderHarborDockBody()
                     : kind === 'bounty_guild'
                       ? <BountyGuildPanel onCloseModal={closeModal} />
-                      : kind === 'milestone_hall'
+                      : kind === 'bounty_planner'
+                        ? <BountyPlannerPanel onCloseModal={closeModal} />
+                        : kind === 'milestone_hall'
                         ? <MilestoneHallPanel />
                         : kind === 'citizen_hall'
                         ? renderCitizenHallBody()
