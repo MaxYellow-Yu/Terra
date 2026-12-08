@@ -74,6 +74,13 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         if (pkg.isEmpty()) return
 
+        // 关键修复：绝对不要把 Terra 自身的悬浮窗（TYPE_APPLICATION_OVERLAY）当成「用户切回 Terra」来关闭遮罩！
+        // 真正切回 Terra 主界面会由 MainActivity.onResume() 进程内同步通知 onTerraForegroundChanged(true)，
+        // 若这里把自身悬浮窗的 TYPE_WINDOW_STATE_CHANGED 转发出去，会导致 遮罩弹出→自撤→微信重弹→自撤 的高频闪烁死循环！
+        if (pkg == applicationContext.packageName) {
+            return
+        }
+
         // 过滤输入法、系统通知栏、悬浮窗自身、锁屏等瞬态窗口，避免覆盖真实前台应用
         if (FocusGuardForegroundService.isTransientOverlayOrIme(pkg)) {
             return

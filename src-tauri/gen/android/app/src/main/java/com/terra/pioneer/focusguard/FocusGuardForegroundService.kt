@@ -181,11 +181,15 @@ class FocusGuardForegroundService : Service() {
 
         /** 由 TerraGuardAccessibilityService 在窗口包名变更瞬间（0ms 延迟）调用 */
         fun onRealtimePackageEvent(context: Context, pkg: String) {
-            lastObservedPackage = pkg
             val appCtx = context.applicationContext
+            // Terra 自身包名（包括悬浮窗自身）由 MainActivity.onResume 精确通知，严禁被无障碍事件误判为退出拦截导致闪烁！
+            if (pkg == appCtx.packageName) {
+                return
+            }
+            lastObservedPackage = pkg
             val svc = activeInstance
-            if (pkg == appCtx.packageName || isLauncherPackage(pkg)) {
-                svc?.handleReturnToSafeApp(pkg)
+            if (isLauncherPackage(pkg)) {
+                svc?.handleReturnToSafeApp(pkg, fromAccessibility = true)
                 return
             }
             if (svc != null) {
@@ -390,6 +394,15 @@ class FocusGuardForegroundService : Service() {
 
     @Volatile
     private var suppressUntilElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastOverlayShownElapsedMs: Long = 0L
+
+    @Volatile
+    private var snapshotTableAvailable: Boolean? = null
+
+    @Volatile
+    private var unlockedBlueprintsNameMissing: Boolean = false
 
     private val burstToken = Any()
     private val periodicPollRunnable = object : Runnable {
@@ -680,7 +693,15 @@ class FocusGuardForegroundService : Service() {
         syncWakeLockState()
     }
 
-    private fun handleReturnToSafeApp(pkg: String) {
+    private fun handleReturnToSafeApp(pkg: String, fromAccessibility: Boolean = false) {
+        // 若悬浮窗刚刚弹出不到 650ms，忽略系统过渡期间迟到的桌面 Launcher 事件，防止弹窗瞬间闪烁自关
+        if (fromAccessibility &&
+            isLauncherPackage(pkg) &&
+            overlayController?.isActuallyShowing() == true &&
+            (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) < 650L
+        ) {
+            return
+        }
         lastTriggeredPackage = null
         lastKnownForegroundPkg = pkg
         lastObservedPackage = pkg
@@ -795,8 +816,9 @@ class FocusGuardForegroundService : Service() {
     }
 
     /**
-     * 原生后台极速轮询 Supabase 300B 独立专注实时行 `__terra_focus_v1__`（兼容回退 `__terra_ext_v1__`）：
-     * 亮屏时每 3 秒检查一次，无论 PC 使用快照表还是 11 表模式，手机后台都能毫秒级同步专注并自动布防！
+     * 原生后台极速轮询 Supabase 专注态：
+     * 1. 优先通过 PostgREST JSON 路径仅读取 terra_world_snapshots 的 ~300B 专注字段（彻底消除旧库 unlocked_blueprints 缺 name 列的 42703 报错）；
+     * 2. 仅当 terra_world_snapshots 表不存在时才回退读取 unlocked_blueprints（并在遇到 42703 缺列时立即熔断不再重复请求）。
      */
     private fun pollRemoteFocusFromSupabase() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -815,62 +837,115 @@ class FocusGuardForegroundService : Service() {
         val userId = p.getString(KEY_SUPA_UID, null)?.takeIf { it.isNotBlank() } ?: return
 
         val encUid = URLEncoder.encode(userId, "UTF-8")
-        val focusEndpoint =
-            "$supaUrl/rest/v1/unlocked_blueprints?user_id=eq.$encUid&module_code=eq.__terra_focus_v1__&select=name&limit=1"
 
-        var resp = httpGetJson(focusEndpoint, anonKey, accessToken)
-        if (resp.first == 401 && refreshToken.isNotBlank()) {
-            val refreshed = refreshSupabaseToken(supaUrl, anonKey, refreshToken)
-            if (refreshed != null) {
-                accessToken = refreshed.first
-                p.edit()
-                    .putString(KEY_SUPA_ACCESS, refreshed.first)
-                    .putString(KEY_SUPA_REFRESH, refreshed.second)
-                    .apply()
-                resp = httpGetJson(focusEndpoint, anonKey, accessToken)
+        fun getWithAutoRefresh(endpoint: String): Pair<Int, String> {
+            var r = httpGetJson(endpoint, anonKey, accessToken)
+            if (r.first == 401 && refreshToken.isNotBlank()) {
+                val refreshed = refreshSupabaseToken(supaUrl, anonKey, refreshToken)
+                if (refreshed != null) {
+                    accessToken = refreshed.first
+                    p.edit()
+                        .putString(KEY_SUPA_ACCESS, refreshed.first)
+                        .putString(KEY_SUPA_REFRESH, refreshed.second)
+                        .apply()
+                    r = httpGetJson(endpoint, anonKey, accessToken)
+                }
             }
-        }
-        if (resp.first !in 200..299 || resp.second.isBlank()) {
-            lastCloudPollStatus = "网络异常 (HTTP ${resp.first})"
-            return
+            return r
         }
 
         var activeFocus: JSONObject? = null
-        var parsedFocusRow = false
+        var fetchedOk = false
 
-        try {
-            val rows = JSONArray(resp.second)
-            if (rows.length() > 0) {
-                val rawName = rows.optJSONObject(0)?.optString("name", "").orEmpty()
-                if (rawName.isNotBlank()) {
-                    val envObj = JSONObject(rawName)
-                    parsedFocusRow = true
-                    if (!envObj.isNull("session")) {
-                        activeFocus = envObj.optJSONObject("session")
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-        }
-
-        // 兼容旧版尚未写入 __terra_focus_v1__ 的账号：回退读取 __terra_ext_v1__
-        if (!parsedFocusRow) {
-            val legacyEndpoint =
-                "$supaUrl/rest/v1/unlocked_blueprints?user_id=eq.$encUid&module_code=eq.__terra_ext_v1__&select=name&limit=1"
-            val legacyResp = httpGetJson(legacyEndpoint, anonKey, accessToken)
-            if (legacyResp.first in 200..299 && legacyResp.second.isNotBlank()) {
+        // 优先通道：terra_world_snapshots 的 JSON 路径裁剪查询（约 300B，零 42703 风险）
+        if (snapshotTableAvailable != false) {
+            val snapEndpoint =
+                "$supaUrl/rest/v1/terra_world_snapshots?user_id=eq.$encUid&select=active_focus:snapshot_json-%3EactiveFocusSession,updated_at&limit=1"
+            val snapResp = getWithAutoRefresh(snapEndpoint)
+            if (snapResp.first in 200..299 && snapResp.second.isNotBlank()) {
+                snapshotTableAvailable = true
+                fetchedOk = true
                 try {
-                    val rows = JSONArray(legacyResp.second)
-                    val extraName = if (rows.length() > 0) rows.optJSONObject(0)?.optString("name", "") else ""
-                    if (!extraName.isNullOrBlank()) {
-                        val extraObj = JSONObject(extraName)
-                        if (!extraObj.isNull("activeFocusSession")) {
-                            activeFocus = extraObj.optJSONObject("activeFocusSession")
+                    val rows = JSONArray(snapResp.second)
+                    if (rows.length() > 0) {
+                        val row = rows.optJSONObject(0)
+                        if (row != null) {
+                            if (!row.isNull("active_focus")) {
+                                activeFocus = row.optJSONObject("active_focus")
+                            } else if (!row.isNull("activeFocusSession")) {
+                                activeFocus = row.optJSONObject("activeFocusSession")
+                            }
                         }
                     }
                 } catch (_: Throwable) {
                 }
+            } else if (
+                snapResp.first == 404 ||
+                snapResp.second.contains("42P01") ||
+                snapResp.second.contains("PGRST205")
+            ) {
+                snapshotTableAvailable = false
+            } else {
+                lastCloudPollStatus = "网络异常 (HTTP ${snapResp.first})"
+                return
             }
+        }
+
+        // 回退通道：仅在无 terra_world_snapshots 表的 11 表旧库模式下查询 unlocked_blueprints，遇 42703 缺列立刻熔断
+        if (!fetchedOk && !unlockedBlueprintsNameMissing) {
+            val focusEndpoint =
+                "$supaUrl/rest/v1/unlocked_blueprints?user_id=eq.$encUid&module_code=eq.__terra_focus_v1__&select=name&limit=1"
+            val resp = getWithAutoRefresh(focusEndpoint)
+            if (resp.second.contains("42703") || resp.second.contains("PGRST204")) {
+                unlockedBlueprintsNameMissing = true
+                lastCloudPollStatus = "待命中 (已跳过旧表)"
+                return
+            }
+            if (resp.first !in 200..299 || resp.second.isBlank()) {
+                lastCloudPollStatus = "网络异常 (HTTP ${resp.first})"
+                return
+            }
+            fetchedOk = true
+
+            var parsedFocusRow = false
+            try {
+                val rows = JSONArray(resp.second)
+                if (rows.length() > 0) {
+                    val rawName = rows.optJSONObject(0)?.optString("name", "").orEmpty()
+                    if (rawName.isNotBlank()) {
+                        val envObj = JSONObject(rawName)
+                        parsedFocusRow = true
+                        if (!envObj.isNull("session")) {
+                            activeFocus = envObj.optJSONObject("session")
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+
+            if (!parsedFocusRow) {
+                val legacyEndpoint =
+                    "$supaUrl/rest/v1/unlocked_blueprints?user_id=eq.$encUid&module_code=eq.__terra_ext_v1__&select=name&limit=1"
+                val legacyResp = getWithAutoRefresh(legacyEndpoint)
+                if (legacyResp.second.contains("42703") || legacyResp.second.contains("PGRST204")) {
+                    unlockedBlueprintsNameMissing = true
+                } else if (legacyResp.first in 200..299 && legacyResp.second.isNotBlank()) {
+                    try {
+                        val rows = JSONArray(legacyResp.second)
+                        val extraName = if (rows.length() > 0) rows.optJSONObject(0)?.optString("name", "") else ""
+                        if (!extraName.isNullOrBlank()) {
+                            val extraObj = JSONObject(extraName)
+                            if (!extraObj.isNull("activeFocusSession")) {
+                                activeFocus = extraObj.optJSONObject("activeFocusSession")
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        if (!fetchedOk) {
+            return
         }
 
         val remotePhase = activeFocus?.optString("phase", "") ?: ""
@@ -1082,9 +1157,10 @@ class FocusGuardForegroundService : Service() {
 
         lastObservedPackage = topPackage
 
-        // 若呼吸遮罩当前正在展示（或已排队挂载），检查用户是否已切回桌面或 Terra，若是则自动收起
+        // 若呼吸遮罩当前正在展示（或已排队挂载），检查用户是否已真正切回 Terra（进程内前台态）或按 Home 回到桌面，若是则自动收起
         if (overlayController?.isActuallyShowing() == true) {
-            if (topPackage == packageName || isLauncherPackage(topPackage)) {
+            val settled = (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) >= 650L
+            if (isTerraInForeground || (settled && isLauncherPackage(topPackage))) {
                 overlayController?.dismiss()
                 lastTriggeredPackage = null
             }
@@ -1133,6 +1209,7 @@ class FocusGuardForegroundService : Service() {
 
         val sourceTag = if (fromAccessibility) "无障碍极速" else "使用情况"
         lastTriggeredPackage = topPackage
+        lastOverlayShownElapsedMs = SystemClock.elapsedRealtime()
         lastGuardDebugNote = "已拦截 $friendlyName ($sourceTag)"
         Log.i(TAG, "Intercepted blocked package ($sourceTag): $topPackage ($friendlyName)")
 

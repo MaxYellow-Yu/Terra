@@ -85,7 +85,7 @@ npm run dev
 
 仓库不包含任何私人后端凭证。若需启用跨端云同步：
 
-1. 在 [Supabase](https://supabase.com/) 创建项目，并在 SQL Editor 中执行 [supabase/schema.sql](supabase/schema.sql) 建表。
+1. 在 [Supabase](https://supabase.com/) 创建项目，并在 SQL Editor 中执行 [supabase/migrations/002_terra_full_sync.sql](supabase/migrations/002_terra_full_sync.sql) 建表。
 2. 复制环境变量模板并填入你自己的项目配置（`.env.local` 已被 `.gitignore` 严格忽略，不会被提交）：
 
 ```bash

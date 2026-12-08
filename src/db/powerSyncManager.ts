@@ -97,6 +97,7 @@ function normalizeLiveFocus(session: FocusSession | null | undefined): FocusSess
   return {
     nodeId: session.nodeId ?? null,
     bountyId: session.bountyId ?? null,
+    customSubtaskId: session.customSubtaskId ?? null,
     habitId: session.habitId ?? null,
     anchorTitle: session.anchorTitle ?? '',
     phase: 'takeoff',
@@ -508,6 +509,7 @@ let activeUserId: string | null = null;
 let startingForUserId: string | null = null;
 let initialSyncReady = false;
 let snapshotTableMode: 'unknown' | 'available' | 'missing' = 'unknown';
+let unlockedBlueprintsNameMode: 'unknown' | 'available' | 'missing' = 'unknown';
 let powerSyncAuthHint: string | null = null;
 let lifecycleCleanup: (() => void) | null = null;
 
@@ -577,6 +579,18 @@ function isMissingTableError(err: { code?: string; message?: string } | null): b
     code === 'PGRST205' ||
     msg.includes('could not find the table') ||
     msg.includes('does not exist')
+  );
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (msg.includes('column') && msg.includes('does not exist')) ||
+    msg.includes('could not find the')
   );
 }
 
@@ -1440,6 +1454,40 @@ async function pushFocusLiveRow(
   userId: string,
   envelope: FocusLiveEnvelope,
 ): Promise<void> {
+  // 优先走 terra_world_snapshots（与 002 建表脚本完全兼容，彻底避免旧库 unlocked_blueprints 缺 name 列触发 42703 刷屏）
+  if (snapshotTableMode !== 'missing') {
+    const syncIso = new Date(envelope.updatedAtMs).toISOString();
+    const latestSnap = useMockWorldStore.getState().extractSnapshot();
+    const snapRes = await client.from('terra_world_snapshots').upsert({
+      user_id: userId,
+      snapshot_json: {
+        ...latestSnap,
+        userId,
+        activeFocusSession: envelope.session,
+        focusLiveEnvelope: envelope,
+        lastSyncedAt: syncIso,
+      },
+      revision: envelope.updatedAtMs,
+      updated_at: syncIso,
+    });
+    if (!snapRes.error) {
+      snapshotTableMode = 'available';
+      lastRemoteTimestamp = syncIso;
+      lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, parseWatermarkMs(syncIso));
+      return;
+    }
+    if (isMissingTableError(snapRes.error)) {
+      snapshotTableMode = 'missing';
+    } else {
+      console.warn('[TerraFocusLive] Snapshot focus upsert warning:', snapRes.error.message);
+      return;
+    }
+  }
+
+  if (unlockedBlueprintsNameMode === 'missing') {
+    return;
+  }
+
   const res = await client.from('unlocked_blueprints').upsert({
     id: getFocusLiveRowId(userId),
     user_id: userId,
@@ -1450,7 +1498,13 @@ async function pushFocusLiveRow(
     unlocked_at: new Date(envelope.updatedAtMs).toISOString(),
   });
   if (res.error) {
+    if (isMissingColumnError(res.error) || isMissingTableError(res.error)) {
+      unlockedBlueprintsNameMode = 'missing';
+      return;
+    }
     console.warn('[TerraFocusLive] Row upsert warning:', res.error.message);
+  } else {
+    unlockedBlueprintsNameMode = 'available';
   }
 }
 
@@ -1458,6 +1512,63 @@ async function pullFocusLiveRow(
   client: SupabaseClient,
   userId: string,
 ): Promise<FocusLiveEnvelope | null> {
+  // 优先通过 PostgREST JSON 路径仅拉取 ~300B 专注字段（完全不触碰 unlocked_blueprints.name，0 报错）
+  if (snapshotTableMode !== 'missing') {
+    const snapRes = await client
+      .from('terra_world_snapshots')
+      .select(
+        'focus_env:snapshot_json->focusLiveEnvelope, active_focus:snapshot_json->activeFocusSession, updated_at',
+      )
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (!snapRes.error) {
+      snapshotTableMode = 'available';
+      if (!snapRes.data) {
+        return null;
+      }
+      const row = snapRes.data as Record<string, unknown>;
+      const envRaw = row.focus_env as Partial<FocusLiveEnvelope> | null | undefined;
+      if (
+        envRaw &&
+        typeof envRaw === 'object' &&
+        typeof envRaw.updatedAtMs === 'number' &&
+        Number.isFinite(envRaw.updatedAtMs)
+      ) {
+        return {
+          v: 1,
+          updatedAtMs: envRaw.updatedAtMs,
+          deviceId: typeof envRaw.deviceId === 'string' ? envRaw.deviceId : '',
+          session: (envRaw.session as FocusSession | null | undefined) ?? null,
+        };
+      }
+      const updatedMs = parseWatermarkMs(asNullableStr(row.updated_at));
+      if (updatedMs <= 0) {
+        return null;
+      }
+      const activeFocus =
+        row.active_focus && typeof row.active_focus === 'object'
+          ? (row.active_focus as FocusSession)
+          : null;
+      return {
+        v: 1,
+        updatedAtMs: updatedMs,
+        deviceId: '',
+        session: activeFocus,
+      };
+    }
+
+    if (isMissingTableError(snapRes.error)) {
+      snapshotTableMode = 'missing';
+    } else {
+      return null;
+    }
+  }
+
+  if (unlockedBlueprintsNameMode === 'missing') {
+    return null;
+  }
+
   const res = await client
     .from('unlocked_blueprints')
     .select('name')
@@ -1465,7 +1576,14 @@ async function pullFocusLiveRow(
     .eq('module_code', FOCUS_LIVE_MODULE_CODE)
     .limit(1)
     .maybeSingle();
-  if (res.error || !res.data) {
+  if (res.error) {
+    if (isMissingColumnError(res.error) || isMissingTableError(res.error)) {
+      unlockedBlueprintsNameMode = 'missing';
+    }
+    return null;
+  }
+  unlockedBlueprintsNameMode = 'available';
+  if (!res.data) {
     return null;
   }
   const raw = asStr((res.data as Record<string, unknown>).name);
