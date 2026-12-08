@@ -51,20 +51,20 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
   const physicalDoneCount = physicalItems.filter((h) => h.lastCompletedDate === todayStr).length;
   const mentalDoneCount = mentalItems.filter((h) => h.lastCompletedDate === todayStr).length;
   const physicalActivatedToday = physicalDoneCount > 0;
-  const allDoneCount = physicalDoneCount + mentalDoneCount;
-  const todayCompletionRatio = customHabits.length > 0 ? allDoneCount / customHabits.length : 1;
+  const todayMentalRatio =
+    mentalItems.length > 0 ? mentalDoneCount / mentalItems.length : 1;
   const voyageFocusSec =
     habitState.fleetStatus === 'returned' || habitState.fleetVoyageDate === todayStr
       ? (habitState.fleetFocusSeconds ?? 0)
       : 0;
   const voyageRatio =
     habitState.fleetStatus === 'returned'
-      ? (habitState.fleetCompletionRatio ?? todayCompletionRatio)
+      ? (habitState.fleetCompletionRatio ?? todayMentalRatio)
       : habitState.fleetStatus === 'sailing'
         ? (habitState.fleetVoyageDate === todayStr
-            ? todayCompletionRatio
-            : (habitState.fleetCompletionRatio ?? todayCompletionRatio))
-        : todayCompletionRatio;
+            ? todayMentalRatio
+            : (habitState.fleetCompletionRatio ?? todayMentalRatio))
+        : todayMentalRatio;
   const voyagePreview = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
 
   const handleToggleExpand = (cat: HabitCategory) => {
@@ -110,7 +110,7 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
           <span>
             {isPhysical
               ? '完成任意 1 项即激活生机与开拓'
-              : '专注任意 1 项或全完成即启航'}
+              : '完成或专注任意 1 项即启航，脑力完成率影响收获'}
           </span>
           <button
             type="button"
@@ -250,7 +250,7 @@ export function DailyHabitsCard({ fullWidth = false }: DailyHabitsCardProps = {}
             type="button"
             onClick={() => handleToggleExpand('mental')}
             className="group flex w-full items-center justify-between rounded-lg px-1.5 py-1 text-left transition hover:bg-[#F4EFE6]/8"
-            title="点击展开脑力劳动清单（专注任意 1 项或完成全部即可令帆船启航）"
+            title="点击展开脑力劳动清单（完成或专注任意 1 项即令帆船启航，脑力完成率决定返航收获）"
           >
             <span className="flex items-center gap-1.5 text-xs text-[#F4EFE6]/85 group-hover:text-white">
               <BookOpen className="h-3.5 w-3.5 text-[#F59E0B]" />

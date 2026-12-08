@@ -8,6 +8,7 @@ import {
   type AhaBuildingVariant,
   type AhaNote,
   type BiomeType,
+  type BountyCustomSubtask,
   type BountyDifficulty,
   type BountyKind,
   type CitizenOutfit,
@@ -482,6 +483,7 @@ export interface WorldActions {
       readonly cityNodeId?: EntityId;
       readonly chapterId?: EntityId | null;
       readonly targetNodeIds?: readonly EntityId[];
+      readonly customSubtasks?: readonly BountyCustomSubtask[];
       readonly title?: string;
       readonly description?: string;
       readonly deadline?: string | null;
@@ -490,6 +492,7 @@ export interface WorldActions {
   ): CityBounty | null;
   deleteBounty(bountyId: EntityId): void;
   toggleStudyPlanSubtask(bountyId: EntityId, nodeId: EntityId): void;
+  toggleCustomBountySubtask(bountyId: EntityId, subtaskId: EntityId): void;
   completeBounty(bountyId: EntityId): CityBounty | null;
   completeAndClaimBounty(bountyId: EntityId): {
     readonly ok: boolean;
@@ -749,13 +752,14 @@ export function computeFleetVoyageMultiplier(
   };
 }
 
-function computeTodayHabitCompletionRatio(
+function computeTodayMentalHabitCompletionRatio(
   habits: readonly CustomHabitItem[],
   todayStr: string,
 ): number {
-  if (habits.length === 0) return 1;
-  const doneCount = habits.filter((h) => h.lastCompletedDate === todayStr).length;
-  return doneCount / habits.length;
+  const mentalHabits = habits.filter((h) => h.category === 'mental');
+  if (mentalHabits.length === 0) return 1;
+  const doneCount = mentalHabits.filter((h) => h.lastCompletedDate === todayStr).length;
+  return doneCount / mentalHabits.length;
 }
 
 const ACTIVE_FOCUS_STORAGE_KEY = 'terra-active-focus-session-v1';
@@ -3061,6 +3065,19 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           bountyKind === 'study_plan' && input.targetNodeIds
             ? Array.from(new Set(input.targetNodeIds.filter(Boolean)))
             : undefined;
+        const cleanedCustomSubtasks = input.customSubtasks
+          ? input.customSubtasks
+              .map((s) => ({
+                id: s.id || generateUUID(),
+                title: s.title.trim(),
+                completed: Boolean(s.completed),
+              }))
+              .filter((s) => s.title.length > 0)
+          : undefined;
+        const customSubtasks =
+          cleanedCustomSubtasks && cleanedCustomSubtasks.length > 0
+            ? cleanedCustomSubtasks
+            : undefined;
         const bounty: CityBounty = {
           id: generateUUID(),
           userId: get().userId,
@@ -3071,6 +3088,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           chapterId: bountyKind === 'chapter_homework' ? (input.chapterId ?? null) : null,
           targetNodeIds,
           completedSubtaskNodeIds: bountyKind === 'study_plan' ? [] : undefined,
+          customSubtasks,
           title: input.title.trim(),
           description: input.description?.trim() || undefined,
           deadline: input.deadline,
@@ -3116,6 +3134,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 nextTargetNodeIds ? nextTargetNodeIds.includes(id) : true,
               )
             : undefined;
+        const nextCustomSubtasks =
+          patch.customSubtasks !== undefined
+            ? patch.customSubtasks
+                .map((s) => ({
+                  id: s.id || generateUUID(),
+                  title: s.title.trim(),
+                  completed: Boolean(s.completed),
+                }))
+                .filter((s) => s.title.length > 0)
+            : target.customSubtasks;
         const nowIso = new Date().toISOString();
         const updated: CityBounty = {
           ...target,
@@ -3136,6 +3164,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               : null,
           targetNodeIds: nextTargetNodeIds,
           completedSubtaskNodeIds: nextCompletedIds,
+          customSubtasks:
+            nextCustomSubtasks && nextCustomSubtasks.length > 0 ? nextCustomSubtasks : undefined,
           title: nextTitle,
           description:
             patch.description !== undefined
@@ -3175,6 +3205,28 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           bounties: state.bounties.map((b) =>
             b.id === bountyId
               ? { ...b, completedSubtaskNodeIds: nextIds, updatedAt: nowIso }
+              : b,
+          ),
+        });
+      },
+
+      toggleCustomBountySubtask: (bountyId, subtaskId) => {
+        const state = get();
+        const target = state.bounties.find((b) => b.id === bountyId && !b.isDeleted);
+        if (!target || !target.customSubtasks || target.customSubtasks.length === 0) {
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        set({
+          bounties: state.bounties.map((b) =>
+            b.id === bountyId
+              ? {
+                  ...b,
+                  customSubtasks: (b.customSubtasks ?? []).map((sub) =>
+                    sub.id === subtaskId ? { ...sub, completed: !sub.completed } : sub,
+                  ),
+                  updatedAt: nowIso,
+                }
               : b,
           ),
         });
@@ -3281,6 +3333,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                     getEffectiveBountyKind(b) === 'study_plan' && b.targetNodeIds
                       ? [...b.targetNodeIds]
                       : b.completedSubtaskNodeIds,
+                  customSubtasks: b.customSubtasks
+                    ? b.customSubtasks.map((sub) => ({ ...sub, completed: true }))
+                    : undefined,
                   updatedAt: nowIso,
                 }
               : b,
@@ -3484,7 +3539,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           nextLogs = [log, ...state.habitLogs];
         }
 
-        const nextCompletionRatio = computeTodayHabitCompletionRatio(nextHabits, todayStr);
+        const nextMentalRatio = computeTodayMentalHabitCompletionRatio(nextHabits, todayStr);
 
         if (target.category === 'physical' && nextDone) {
           // 体力习惯：当日只要完成任意 1 项，即可激活 24 小时黄金生机期并计入主岛开拓进度（每日最多计入 1 次）
@@ -3512,9 +3567,6 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             exerciseStreakCounter: nextCounter,
             lastPhysicalMilestoneDate: nextMilestoneDate,
             islandExpansionCount: nextExpansion,
-            ...(state.habitState.fleetStatus === 'sailing'
-              ? { fleetCompletionRatio: nextCompletionRatio, fleetVoyageDate: todayStr }
-              : {}),
             updatedAt: nowIso,
           };
 
@@ -3522,12 +3574,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ? `完成体力项目「${target.name}」！累计达标满 3 天，母港主岛已开拓第 ${nextExpansion} 片迷雾区域！`
             : `完成体力项目「${target.name}」，已激活 24 小时黄金生机期（探索掉落 +25%）`;
         } else if (target.category === 'mental' && nextDone) {
-          const mentalItems = nextHabits.filter((h) => h.category === 'mental');
-          const allMentalDone =
-            mentalItems.length > 0 &&
-            mentalItems.every((h) => h.lastCompletedDate === todayStr);
-
-          if (allMentalDone && state.habitState.fleetStatus === 'docked') {
+          // 脑力习惯：只要完成任意 1 项脑力习惯，帆船即刻启航；脑力习惯完成率仅决定返航奖励规模！
+          if (state.habitState.fleetStatus === 'docked') {
             nextHabitState = {
               ...state.habitState,
               fleetStatus: 'sailing',
@@ -3536,27 +3584,26 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 state.habitState.fleetVoyageDate === todayStr
                   ? (state.habitState.fleetFocusSeconds ?? 0)
                   : 0,
-              fleetCompletionRatio: nextCompletionRatio,
+              fleetCompletionRatio: nextMentalRatio,
               fleetVoyageDate: todayStr,
               updatedAt: nowIso,
             };
-            feedback = '今日全部脑力习惯已完成！探索者帆船已启航，将于 24:00 按专注时长与习惯完成率带回奖励。';
+            feedback = `完成脑力项目「${target.name}」！探索者帆船已启航（当前脑力完成率 ${Math.round(nextMentalRatio * 100)}%，24:00 返航）。`;
           } else if (state.habitState.fleetStatus === 'sailing') {
             nextHabitState = {
               ...state.habitState,
-              fleetCompletionRatio: nextCompletionRatio,
+              fleetCompletionRatio: nextMentalRatio,
               fleetVoyageDate: todayStr,
               updatedAt: nowIso,
             };
-            feedback = `已完成脑力项目「${target.name}」，今日习惯完成率提升至 ${Math.round(nextCompletionRatio * 100)}%，帆船返航收获增加！`;
+            feedback = `已完成脑力项目「${target.name}」，脑力习惯完成率提升至 ${Math.round(nextMentalRatio * 100)}%，帆船返航收获增加！`;
           } else {
-            const doneCount = mentalItems.filter((h) => h.lastCompletedDate === todayStr).length;
-            feedback = `已完成脑力项目「${target.name}」（${doneCount}/${mentalItems.length}），专注任意脑力习惯或完成全部即可令帆船启航`;
+            feedback = `已完成脑力项目「${target.name}」（今日脑力完成率 ${Math.round(nextMentalRatio * 100)}%）`;
           }
-        } else if (state.habitState.fleetStatus === 'sailing') {
+        } else if (target.category === 'mental' && state.habitState.fleetStatus === 'sailing') {
           nextHabitState = {
             ...state.habitState,
-            fleetCompletionRatio: nextCompletionRatio,
+            fleetCompletionRatio: nextMentalRatio,
             fleetVoyageDate: todayStr,
             updatedAt: nowIso,
           };
@@ -3795,9 +3842,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nowIso = now.toISOString();
         const todayStr = getLocalDateString(now);
 
-        // 根据本次航程的「习惯专注时长」与「完成习惯事件占全部习惯的百分比」动态结算奖品规模
+        // 根据本次航程的「习惯专注时长」与「脑力习惯完成率」动态结算奖品规模
         const voyageFocusSec = state.habitState.fleetFocusSeconds ?? 0;
-        const fallbackRatio = computeTodayHabitCompletionRatio(
+        const fallbackRatio = computeTodayMentalHabitCompletionRatio(
           state.customHabits ?? DEFAULT_FALLBACK_HABITS,
           todayStr,
         );
@@ -4730,7 +4777,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             durationObsidian + applyGoldenBonus(dumpCount * 4, state.habitState);
           const earnedInsightShards = ahaCount + durationBonusShards;
 
-          const nextCompletionRatio = computeTodayHabitCompletionRatio(nextHabits, todayStr);
+          const nextCompletionRatio = computeTodayMentalHabitCompletionRatio(nextHabits, todayStr);
           const prevFleetStatus = state.habitState.fleetStatus;
           const canUpdateVoyage = prevFleetStatus !== 'returned';
           const prevVoyageFocus =
@@ -5086,35 +5133,47 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         let discoveredCityTitles: string[] = [];
         let unlockedBlueprintName: string | null = null;
         let completedBountyIdForModal: EntityId | null = null;
+        let didLightTargetNode = false;
 
-        // 2. 若确认问题解决 / 赏金完成：触发灯塔点亮、迷雾退散、连锁发现及城邦盲盒战利品
+        // 2. 若确认问题解决 / 赏金完成：
+        //    注意：完成挂靠在章节下的作业（chapter_homework）时绝不自动点亮对应城邦节点！
         if (resolved) {
-          const wasAlreadyLit = targetNode.status === 'lit';
-          const lightResult = get().lightNode(targetNode.id);
+          const activeBountyForSettle = session.bountyId
+            ? get().bounties.find((b) => b.id === session.bountyId && !b.isDeleted) ?? null
+            : null;
+          const isHomeworkBounty =
+            activeBountyForSettle !== null &&
+            getEffectiveBountyKind(activeBountyForSettle) !== 'study_plan';
 
-          if (lightResult) {
-            earnedAether += lightResult.earnedAether;
-            earnedStardust += lightResult.earnedStardust;
-            discoveredCityTitles = lightResult.discoveredCities.map((c) => c.title);
-          }
+          if (!isHomeworkBounty) {
+            const wasAlreadyLit = targetNode.status === 'lit';
+            const lightResult = get().lightNode(targetNode.id);
 
-          // 若节点原本已点亮，也给予本次重访攻坚的完成加成（叠加在非线性专注时长奖励之上）
-          if (wasAlreadyLit) {
-            const bonusAether = applyGoldenBonus(
-              durationReward.qualified ? 12 : 6,
-              get().habitState,
-            );
-            earnedAether += bonusAether;
-            set((curr) => ({
-              habitState: {
-                ...curr.habitState,
-                resources: {
-                  ...curr.habitState.resources,
-                  aether: curr.habitState.resources.aether + bonusAether,
+            if (lightResult) {
+              didLightTargetNode = !wasAlreadyLit;
+              earnedAether += lightResult.earnedAether;
+              earnedStardust += lightResult.earnedStardust;
+              discoveredCityTitles = lightResult.discoveredCities.map((c) => c.title);
+            }
+
+            // 若节点原本已点亮，也给予本次重访攻坚的完成加成（叠加在非线性专注时长奖励之上）
+            if (wasAlreadyLit) {
+              const bonusAether = applyGoldenBonus(
+                durationReward.qualified ? 12 : 6,
+                get().habitState,
+              );
+              earnedAether += bonusAether;
+              set((curr) => ({
+                habitState: {
+                  ...curr.habitState,
+                  resources: {
+                    ...curr.habitState.resources,
+                    aether: curr.habitState.resources.aether + bonusAether,
+                  },
+                  updatedAt: nowIso,
                 },
-                updatedAt: nowIso,
-              },
-            }));
+              }));
+            }
           }
 
           // 若是城市作业赏金或学习计划子任务：判定是否已全部完成并开启盲盒
@@ -5140,11 +5199,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                   ...bounty,
                   completedSubtaskNodeIds: nextDoneIds,
                 };
-                const doneCount = validTargetIds.filter((nid) =>
+                const doneNodeCount = validTargetIds.filter((nid) =>
                   isStudyPlanSubtaskDone(updatedBountyView, nid, nodesById),
                 ).length;
+                const customSubs = bounty.customSubtasks ?? [];
+                const doneCustomCount = customSubs.filter((s) => s.completed).length;
+                const totalCount = validTargetIds.length + customSubs.length;
+                const doneCount = doneNodeCount + doneCustomCount;
 
-                if (doneCount < validTargetIds.length) {
+                if (doneCount < totalCount) {
                   shouldCompleteBounty = false;
                   set((curr) => ({
                     bounties: curr.bounties.map((b) =>
@@ -5152,7 +5215,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                         ? { ...b, completedSubtaskNodeIds: nextDoneIds, updatedAt: nowIso }
                         : b,
                     ),
-                    lastBuildFeedback: `学习计划「${bounty.title}」子任务进度：${doneCount}/${validTargetIds.length}`,
+                    lastBuildFeedback: `学习计划「${bounty.title}」子任务进度：${doneCount}/${totalCount}`,
                   }));
                 }
               }
@@ -5233,7 +5296,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 set((curr) => ({
                   bounties: curr.bounties.map((b) =>
                     b.id === bounty.id
-                      ? { ...b, status: 'completed', lootClaimed: true, updatedAt: nowIso }
+                      ? {
+                          ...b,
+                          status: 'completed',
+                          lootClaimed: true,
+                          customSubtasks: b.customSubtasks
+                            ? b.customSubtasks.map((sub) => ({ ...sub, completed: true }))
+                            : undefined,
+                          updatedAt: nowIso,
+                        }
                       : b,
                   ),
                   habitState: {
@@ -5287,8 +5358,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const companionReport = applyCompanionSettlement();
 
         // 记录本次节点/赏金专注的时长、净增资源与已完成赏金至当日账本（lightNode 已计入自身点亮资源，避免重复叠加）
-        const lightNodeAether = resolved && !targetNode.isDeleted ? (targetNode.status === 'lit' ? 0 : applyGoldenBonus(targetNode.nodeType === 'wonder' ? 45 : 24, state.habitState)) : 0;
-        const lightNodeStardust = resolved && !targetNode.isDeleted ? (targetNode.status === 'lit' ? 0 : applyGoldenBonus(10, state.habitState)) : 0;
+        const lightNodeAether = didLightTargetNode
+          ? applyGoldenBonus(targetNode.nodeType === 'wonder' ? 45 : 24, state.habitState)
+          : 0;
+        const lightNodeStardust = didLightTargetNode
+          ? applyGoldenBonus(10, state.habitState)
+          : 0;
         const completedBountyEntry =
           completedBountyIdForModal
             ? get().bounties.find((b) => b.id === completedBountyIdForModal) ?? null

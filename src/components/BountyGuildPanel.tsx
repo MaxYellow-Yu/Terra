@@ -26,6 +26,7 @@ import {
   BOUNTY_KIND_META,
   getEffectiveBountyKind,
   STUDY_PLAN_SUBKIND_META,
+  type BountyCustomSubtask,
   type BountyDifficulty,
   type BountyKind,
   type CityBounty,
@@ -99,6 +100,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
   const updateBounty = useWorldStore((s) => s.updateBounty);
   const deleteBounty = useWorldStore((s) => s.deleteBounty);
   const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
+  const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
   const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
@@ -153,6 +155,8 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
   const [formChapterId, setFormChapterId] = useState<string>('');
   const [formNodeFilterContinent, setFormNodeFilterContinent] = useState<string>('all');
   const [formTargetNodeIds, setFormTargetNodeIds] = useState<readonly string[]>([]);
+  const [formCustomSubtasks, setFormCustomSubtasks] = useState<readonly BountyCustomSubtask[]>([]);
+  const [customSubtaskDraft, setCustomSubtaskDraft] = useState('');
 
   const resolvedChapterContinentId =
     formContinentId && activeContinentIds.has(formContinentId)
@@ -216,6 +220,8 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
     setFormChapterId('');
     setFormNodeFilterContinent('all');
     setFormTargetNodeIds([]);
+    setFormCustomSubtasks([]);
+    setCustomSubtaskDraft('');
     setFormOpen(true);
   };
 
@@ -241,6 +247,8 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
     setFormChapterId(chapter?.id ?? '');
     setFormNodeFilterContinent(inferredContinent || 'all');
     setFormTargetNodeIds(bounty.targetNodeIds ?? []);
+    setFormCustomSubtasks(bounty.customSubtasks ?? []);
+    setCustomSubtaskDraft('');
     setFormOpen(true);
   };
 
@@ -248,6 +256,24 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
     setFormTargetNodeIds((prev) =>
       prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId],
     );
+  };
+
+  const handleAddCustomSubtask = () => {
+    const trimmed = customSubtaskDraft.trim();
+    if (!trimmed) return;
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setFormCustomSubtasks((prev) => [
+      ...prev,
+      { id: newId, title: trimmed, completed: false },
+    ]);
+    setCustomSubtaskDraft('');
+  };
+
+  const handleRemoveCustomSubtask = (subtaskId: string) => {
+    setFormCustomSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
   };
 
   const handleSubmitForm = (e: React.FormEvent) => {
@@ -259,8 +285,24 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
     }
 
     const deadlineIso = formDeadline
-      ? new Date(`${formDeadline}T23:59:00`).toISOString()
+      ? new Date(`${formDeadline}T23:59:59`).toISOString()
       : null;
+
+    // 若输入框里还有未点击「添加」的草稿文本，提交时一并收录为自定义子任务
+    const pendingDraft = customSubtaskDraft.trim();
+    const finalCustomSubtasks: readonly BountyCustomSubtask[] = pendingDraft
+      ? [
+          ...formCustomSubtasks,
+          {
+            id:
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            title: pendingDraft,
+            completed: false,
+          },
+        ]
+      : formCustomSubtasks;
 
     if (formKind === 'chapter_homework') {
       const ch = chaptersForSelectedContinent.find((c) => c.id === resolvedChapterId) ?? null;
@@ -274,6 +316,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           continentId: ch.continentId,
           chapterId: ch.id,
           cityNodeId: ch.placedNodeId ?? ch.id,
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
@@ -286,6 +329,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           continentId: ch.continentId,
           chapterId: ch.id,
           cityNodeId: ch.placedNodeId ?? ch.id,
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
@@ -301,6 +345,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           continentId: boundContinent,
           chapterId: null,
           cityNodeId: '',
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
@@ -311,6 +356,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         createBounty({
           bountyKind: 'general_homework',
           continentId: boundContinent,
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
@@ -325,6 +371,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         (formTargetNodeIds.length > 0
           ? (activeNodes.find((n) => n.id === formTargetNodeIds[0])?.continentId ?? null)
           : null);
+      const totalSubCount = formTargetNodeIds.length + finalCustomSubtasks.length;
       if (editingBountyId) {
         updateBounty(editingBountyId, {
           bountyKind: 'study_plan',
@@ -333,6 +380,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           chapterId: null,
           cityNodeId: '',
           targetNodeIds: formTargetNodeIds,
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
@@ -345,17 +393,19 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           studySubKind: formStudySubKind,
           continentId: boundContinent,
           targetNodeIds: formTargetNodeIds,
+          customSubtasks: finalCustomSubtasks,
           title,
           description: formDescription,
           deadline: deadlineIso,
           difficulty: formDifficulty,
         });
         setFeedbackMsg(
-          `已发布${STUDY_PLAN_SUBKIND_META[formStudySubKind].label}计划「${title}」（共 ${formTargetNodeIds.length} 个子任务节点）`,
+          `已发布${STUDY_PLAN_SUBKIND_META[formStudySubKind].label}计划「${title}」（共 ${totalSubCount} 个子任务节点）`,
         );
       }
     }
 
+    setCustomSubtaskDraft('');
     setFormOpen(false);
     setEditingBountyId(null);
   };
@@ -581,7 +631,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
                   })}
                 </div>
                 <span className="text-[10.5px] font-semibold text-teal-300">
-                  已选 {formTargetNodeIds.length} 个子任务节点
+                  已选 {formTargetNodeIds.length + formCustomSubtasks.length} 个子任务节点
                 </span>
               </div>
 
@@ -648,6 +698,70 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
               )}
             </div>
           )}
+
+          {/* 2.5 自输入子任务节点（所有类型赏金皆可自由拆分，与灯塔/城市/奇观子任务无缝并列） */}
+          <div className="space-y-2 rounded-xl border border-[#38BDF8]/22 bg-[#08101E] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold text-[#BAE6FD]">
+                {formKind === 'study_plan'
+                  ? '自输入子任务节点（除地图城邦 / 灯塔 / 奇观外，也可自由添加）'
+                  : '可选：自输入子任务拆分（将任务细分为可勾选的小节点）'}
+              </span>
+              {formCustomSubtasks.length > 0 && (
+                <span className="text-[10px] font-mono text-[#7DD3FC]">
+                  已添 {formCustomSubtasks.length} 项
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                value={customSubtaskDraft}
+                onChange={(e) => setCustomSubtaskDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomSubtask();
+                  }
+                }}
+                placeholder="输入自定义子任务（如：整理错题本 / 刷完真题卷），按回车或点击添加"
+                className="min-w-0 flex-1 rounded-xl border border-[#F4EFE6]/14 bg-[#070B16] px-3 py-1.5 text-[11px] text-white placeholder:text-[#64748B] focus:border-[#38BDF8]/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomSubtask}
+                disabled={!customSubtaskDraft.trim()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/30 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加
+              </button>
+            </div>
+            {formCustomSubtasks.length > 0 && (
+              <div className="space-y-1">
+                {formCustomSubtasks.map((sub, idx) => (
+                  <div
+                    key={sub.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#F4EFE6]/10 bg-[#0C1526] px-2.5 py-1 text-[11px] text-[#E2E8F0]"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <span className="shrink-0 rounded bg-[#38BDF8]/16 px-1.5 py-0.5 text-[9.5px] font-medium text-[#7DD3FC]">
+                        自建 #{idx + 1}
+                      </span>
+                      <span className="truncate">{sub.title}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomSubtask(sub.id)}
+                      title="移除该子任务"
+                      className="shrink-0 rounded p-0.5 text-[#94A3B8] hover:bg-red-500/20 hover:text-red-300"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* 3. 通用字段：标题 / 备注 / 截止日期 / 难度 */}
           <div className="space-y-2">
@@ -825,12 +939,9 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
               ? activeContinents.find((c) => c.id === continentId) ?? null
               : null;
 
-            const planProgress =
-              kind === 'study_plan' ? getStudyPlanProgress(bounty, activeNodes) : null;
+            const planProgress = getStudyPlanProgress(bounty, activeNodes);
             const allSubtasksDone =
-              planProgress !== null &&
-              planProgress.total > 0 &&
-              planProgress.done >= planProgress.total;
+              planProgress.total > 0 && planProgress.done >= planProgress.total;
 
             return (
               <article
@@ -1016,6 +1127,39 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
                           </div>
                         );
                       })}
+                      {planProgress.customSubtasks.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="flex items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0C1628] px-2 py-1"
+                        >
+                          <button
+                            type="button"
+                            disabled={isCompleted}
+                            onClick={() => toggleCustomBountySubtask(bounty.id, sub.id)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          >
+                            <span
+                              className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                sub.completed
+                                  ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
+                                  : 'border-[#F4EFE6]/30'
+                              }`}
+                            >
+                              {sub.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                            </span>
+                            <span className="shrink-0 rounded bg-[#38BDF8]/14 px-1 py-0.5 text-[9px] text-[#7DD3FC]">
+                              自建
+                            </span>
+                            <span
+                              className={`truncate text-[11px] ${
+                                sub.completed ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                              }`}
+                            >
+                              {sub.title}
+                            </span>
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

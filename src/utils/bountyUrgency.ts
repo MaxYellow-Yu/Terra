@@ -1,5 +1,6 @@
 import {
   getEffectiveBountyKind,
+  type BountyCustomSubtask,
   type BountyDifficulty,
   type CityBounty,
   type WorldNode,
@@ -45,6 +46,38 @@ function formatYmd(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** 将 YYYY-MM-DD 或 ISO 字符串稳妥解析为本地当日 23:59:59，彻底避免时区偏移与跨日误差 */
+function parseDeadlineToLocalDate(deadlineIso: string | null): Date | null {
+  if (!deadlineIso) {
+    return null;
+  }
+  const ymdOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(deadlineIso.trim());
+  if (ymdOnly) {
+    const year = Number(ymdOnly[1]);
+    const month = Number(ymdOnly[2]);
+    const day = Number(ymdOnly[3]);
+    return new Date(year, month - 1, day, 23, 59, 59, 999);
+  }
+  const parsed = new Date(deadlineIso);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return new Date(
+    parsed.getFullYear(),
+    parsed.getMonth(),
+    parsed.getDate(),
+    23,
+    59,
+    59,
+    999,
+  );
+}
+
+/** 返回本地时区当日 00:00:00 的毫秒时间戳（用于按自然日精确计算相距天数） */
+function toLocalDayStartMs(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
 /**
  * 依据任务难度计算紧急日期（截止日期 - x）：
  * - 史诗（epic）：提前 1 个月
@@ -56,11 +89,8 @@ export function computeUrgencyDate(
   deadlineIso: string | null,
   difficulty: BountyDifficulty,
 ): Date | null {
-  if (!deadlineIso) {
-    return null;
-  }
-  const deadline = new Date(deadlineIso);
-  if (Number.isNaN(deadline.getTime())) {
+  const deadline = parseDeadlineToLocalDate(deadlineIso);
+  if (!deadline) {
     return null;
   }
   const urgent = new Date(deadline.getTime());
@@ -79,21 +109,21 @@ export function evaluateBountyUrgency(
   nowMs: number = Date.now(),
 ): EvaluatedBountyUrgency {
   const difficulty: BountyDifficulty = bounty.difficulty ?? 'medium';
-  const parsedDeadline = bounty.deadline ? new Date(bounty.deadline) : null;
-  const deadlineDate =
-    parsedDeadline && !Number.isNaN(parsedDeadline.getTime()) ? parsedDeadline : null;
+  const deadlineDate = parseDeadlineToLocalDate(bounty.deadline);
   const urgencyDate = computeUrgencyDate(bounty.deadline, difficulty);
 
-  const isActive = bounty.status === 'active';
-  const isOverdue = Boolean(isActive && deadlineDate && nowMs > deadlineDate.getTime());
-  const isUrgent = Boolean(isActive && urgencyDate && nowMs >= urgencyDate.getTime());
-
+  const todayStartMs = toLocalDayStartMs(new Date(nowMs));
+  // 按本地自然日差值计算（今日 = 0，明日 = 1，昨日 = -1），杜绝 Math.ceil + 23:59 多算 1~2 天的问题
   const daysUntilUrgency = urgencyDate
-    ? Math.ceil((urgencyDate.getTime() - nowMs) / MS_PER_DAY)
+    ? Math.round((toLocalDayStartMs(urgencyDate) - todayStartMs) / MS_PER_DAY)
     : null;
   const daysUntilDeadline = deadlineDate
-    ? Math.ceil((deadlineDate.getTime() - nowMs) / MS_PER_DAY)
+    ? Math.round((toLocalDayStartMs(deadlineDate) - todayStartMs) / MS_PER_DAY)
     : null;
+
+  const isActive = bounty.status === 'active';
+  const isOverdue = Boolean(isActive && daysUntilDeadline !== null && daysUntilDeadline < 0);
+  const isUrgent = Boolean(isActive && daysUntilUrgency !== null && daysUntilUrgency <= 0);
 
   let statusSummary = '无截止日期';
   if (!isActive) {
@@ -186,7 +216,7 @@ export function isStudyPlanSubtaskDone(
   return false;
 }
 
-/** 计算学习计划类赏金的有效子任务进度 */
+/** 计算赏金子任务进度（同时支持地图节点子任务与自输入文本子任务） */
 export function getStudyPlanProgress(
   bounty: CityBounty,
   nodes: readonly WorldNode[],
@@ -195,6 +225,7 @@ export function getStudyPlanProgress(
   readonly total: number;
   readonly targetNodes: readonly WorldNode[];
   readonly doneNodeIds: ReadonlySet<string>;
+  readonly customSubtasks: readonly BountyCustomSubtask[];
 } {
   const nodesById = new Map<string, WorldNode>();
   for (const n of nodes) {
@@ -215,11 +246,14 @@ export function getStudyPlanProgress(
       doneNodeIds.add(nid);
     }
   }
+  const customSubtasks = bounty.customSubtasks ?? [];
+  const customDoneCount = customSubtasks.filter((s) => s.completed).length;
   return {
-    done: doneNodeIds.size,
-    total: targetNodes.length,
+    done: doneNodeIds.size + customDoneCount,
+    total: targetNodes.length + customSubtasks.length,
     targetNodes,
     doneNodeIds,
+    customSubtasks,
   };
 }
 

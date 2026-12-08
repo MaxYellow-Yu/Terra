@@ -69,6 +69,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
   const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
+  const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
   const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
   const claimBountyLoot = useWorldStore((s) => s.claimBountyLoot);
   const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
@@ -301,12 +302,9 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
               const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
               const { continent, chapter, cityNode } = resolveContext(bounty.id);
               const isCompleted = bounty.status === 'completed';
-              const planProgress =
-                kind === 'study_plan' ? getStudyPlanProgress(bounty, activeNodes) : null;
+              const planProgress = getStudyPlanProgress(bounty, activeNodes);
               const allSubtasksDone =
-                planProgress !== null &&
-                planProgress.total > 0 &&
-                planProgress.done >= planProgress.total;
+                planProgress.total > 0 && planProgress.done >= planProgress.total;
 
               return (
                 <article
@@ -467,6 +465,39 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                             </div>
                           );
                         })}
+                        {planProgress.customSubtasks.map((sub) => (
+                          <div
+                            key={sub.id}
+                            className="flex items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0C1628] px-2 py-1 text-[11px]"
+                          >
+                            <button
+                              type="button"
+                              disabled={isCompleted}
+                              onClick={() => toggleCustomBountySubtask(bounty.id, sub.id)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            >
+                              <span
+                                className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                  sub.completed
+                                    ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
+                                    : 'border-[#F4EFE6]/30'
+                                }`}
+                              >
+                                {sub.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                              </span>
+                              <span className="shrink-0 rounded bg-[#38BDF8]/14 px-1 py-0.5 text-[9px] text-[#7DD3FC]">
+                                自建
+                              </span>
+                              <span
+                                className={`truncate ${
+                                  sub.completed ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                                }`}
+                              >
+                                {sub.title}
+                              </span>
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}

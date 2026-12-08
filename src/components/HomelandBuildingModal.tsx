@@ -1709,21 +1709,20 @@ export function HomelandBuildingModal() {
           ? '休眠待唤醒'
           : '稳态运转';
 
-    const allDoneToday = physicalDoneToday + mentalDoneToday;
-    const todayCompletionRatio =
-      customHabits.length > 0 ? allDoneToday / customHabits.length : 1;
+    const todayMentalRatio =
+      mentalItems.length > 0 ? mentalDoneToday / mentalItems.length : 1;
     const voyageFocusSec =
       habitState.fleetStatus === 'returned' || habitState.fleetVoyageDate === todayStr
         ? (habitState.fleetFocusSeconds ?? 0)
         : 0;
     const voyageRatio =
       habitState.fleetStatus === 'returned'
-        ? (habitState.fleetCompletionRatio ?? todayCompletionRatio)
+        ? (habitState.fleetCompletionRatio ?? todayMentalRatio)
         : habitState.fleetStatus === 'sailing'
           ? (habitState.fleetVoyageDate === todayStr
-              ? todayCompletionRatio
-              : (habitState.fleetCompletionRatio ?? todayCompletionRatio))
-          : todayCompletionRatio;
+              ? todayMentalRatio
+              : (habitState.fleetCompletionRatio ?? todayMentalRatio))
+          : todayMentalRatio;
     const voyagePreview = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
     const voyageFocusMins = Math.round(voyagePreview.focusMinutes);
 
@@ -1732,7 +1731,7 @@ export function HomelandBuildingModal() {
         ? '帆船满载返航 · 可开盲盒'
         : habitState.fleetStatus === 'sailing'
           ? '星海远航中 · 24:00 返航'
-          : '港湾待命 · 专注任意脑力习惯即启航';
+          : '港湾待命 · 完成或专注任意脑力习惯即启航';
 
     return (
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-5">
@@ -1757,7 +1756,7 @@ export function HomelandBuildingModal() {
               {mentalItems.length}
             </div>
             <div className="mt-1 text-[10px] text-[#7DD3FC]">
-              全部习惯完成 {Math.round(todayCompletionRatio * 100)}% · 历史累计 {habitLogs.length} 次
+              脑力完成率 {Math.round(todayMentalRatio * 100)}% · 历史累计 {habitLogs.length} 次
             </div>
           </div>
 
@@ -1769,7 +1768,7 @@ export function HomelandBuildingModal() {
                 <span>{fleetLabel}</span>
               </div>
               <div className="mt-1 text-[10px] text-[#FDE68A]/85">
-                习惯专注 {voyageFocusMins} 分钟 · 习惯 {voyagePreview.completionPercent}% · 倍率{' '}
+                习惯专注 {voyageFocusMins} 分钟 · 脑力完成 {voyagePreview.completionPercent}% · 倍率{' '}
                 <strong className="font-mono text-[#FEF3C7]">
                   {voyagePreview.multiplier.toFixed(2)}x
                 </strong>

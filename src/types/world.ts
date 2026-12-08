@@ -448,6 +448,13 @@ export function getEffectiveBountyKind(bounty: Pick<CityBounty, 'bountyKind'>): 
   return bounty.bountyKind ?? 'chapter_homework';
 }
 
+/** 赏金任务自输入子任务节点（除地图城邦/灯塔/奇观外的自由拆分子任务） */
+export interface BountyCustomSubtask {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly completed: boolean;
+}
+
 /** 悬赏任务：支持章节作业、不挂靠城市的通用作业、以及多节点复习/学习/预习计划 */
 export interface CityBounty extends SyncMetadata {
   readonly id: EntityId;
@@ -465,6 +472,8 @@ export interface CityBounty extends SyncMetadata {
   readonly targetNodeIds?: readonly EntityId[];
   /** 已完成的子任务节点 ID（用于追踪多节点进度与复习复刷） */
   readonly completedSubtaskNodeIds?: readonly EntityId[];
+  /** 自输入的自由文本子任务节点（可与地图节点子任务混合追踪） */
+  readonly customSubtasks?: readonly BountyCustomSubtask[];
   readonly title: string;
   readonly description?: string;
   /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */

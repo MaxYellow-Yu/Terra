@@ -2,6 +2,7 @@ import type {
   AhaBuildingVariant,
   AhaNote,
   BiomeType,
+  BountyCustomSubtask,
   BountyKind,
   BuildingModuleType,
   BuildingRotation,
@@ -86,6 +87,7 @@ export interface CreateBountyInput {
   readonly cityNodeId?: EntityId;
   readonly chapterId?: EntityId | null;
   readonly targetNodeIds?: readonly EntityId[];
+  readonly customSubtasks?: readonly BountyCustomSubtask[];
   readonly title: string;
   readonly description?: string;
   readonly deadline: string | null;

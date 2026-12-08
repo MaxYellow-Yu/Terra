@@ -3,6 +3,7 @@ import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import type {
   AhaNote,
   BiomeType,
+  BountyCustomSubtask,
   BountyDifficulty,
   BountyKind,
   BrainDumpLog,
@@ -243,6 +244,7 @@ interface ExtraSyncEnvelope {
         readonly continentId?: string | null;
         readonly targetNodeIds?: readonly string[];
         readonly completedSubtaskNodeIds?: readonly string[];
+        readonly customSubtasks?: readonly BountyCustomSubtask[];
       }
     >
   >;
@@ -272,6 +274,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       readonly continentId?: string | null;
       readonly targetNodeIds?: readonly string[];
       readonly completedSubtaskNodeIds?: readonly string[];
+      readonly customSubtasks?: readonly BountyCustomSubtask[];
     }
   > = {};
   for (const bo of snapshot.bounties) {
@@ -280,7 +283,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       bo.studySubKind ||
       bo.continentId ||
       (bo.targetNodeIds && bo.targetNodeIds.length > 0) ||
-      (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0)
+      (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0) ||
+      (bo.customSubtasks && bo.customSubtasks.length > 0)
     ) {
       bountyExtras[bo.id] = {
         bountyKind: bo.bountyKind,
@@ -288,6 +292,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
         continentId: bo.continentId ?? null,
         targetNodeIds: bo.targetNodeIds,
         completedSubtaskNodeIds: bo.completedSubtaskNodeIds,
+        customSubtasks: bo.customSubtasks,
       };
     }
   }
@@ -856,6 +861,7 @@ function assembleSnapshotFromTables(
             continentId: extra.continentId ?? null,
             targetNodeIds: extra.targetNodeIds,
             completedSubtaskNodeIds: extra.completedSubtaskNodeIds,
+            customSubtasks: extra.customSubtasks,
           }
         : bo;
     }),
