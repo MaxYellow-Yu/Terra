@@ -92,6 +92,8 @@ interface TerraAndroidGuardNative {
   updateFocusGuardRules?(blockedPackagesJson: string): string;
   stopFocusGuard(): string;
   configureCloudFocusSync?(configJson: string): string;
+  getNativeRefreshedAuthTokens?(): string;
+  syncWebViewAuthTokens?(accessToken: string, refreshToken: string): string;
   getInstalledApps?(): string;
   previewBreathingOverlay(anchorTitle: string, targetLabel: string): string;
   setKeepScreenOn?(enabled: boolean): string;
@@ -173,6 +175,53 @@ export function syncAndroidCloudFocusConfig(payload: AndroidCloudFocusSyncPayloa
   } catch (err) {
     console.warn('[TerraFocusGuard] configureCloudFocusSync failed:', err);
     return false;
+  }
+}
+
+export interface NativeRefreshedAuthTokens {
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly updatedAtMs: number;
+}
+
+/** 同步读取 Android 原生后台服务在 WebView 休眠期间轮换的新 Supabase token（若无则返回 null） */
+export function readNativeRefreshedAuthTokens(): NativeRefreshedAuthTokens | null {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.getNativeRefreshedAuthTokens) {
+    return null;
+  }
+  try {
+    const raw = bridge.getNativeRefreshedAuthTokens();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeRefreshedAuthTokens>;
+    if (
+      typeof parsed.accessToken === 'string' &&
+      parsed.accessToken.length > 0 &&
+      typeof parsed.refreshToken === 'string' &&
+      parsed.refreshToken.length > 0
+    ) {
+      return {
+        accessToken: parsed.accessToken,
+        refreshToken: parsed.refreshToken,
+        updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : Date.now(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 将 WebView 侧最新 Supabase token 实时同步回 Android 原生服务，避免单次 refresh_token 并发冲突 */
+export function pushWebViewAuthTokensToNative(accessToken: string, refreshToken: string): void {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.syncWebViewAuthTokens || !accessToken || !refreshToken) {
+    return;
+  }
+  try {
+    bridge.syncWebViewAuthTokens(accessToken, refreshToken);
+  } catch {
+    // 忽略非 Android 环境或桥接异常
   }
 }
 

@@ -171,6 +171,31 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
     }
 
     @JavascriptInterface
+    fun getNativeRefreshedAuthTokens(): String {
+        return try {
+            FocusGuardForegroundService.getNativeRefreshedAuthJson(activity.applicationContext)
+        } catch (t: Throwable) {
+            Log.w(TAG, "getNativeRefreshedAuthTokens error", t)
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun syncWebViewAuthTokens(accessToken: String?, refreshToken: String?): String {
+        return try {
+            FocusGuardForegroundService.updateTokensFromWebView(
+                activity.applicationContext,
+                accessToken.orEmpty(),
+                refreshToken.orEmpty(),
+            )
+            "ok"
+        } catch (t: Throwable) {
+            Log.w(TAG, "syncWebViewAuthTokens error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
     fun configureCloudFocusSync(configJson: String?): String {
         if (configJson.isNullOrBlank()) return "empty"
         return try {

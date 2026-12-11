@@ -86,6 +86,26 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             return
         }
 
+        val cls = event.className?.toString().orEmpty()
+        // 关键修复：从华为/鸿蒙桌面（或桌面文件夹）点开 QQ/微信 后约 0.8~1.3 秒，
+        // 桌面常常会延迟补发一条非全屏的文件夹收起/动画窗口事件（如 FrameLayout/PopupWindow），
+        // 若当成「用户按 Home 回到桌面」就会导致遮罩 1 秒后消失、随后 QQ 渲染完又重新弹出！
+        if (FocusGuardForegroundService.isLauncherPackage(pkg)) {
+            val isTransientLauncherView =
+                cls.startsWith("android.widget.") ||
+                    cls.startsWith("android.view.") ||
+                    cls.contains("Popup", ignoreCase = true) ||
+                    cls.contains("Dialog", ignoreCase = true) ||
+                    cls.contains("Folder", ignoreCase = true)
+            val isRealHomeActivity =
+                cls.contains("Launcher", ignoreCase = true) ||
+                    cls.contains("Home", ignoreCase = true) ||
+                    cls.contains("SceneBoard", ignoreCase = true)
+            if (isTransientLauncherView || (!event.isFullScreen && !isRealHomeActivity)) {
+                return
+            }
+        }
+
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
         lastEventPackage = pkg
         lastEventElapsedMs = nowElapsed

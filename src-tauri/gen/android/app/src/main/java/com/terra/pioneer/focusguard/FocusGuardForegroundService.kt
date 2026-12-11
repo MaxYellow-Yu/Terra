@@ -71,6 +71,7 @@ class FocusGuardForegroundService : Service() {
         private const val MAX_REMOTE_FOCUS_AGE_MS = 24 * 60 * 60 * 1000L
         private const val RETURN_GRACE_MS = 3_000L
         private const val RESUME_GRACE_MS = 2_000L
+        private const val OVERLAY_LAUNCHER_SETTLE_MS = 1_800L
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
 
         const val ACTION_START = "com.terra.pioneer.focusguard.START"
@@ -98,7 +99,16 @@ class FocusGuardForegroundService : Service() {
         private const val KEY_SUPA_ANON = "supa_anon"
         private const val KEY_SUPA_ACCESS = "supa_access"
         private const val KEY_SUPA_REFRESH = "supa_refresh"
+        private const val KEY_SUPA_PREV_REFRESH = "supa_prev_refresh"
+        private const val KEY_SUPA_REFRESHED_BY_NATIVE = "supa_refreshed_by_native"
+        private const val KEY_SUPA_TOKEN_UPDATED_AT = "supa_token_updated_at"
         private const val KEY_SUPA_UID = "supa_uid"
+        private const val NATIVE_REFRESH_COOLDOWN_MS = 20_000L
+
+        private val tokenSyncLock = Any()
+
+        @Volatile
+        private var lastNativeRefreshAttemptElapsedMs: Long = 0L
 
         @Volatile
         var isRunning: Boolean = false
@@ -290,35 +300,91 @@ class FocusGuardForegroundService : Service() {
             val hasCloud = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank() &&
                 accessToken.isNotBlank() && userId.isNotBlank()
             val p = prefs(appCtx)
-            val ed = p.edit()
-                .putBoolean(KEY_GUARD_ENABLED, guardEnabled)
-                .putBoolean(KEY_ALWAYS_ON, alwaysOnAndroid)
-                .putBoolean(KEY_LOCAL_FOCUS, localFocusActive)
-                .putString(KEY_LOCAL_ANCHOR, localAnchorTitle.ifBlank { "当前专注探索任务" })
-            if (hasCloud) {
-                ed.putString(KEY_SUPA_URL, supabaseUrl.trim().trimEnd('/'))
-                    .putString(KEY_SUPA_ANON, supabaseAnonKey.trim())
-                    .putString(KEY_SUPA_ACCESS, accessToken.trim())
-                    .putString(KEY_SUPA_REFRESH, refreshToken.trim())
-                    .putString(KEY_SUPA_UID, userId.trim())
-            } else {
-                // 仅在显式退出登录时清空云端凭证与远端专注态
-                ed.putString(KEY_SUPA_URL, "")
-                    .putString(KEY_SUPA_ANON, "")
-                    .putString(KEY_SUPA_ACCESS, "")
-                    .putString(KEY_SUPA_REFRESH, "")
-                    .putString(KEY_SUPA_UID, "")
-                    .putBoolean(KEY_REMOTE_FOCUS, false)
-                    .putString(KEY_REMOTE_ANCHOR, "")
-                    .putString(KEY_REMOTE_STARTED_AT, "")
+            synchronized(tokenSyncLock) {
+                val ed = p.edit()
+                    .putBoolean(KEY_GUARD_ENABLED, guardEnabled)
+                    .putBoolean(KEY_ALWAYS_ON, alwaysOnAndroid)
+                    .putBoolean(KEY_LOCAL_FOCUS, localFocusActive)
+                    .putString(KEY_LOCAL_ANCHOR, localAnchorTitle.ifBlank { "当前专注探索任务" })
+                if (hasCloud) {
+                    val incomingRefresh = refreshToken.trim()
+                    val prevConsumed = p.getString(KEY_SUPA_PREV_REFRESH, "").orEmpty()
+                    val nativeRefreshed = p.getBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)
+                    val isStaleWebViewToken =
+                        nativeRefreshed && prevConsumed.isNotEmpty() && incomingRefresh == prevConsumed
+
+                    ed.putString(KEY_SUPA_URL, supabaseUrl.trim().trimEnd('/'))
+                        .putString(KEY_SUPA_ANON, supabaseAnonKey.trim())
+                        .putString(KEY_SUPA_UID, userId.trim())
+                    if (!isStaleWebViewToken) {
+                        ed.putString(KEY_SUPA_ACCESS, accessToken.trim())
+                            .putString(KEY_SUPA_REFRESH, incomingRefresh)
+                            .putBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)
+                            .putLong(KEY_SUPA_TOKEN_UPDATED_AT, System.currentTimeMillis())
+                    }
+                } else {
+                    // 仅在显式退出登录时清空云端凭证与远端专注态
+                    ed.putString(KEY_SUPA_URL, "")
+                        .putString(KEY_SUPA_ANON, "")
+                        .putString(KEY_SUPA_ACCESS, "")
+                        .putString(KEY_SUPA_REFRESH, "")
+                        .putString(KEY_SUPA_PREV_REFRESH, "")
+                        .putBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)
+                        .putLong(KEY_SUPA_TOKEN_UPDATED_AT, 0L)
+                        .putString(KEY_SUPA_UID, "")
+                        .putBoolean(KEY_REMOTE_FOCUS, false)
+                        .putString(KEY_REMOTE_ANCHOR, "")
+                        .putString(KEY_REMOTE_STARTED_AT, "")
+                }
+                ed.commit()
             }
-            ed.apply()
 
             val shouldRun = guardEnabled && (localFocusActive || alwaysOnAndroid || hasCloud)
             if (shouldRun) {
                 sendServiceAction(appCtx, ACTION_SYNC_CLOUD_CONFIG)
             } else {
                 stopAll(appCtx)
+            }
+        }
+
+        /** 若后台服务在 WebView 休眠期间轮换过 Supabase refresh_token，同步回传给 WebView 防止旧 token 复用导致退出登录 */
+        fun getNativeRefreshedAuthJson(context: Context): String {
+            synchronized(tokenSyncLock) {
+                val p = prefs(context.applicationContext)
+                if (!p.getBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)) {
+                    return ""
+                }
+                val access = p.getString(KEY_SUPA_ACCESS, "").orEmpty()
+                val refresh = p.getString(KEY_SUPA_REFRESH, "").orEmpty()
+                if (access.isBlank() || refresh.isBlank()) {
+                    return ""
+                }
+                return JSONObject().apply {
+                    put("accessToken", access)
+                    put("refreshToken", refresh)
+                    put("updatedAtMs", p.getLong(KEY_SUPA_TOKEN_UPDATED_AT, 0L))
+                }.toString()
+            }
+        }
+
+        /** WebView 侧完成登录、token 刷新或合入原生新 token 后，实时同步回原生存储（自动拦截旧 refresh_token 反向覆盖） */
+        fun updateTokensFromWebView(context: Context, accessToken: String, refreshToken: String) {
+            val cleanAccess = accessToken.trim()
+            val cleanRefresh = refreshToken.trim()
+            if (cleanAccess.isBlank() || cleanRefresh.isBlank()) return
+            synchronized(tokenSyncLock) {
+                val p = prefs(context.applicationContext)
+                val prevConsumed = p.getString(KEY_SUPA_PREV_REFRESH, "").orEmpty()
+                val nativeRefreshed = p.getBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)
+                if (nativeRefreshed && prevConsumed.isNotEmpty() && cleanRefresh == prevConsumed) {
+                    return
+                }
+                p.edit()
+                    .putString(KEY_SUPA_ACCESS, cleanAccess)
+                    .putString(KEY_SUPA_REFRESH, cleanRefresh)
+                    .putBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, false)
+                    .putLong(KEY_SUPA_TOKEN_UPDATED_AT, System.currentTimeMillis())
+                    .commit()
             }
         }
 
@@ -694,11 +760,11 @@ class FocusGuardForegroundService : Service() {
     }
 
     private fun handleReturnToSafeApp(pkg: String, fromAccessibility: Boolean = false) {
-        // 若悬浮窗刚刚弹出不到 650ms，忽略系统过渡期间迟到的桌面 Launcher 事件，防止弹窗瞬间闪烁自关
-        if (fromAccessibility &&
-            isLauncherPackage(pkg) &&
+        // 若悬浮窗刚刚弹出不到 1.8 秒（冷启动 QQ/微信 期间桌面收起动画常在 0.8~1.3 秒补发事件），
+        // 忽略桌面 Launcher 事件，彻底避免「先弹 1s → 消失 → 1s 后又弹」的问题
+        if (isLauncherPackage(pkg) &&
             overlayController?.isActuallyShowing() == true &&
-            (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) < 650L
+            (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) < OVERLAY_LAUNCHER_SETTLE_MS
         ) {
             return
         }
@@ -841,13 +907,43 @@ class FocusGuardForegroundService : Service() {
         fun getWithAutoRefresh(endpoint: String): Pair<Int, String> {
             var r = httpGetJson(endpoint, anonKey, accessToken)
             if (r.first == 401 && refreshToken.isNotBlank()) {
-                val refreshed = refreshSupabaseToken(supaUrl, anonKey, refreshToken)
-                if (refreshed != null) {
-                    accessToken = refreshed.first
-                    p.edit()
-                        .putString(KEY_SUPA_ACCESS, refreshed.first)
-                        .putString(KEY_SUPA_REFRESH, refreshed.second)
-                        .apply()
+                // Terra 正在前台时，由 WebView 内的 @supabase/supabase-js 独占刷新，彻底杜绝双端并发消耗单次 refresh_token！
+                if (isTerraInForeground) {
+                    return r
+                }
+                val nextToken = synchronized(tokenSyncLock) {
+                    val latestAccess = p.getString(KEY_SUPA_ACCESS, "").orEmpty()
+                    val latestRefresh = p.getString(KEY_SUPA_REFRESH, "").orEmpty()
+                    // 若刚刚已有 WebView 或另一线程更新了新 accessToken，先直接用新 token 重试
+                    if (latestAccess.isNotBlank() && latestAccess != accessToken) {
+                        latestAccess
+                    } else {
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        if (latestRefresh.isBlank() ||
+                            (nowElapsed - lastNativeRefreshAttemptElapsedMs) < NATIVE_REFRESH_COOLDOWN_MS
+                        ) {
+                            ""
+                        } else {
+                            lastNativeRefreshAttemptElapsedMs = nowElapsed
+                            val refreshed = refreshSupabaseToken(supaUrl, anonKey, latestRefresh)
+                            if (refreshed != null) {
+                                p.edit()
+                                    .putString(KEY_SUPA_PREV_REFRESH, latestRefresh)
+                                    .putString(KEY_SUPA_ACCESS, refreshed.first)
+                                    .putString(KEY_SUPA_REFRESH, refreshed.second)
+                                    .putBoolean(KEY_SUPA_REFRESHED_BY_NATIVE, true)
+                                    .putLong(KEY_SUPA_TOKEN_UPDATED_AT, System.currentTimeMillis())
+                                    .commit()
+                                Log.i(TAG, "Rotated Supabase token in background; queued sync back to WebView")
+                                refreshed.first
+                            } else {
+                                ""
+                            }
+                        }
+                    }
+                }
+                if (nextToken.isNotBlank()) {
+                    accessToken = nextToken
                     r = httpGetJson(endpoint, anonKey, accessToken)
                 }
             }
@@ -1115,6 +1211,14 @@ class FocusGuardForegroundService : Service() {
             return
         }
 
+        // 当呼吸遮罩正在屏幕上展示时：
+        // 若无障碍服务已连接，不再因为无障碍事件超过 2.5s 无新切换就回退到滞后的 UsageEvents！
+        // （否则用户安安静静看 10s 呼吸窗时，UsageEvents 滞后返回旧的桌面 Launcher 会误把遮罩关掉，1 秒后又重新弹出）
+        // 真正按 Home 或切回 Terra 会由无障碍实时事件或 MainActivity.onResume() 立刻收起。
+        if (overlayController?.isActuallyShowing() == true && TerraGuardAccessibilityService.isConnected) {
+            return
+        }
+
         // 若无障碍服务已连接且刚刚上报过新鲜前台窗口（<= 2.5 秒），优先采用 0ms 实时真相，避免 UsageStats 滞后
         val nowElapsed = SystemClock.elapsedRealtime()
         val a11yPkg = TerraGuardAccessibilityService.lastEventPackage
@@ -1159,7 +1263,7 @@ class FocusGuardForegroundService : Service() {
 
         // 若呼吸遮罩当前正在展示（或已排队挂载），检查用户是否已真正切回 Terra（进程内前台态）或按 Home 回到桌面，若是则自动收起
         if (overlayController?.isActuallyShowing() == true) {
-            val settled = (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) >= 650L
+            val settled = (SystemClock.elapsedRealtime() - lastOverlayShownElapsedMs) >= OVERLAY_LAUNCHER_SETTLE_MS
             if (isTerraInForeground || (settled && isLauncherPackage(topPackage))) {
                 overlayController?.dismiss()
                 lastTriggeredPackage = null

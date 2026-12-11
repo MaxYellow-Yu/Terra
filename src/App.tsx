@@ -23,7 +23,12 @@ import {
   WorldTitleHeader,
 } from '@/components';
 import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
-import { getCurrentSession, getSupabaseClient, getSyncConfig } from '@/db/supabaseClient';
+import {
+  adoptNativeRefreshedSessionIfNeeded,
+  getCurrentSession,
+  getSupabaseClient,
+  getSyncConfig,
+} from '@/db/supabaseClient';
 import {
   startPowerSyncBridge,
   stopPowerSyncBridge,
@@ -174,7 +179,7 @@ export function App() {
       const now = Date.now();
       if (now - lastSyncAt < 800) return;
       lastSyncAt = now;
-      void syncOnAppResume(uid);
+      void adoptNativeRefreshedSessionIfNeeded().then(() => syncOnAppResume(uid));
     };
     window.addEventListener('terra:android-resume', handleWakeSync);
     window.addEventListener('terra:cloud-focus-wakeup', handleWakeSync);
