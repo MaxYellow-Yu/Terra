@@ -7,6 +7,7 @@ import {
   EyeOff,
   Flame,
   Gift,
+  Hammer,
   Heart,
   Lightbulb,
   Moon,
@@ -19,10 +20,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  canAffordCost,
   computeCompanionFocusGrowth,
+  formatResourceCostShort,
+  getBlueprintDef,
   getCitizenAffinityInfo,
   getCitizenLevelInfo,
   getCitizenOutfitMeta,
+  isGrandProjectAwaitingFunding,
 } from '@/db/buildingCatalog';
 import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
@@ -170,6 +175,20 @@ export function FocusSanctum() {
   const [bountyChestSummary, setBountyChestSummary] = useState<FocusSettlementSummary | null>(null);
   const [chestOpened, setChestOpened] = useState(false);
   const [postExitToast, setPostExitToast] = useState<FocusSettlementSummary | null>(null);
+  const [grandProjectInvestMsg, setGrandProjectInvestMsg] = useState<string | null>(null);
+
+  const buildings = useWorldStore((s) => s.buildings);
+  const resources = useWorldStore((s) => s.habitState.resources);
+  const fundGrandProjectNextStage = useWorldStore((s) => s.fundGrandProjectNextStage);
+  const awaitingGrandProject = buildings.find((b) => isGrandProjectAwaitingFunding(b)) ?? null;
+  const awaitingGrandDef = awaitingGrandProject
+    ? getBlueprintDef(awaitingGrandProject.moduleCode)
+    : undefined;
+  const awaitingStageIdx = awaitingGrandProject?.projectStage ?? 0;
+  const awaitingStageDef = awaitingGrandDef?.grandProjectStages?.[awaitingStageIdx] ?? null;
+  const canFundAwaitingGrand =
+    Boolean(awaitingGrandProject && awaitingStageDef) &&
+    canAffordCost(resources, awaitingStageDef!.cost);
 
   const isActive =
     focusSession.phase === 'takeoff' || focusSession.phase === 'cruise';
@@ -411,6 +430,12 @@ export function FocusSanctum() {
                 </div>
               )}
 
+              {(bountyChestSummary.farmlandsRipenedCount ?? 0) > 0 && (
+                <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/14 px-3.5 py-2 text-xs text-emerald-200">
+                  🌾 专注星光催熟了主岛 <strong>{bountyChestSummary.farmlandsRipenedCount} 块星麦农田</strong>，回主岛即可收割入仓！
+                </div>
+              )}
+
               {bountyChestSummary.unlockedBlueprintName && (
                 <div className="rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-2.5 text-xs text-[#BAE6FD]">
                   <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-[#38BDF8]" />
@@ -447,11 +472,48 @@ export function FocusSanctum() {
                 </div>
               )}
 
+              {awaitingGrandProject && awaitingStageDef && (
+                <div className="rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/10 p-3 text-left text-[11px]">
+                  <div className="flex items-center justify-between gap-2 font-semibold text-[#E0F2FE]">
+                    <span className="flex items-center gap-1.5">
+                      <Hammer className="h-3.5 w-3.5 text-[#F59E0B]" />
+                      大工程「{awaitingGrandProject.label ?? awaitingGrandDef?.label}」第 {awaitingStageIdx + 1} 阶段待开工
+                    </span>
+                    <span className="font-mono text-[10px] text-[#FDE68A]">
+                      {formatResourceCostShort(awaitingStageDef.cost)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canFundAwaitingGrand}
+                    onClick={() => {
+                      const res = fundGrandProjectNextStage(awaitingGrandProject.id);
+                      if (res.ok) {
+                        setGrandProjectInvestMsg(
+                          `已投入本次收获开启「${awaitingStageDef.title}」施工！`,
+                        );
+                      }
+                    }}
+                    className="mt-2 w-full rounded-lg bg-[#F59E0B]/25 py-1.5 text-[11px] font-bold text-[#FEF3C7] ring-1 ring-[#F59E0B]/45 transition hover:bg-[#F59E0B]/35 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {canFundAwaitingGrand
+                      ? `投入本次收获推进第 ${awaitingStageIdx + 1} 阶段「${awaitingStageDef.title}」`
+                      : `材料尚差一点（当前 ${resources.aether}以太·${resources.stardust}星尘·${resources.obsidian}黑曜）`}
+                  </button>
+                </div>
+              )}
+              {grandProjectInvestMsg && (
+                <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-[11px] font-semibold text-emerald-200">
+                  🔨 {grandProjectInvestMsg}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   const doneSummary = bountyChestSummary;
                   setBountyChestSummary(null);
+                  setGrandProjectInvestMsg(null);
                   setPostExitToast(doneSummary);
                 }}
                 className="w-full rounded-xl bg-[#38BDF8]/22 py-2.5 text-xs font-semibold text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 transition hover:bg-[#38BDF8]/32"
@@ -507,6 +569,11 @@ export function FocusSanctum() {
                   : ''}
               </span>
             )}
+            {(postExitToast.farmlandsRipenedCount ?? 0) > 0 && (
+              <span className="text-[11px] font-semibold text-emerald-300">
+                🌾 催熟 {postExitToast.farmlandsRipenedCount} 块星麦农田
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -547,6 +614,23 @@ export function FocusSanctum() {
               </div>
             </div>
           </div>
+        )}
+        {awaitingGrandProject && awaitingStageDef && canFundAwaitingGrand && (
+          <button
+            type="button"
+            onClick={() => {
+              const res = fundGrandProjectNextStage(awaitingGrandProject.id);
+              if (res.ok) {
+                setPostExitToast(null);
+              }
+            }}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/18 px-3 py-1.5 text-[11px] font-bold text-[#FEF3C7] transition hover:bg-[#F59E0B]/28"
+          >
+            <Hammer className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>
+              投入本次收获推进「{awaitingGrandProject.label ?? awaitingGrandDef?.label}」第 {awaitingStageIdx + 1} 阶段（{formatResourceCostShort(awaitingStageDef.cost)}）
+            </span>
+          </button>
         )}
       </div>
     );

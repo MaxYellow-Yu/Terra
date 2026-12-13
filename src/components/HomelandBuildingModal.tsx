@@ -8,10 +8,12 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  Clock,
   Compass,
   Crown,
   Flame,
   FlaskConical,
+  GraduationCap,
   Heart,
   ImagePlus,
   Landmark,
@@ -31,6 +33,7 @@ import {
   Trophy,
   UserPlus,
   Users,
+  Wheat,
   X,
   ZoomIn,
 } from 'lucide-react';
@@ -65,7 +68,10 @@ import {
 import { isValidBountyRecord } from '@/utils/bountyUrgency';
 import { BountyGuildPanel } from './BountyGuildPanel';
 import { BountyPlannerPanel } from './BountyPlannerPanel';
+import { GrandProjectPanel } from './GrandProjectPanel';
+import { GranaryPanel } from './GranaryPanel';
 import { MilestoneHallPanel } from './MilestoneHallPanel';
+import { PioneerAcademyPanel } from './PioneerAcademyPanel';
 
 const RARITY_STYLES: Readonly<
   Record<ExhibitRarity, { readonly label: string; readonly cls: string }>
@@ -2504,6 +2510,12 @@ export function HomelandBuildingModal() {
       <Trophy className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'citizen_hall' ? (
       <Users className="h-4.5 w-4.5 text-emerald-400" />
+    ) : kind === 'pioneer_academy' ? (
+      <GraduationCap className="h-4.5 w-4.5 text-[#38BDF8]" />
+    ) : kind === 'granary' ? (
+      <Wheat className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'grand_project' ? (
+      <Clock className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'monument' ? (
       <Award className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : (
@@ -2566,9 +2578,15 @@ export function HomelandBuildingModal() {
                         ? <MilestoneHallPanel />
                         : kind === 'citizen_hall'
                         ? renderCitizenHallBody()
-                        : kind === 'monument'
-                          ? renderMonumentBody()
-                          : renderBlueprintCodexBody()}
+                        : kind === 'pioneer_academy'
+                          ? <PioneerAcademyPanel />
+                          : kind === 'granary'
+                            ? <GranaryPanel onCloseModal={closeModal} />
+                            : kind === 'grand_project'
+                            ? <GrandProjectPanel building={building} onCloseModal={closeModal} />
+                            : kind === 'monument'
+                              ? renderMonumentBody()
+                              : renderBlueprintCodexBody()}
         </div>
       </div>
 

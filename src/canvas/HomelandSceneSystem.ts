@@ -12,15 +12,25 @@ import {
   formatResourceCostShort,
   getBlueprintDef,
   getBuildingVisualScale,
+  hasBuiltGranary,
+  isBuildingActiveConstructionSite,
+  isBuildingCompleted,
+  isFarmlandBuilding,
+  isFarmlandGrowing,
+  isFarmlandRipe,
+  isGrandProjectAwaitingFunding,
+  isTeaBuffActive,
   mergeResourceCosts,
 } from '@/db/buildingCatalog';
 import { useWorldStore } from '@/store/useWorldStore';
 import type { WorldStoreState } from '@/store/useWorldStore';
-import type {
-  CitizenOutfit,
-  HomelandBuilding,
-  HomelandCitizen,
-  HomelandLink,
+import {
+  CITIZEN_PROFESSION_META,
+  type CitizenOutfit,
+  type CitizenProfession,
+  type HomelandBuilding,
+  type HomelandCitizen,
+  type HomelandLink,
 } from '@/types/world';
 import {
   buildExplicitConnections,
@@ -96,14 +106,29 @@ interface CitizenLandmark {
   readonly label: string;
 }
 
+interface RtsCommandRipple {
+  readonly graphics: Graphics;
+  readonly x: number;
+  readonly y: number;
+  readonly color: number;
+  age: number;
+  readonly maxAge: number;
+}
+
+type CitizenTaskKind = 'wander' | 'march' | 'build' | 'visit_academy' | 'farm';
+
 interface CitizenWalkerRig {
   readonly id: string;
   name: string;
   role: string;
-  readonly outfit: CitizenOutfit;
+  outfit: CitizenOutfit;
+  profession: CitizenProfession;
+  professionTier: 1 | 2;
   readonly container: Container;
+  readonly selectionRing: Graphics;
   readonly sprite: Sprite;
   readonly shadow: Sprite;
+  readonly profBadge: Text;
   readonly nameTag: Text;
   readonly bubbleContainer: Container;
   readonly bubbleBg: Graphics;
@@ -115,7 +140,11 @@ interface CitizenWalkerRig {
   waypoints: CitizenWaypoint[];
   readonly baseSpeed: number;
   facing: 1 | -1;
-  mode: 'walking' | 'idle';
+  mode: 'walking' | 'idle' | 'hammering' | 'farming';
+  taskKind: CitizenTaskKind;
+  targetBuildingId: string | null;
+  buildSparkCooldown: number;
+  farmHarvestTimerSec: number;
   idleRemainingSec: number;
   strideAccum: number;
   walkSeqIdx: number;
@@ -205,6 +234,18 @@ function pickLandmarkInteractionBubble(
     accent = 0x6ee7b7;
   } else if (code === 'wonder_citizen_hall') {
     pool = ['🏠 回驿馆歇歇脚', '🍵 驿馆热茶真香', '👋 欢迎新邻居！'];
+  } else if (code === 'wonder_pioneer_academy') {
+    pool = ['🎓 学院钟声响啦', '📐 钻研营造与星象', '📚 赚够经验来转职！'];
+    accent = TERRA_PALETTE.aetherCyan;
+  } else if (code === 'wonder_grand_clocktower') {
+    pool = ['🕰️ 大钟楼好壮观！', '✨ 每一块砖都闪耀', '🔔 期待钟声响彻主岛'];
+    accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'wonder_granary') {
+    pool = ['🌾 谷仓里满是麦香', '🍵 煮壶热茶犒劳大家', '📦 粮食备好准备远航'];
+    accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'structure_star_wheat_field') {
+    pool = ['🌾 星麦穗泛着金光', '☀️ 专注越久长得越快', '💧 给星麦浇点星泉水'];
+    accent = 0x6ee7b7;
   } else if (code.startsWith('civ_clockwork') || code === 'monument_clockwork') {
     pool = ['⚙️ 黄铜齿轮咔哒响', '🔧 蒸汽工艺真精密'];
   } else if (code.startsWith('civ_arcane') || code === 'monument_arcane') {
@@ -281,12 +322,20 @@ export class HomelandSceneSystem {
   private readonly previewCostPill: Container;
   private readonly previewCostBg: Graphics;
   private readonly previewCostText: Text;
+  private readonly rtsOverlayLayer: Container;
+  private readonly marqueeGraphics: Graphics;
   private readonly burstLayer: Container;
 
   private floraSprites: FloraPropRig[] = [];
   private dynamicEntities: Container[] = [];
   private burstMotes: BurstMote[] = [];
+  private rtsRipples: RtsCommandRipple[] = [];
   private citizenRigs = new Map<string, CitizenWalkerRig>();
+  private lastHandledRtsSeq = 0;
+  private buildProgressAccum = new Map<string, number>();
+  private buildCommitTimerSec = 0;
+  private farmGrowthAccum = new Map<string, number>();
+  private farmCommitTimerSec = 0;
   private citizenLandmarks: readonly CitizenLandmark[] = [];
   private activeContinentNames: readonly string[] = [];
   private activeStudyCompanionId: string | null = null;
@@ -394,6 +443,14 @@ export class HomelandSceneSystem {
       this.previewCostPill,
     );
     this.container.addChild(this.previewLayer);
+
+    // 7.5 RTS 框选矩形与指令涟漪层
+    this.rtsOverlayLayer = new Container();
+    this.rtsOverlayLayer.zIndex = 29;
+    this.rtsOverlayLayer.eventMode = 'none';
+    this.marqueeGraphics = new Graphics();
+    this.rtsOverlayLayer.addChild(this.marqueeGraphics);
+    this.container.addChild(this.rtsOverlayLayer);
 
     // 8. 星尘爆发粒子层
     this.burstLayer = new Container();
@@ -574,6 +631,272 @@ export class HomelandSceneSystem {
       wallEdgesForClear,
     );
     this.syncCitizens(state, homelandBuildings);
+
+    // 3. 响应来自 UI 指令栏或大工程面板的 RTS 调度命令
+    const cmd = state.rtsCommandEvent;
+    if (cmd && cmd.seq > this.lastHandledRtsSeq) {
+      this.lastHandledRtsSeq = cmd.seq;
+      this.executeRtsCommand(
+        cmd.citizenIds,
+        cmd.kind,
+        cmd.x,
+        cmd.y,
+        cmd.targetBuildingId ?? null,
+      );
+    }
+  }
+
+  /** 绘制实时 RTS 框选青色半透明矩形 */
+  public updateBoxSelectMarquee(
+    startX: number,
+    startY: number,
+    currX: number,
+    currY: number,
+  ): void {
+    const minX = Math.min(startX, currX);
+    const minY = Math.min(startY, currY);
+    const w = Math.abs(currX - startX);
+    const h = Math.abs(currY - startY);
+    this.marqueeGraphics.clear();
+    if (w < 3 && h < 3) return;
+    this.marqueeGraphics
+      .rect(minX, minY, w, h)
+      .fill({ color: TERRA_PALETTE.aetherCyan, alpha: 0.16 })
+      .stroke({ width: 1.6, color: TERRA_PALETTE.aetherCyan, alpha: 0.92 });
+  }
+
+  public clearBoxSelectMarquee(): void {
+    this.marqueeGraphics.clear();
+  }
+
+  /** 松开框选矩形时，选中框内全部主城居民 */
+  public finishBoxSelectMarquee(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    didDrag: boolean,
+  ): void {
+    this.marqueeGraphics.clear();
+    if (!didDrag) return;
+    const minX = Math.min(startX, endX) - 10;
+    const maxX = Math.max(startX, endX) + 10;
+    const minY = Math.min(startY, endY) - 18;
+    const maxY = Math.max(startY, endY) + 10;
+    const picked: string[] = [];
+    for (const rig of this.citizenRigs.values()) {
+      if (rig.x >= minX && rig.x <= maxX && rig.y >= minY && rig.y <= maxY) {
+        picked.push(rig.id);
+      }
+    }
+    const store = useWorldStore.getState();
+    store.selectCitizens(picked);
+    if (picked.length > 0) {
+      for (const id of picked) {
+        const rig = this.citizenRigs.get(id);
+        if (rig) {
+          this.spawnBurstMotes(rig.x, rig.y - 8, TERRA_PALETTE.aetherCyan, 4);
+        }
+      }
+      store.setBuildFeedback(
+        `已框选 ${picked.length} 位居民！右键空地行军、右键/点击工地开工建造，或右键「拓荒学院」前往转职。`,
+      );
+    }
+  }
+
+  /** 经典 RTS 右键调度：对已选中的居民发布行军 / 建造 / 前往学院指令 */
+  public handleRightClick(worldX: number, worldY: number): void {
+    const state = useWorldStore.getState();
+    if (
+      state.worldView.kind !== 'homeland' ||
+      state.interactionMode !== 'explore' ||
+      state.movingBuildingId
+    ) {
+      return;
+    }
+    if (state.selectedCitizenIds.length === 0) {
+      return;
+    }
+    const hitBuilding = this.hitTestHomelandBuilding(state, worldX, worldY);
+    if (hitBuilding && isBuildingActiveConstructionSite(hitBuilding)) {
+      const pos = getBuildingWorldPosition(hitBuilding);
+      this.executeRtsCommand(state.selectedCitizenIds, 'build', pos.x, pos.y, hitBuilding.id);
+      return;
+    }
+    if (hitBuilding && isFarmlandBuilding(hitBuilding) && isBuildingCompleted(hitBuilding)) {
+      const pos = getBuildingWorldPosition(hitBuilding);
+      this.executeRtsCommand(state.selectedCitizenIds, 'farm', pos.x, pos.y, hitBuilding.id);
+      return;
+    }
+    if (
+      hitBuilding &&
+      hitBuilding.moduleCode === 'wonder_pioneer_academy' &&
+      isBuildingCompleted(hitBuilding)
+    ) {
+      const pos = getBuildingWorldPosition(hitBuilding);
+      this.executeRtsCommand(
+        state.selectedCitizenIds,
+        'visit_academy',
+        pos.x,
+        pos.y,
+        hitBuilding.id,
+      );
+      return;
+    }
+    this.executeRtsCommand(state.selectedCitizenIds, 'move', worldX, worldY, null);
+  }
+
+  private hitTestHomelandBuilding(
+    state: WorldStoreState,
+    worldX: number,
+    worldY: number,
+  ): HomelandBuilding | null {
+    const homelandBuildings = state.buildings
+      .filter((b) => !b.isDeleted && b.locationId === 'homeland')
+      .map((b) => ({ b, pos: getBuildingWorldPosition(b) }))
+      .sort((a, c) => c.pos.y - a.pos.y);
+
+    for (const { b, pos } of homelandBuildings) {
+      const dx = worldX - pos.x;
+      const dy = worldY - pos.y;
+      let hit = false;
+      if (b.moduleType === 'wall') {
+        hit = Math.abs(dx) <= 22 && dy >= -34 && dy <= 14;
+      } else if (b.moduleType === 'road') {
+        hit = Math.hypot(dx, dy) <= 17;
+      } else {
+        const scale = getBuildingVisualScale(b.moduleCode);
+        const halfW = Math.max(15, 28 * scale);
+        const topH = Math.max(24, 48 * scale);
+        const botH = Math.max(10, 16 * scale);
+        const extraStackH = Math.max(0, (b.stackLevel - 1) * 18 * scale);
+        hit = Math.abs(dx) <= halfW && dy >= -topH - extraStackH && dy <= botH;
+      }
+      if (hit) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  private spawnRtsRipple(x: number, y: number, color: number): void {
+    const g = new Graphics();
+    g.position.set(x, y);
+    this.rtsOverlayLayer.addChild(g);
+    this.rtsRipples.push({
+      graphics: g,
+      x,
+      y,
+      color,
+      age: 0,
+      maxAge: 0.62,
+    });
+  }
+
+  private updateRtsRipples(dtSec: number): void {
+    if (this.rtsRipples.length === 0) return;
+    const alive: RtsCommandRipple[] = [];
+    for (const rip of this.rtsRipples) {
+      rip.age += dtSec;
+      if (rip.age >= rip.maxAge) {
+        rip.graphics.destroy();
+        continue;
+      }
+      const t = rip.age / rip.maxAge;
+      const r = 6 + t * 24;
+      const alpha = (1 - t) * 0.9;
+      rip.graphics.clear();
+      rip.graphics
+        .ellipse(0, 0, r, r * 0.56)
+        .stroke({ width: 2.2 * (1 - t * 0.4), color: rip.color, alpha });
+      if (t < 0.45) {
+        rip.graphics
+          .circle(0, 0, 3.2 * (1 - t))
+          .fill({ color: rip.color, alpha: alpha * 0.9 });
+      }
+      alive.push(rip);
+    }
+    this.rtsRipples = alive;
+  }
+
+  /** 为选定居民规划编队/工地/学院寻路并弹出 RTS 响应反馈 */
+  private executeRtsCommand(
+    citizenIds: readonly string[],
+    kind: 'move' | 'build' | 'visit_academy' | 'farm',
+    targetX: number,
+    targetY: number,
+    targetBuildingId: string | null,
+  ): void {
+    const rigs = citizenIds
+      .map((id) => this.citizenRigs.get(id))
+      .filter((r): r is CitizenWalkerRig => Boolean(r));
+    if (rigs.length === 0) return;
+
+    const rippleColor =
+      kind === 'build'
+        ? TERRA_PALETTE.amberGold
+        : kind === 'visit_academy'
+          ? TERRA_PALETTE.aetherCyan
+          : kind === 'farm'
+            ? 0x34d399
+            : 0x34d399;
+    this.spawnRtsRipple(targetX, targetY, rippleColor);
+
+    const state = useWorldStore.getState();
+    const targetBuilding = targetBuildingId
+      ? state.buildings.find((b) => b.id === targetBuildingId && !b.isDeleted) ?? null
+      : null;
+    const bScale = targetBuilding ? getBuildingVisualScale(targetBuilding.moduleCode) : 1;
+    const ringRadius =
+      kind === 'move'
+        ? rigs.length === 1
+          ? 0
+          : 16
+        : Math.max(30, 32 * bScale + 8);
+
+    rigs.forEach((rig, idx) => {
+      const angle = (Math.PI * 2 * idx) / Math.max(1, rigs.length) + 0.35;
+      const desiredX = targetX + Math.cos(angle) * ringRadius;
+      const desiredY = targetY + Math.sin(angle) * ringRadius * 0.72;
+      const safeTarget = this.findNearestClearPoint(desiredX, desiredY);
+      const path = this.findCitizenPath(rig.x, rig.y, safeTarget.x, safeTarget.y);
+
+      rig.taskKind = kind === 'move' ? 'march' : kind;
+      rig.targetBuildingId = targetBuildingId;
+      rig.startX = rig.x;
+      rig.startY = rig.y;
+      rig.waypoints = path.length > 0 ? path : [{ x: safeTarget.x, y: safeTarget.y }];
+      rig.mode = 'walking';
+      rig.strideAccum = 0;
+
+      if (idx === 0) {
+        const line =
+          kind === 'build'
+            ? '🔨 收到！立刻开工建造'
+            : kind === 'visit_academy'
+              ? '🎓 马上前往拓荒学院！'
+              : kind === 'farm'
+                ? targetBuilding && isFarmlandRipe(targetBuilding)
+                  ? '🌾 收到，前去收割星麦！'
+                  : '💧 收到，前去照料星麦田！'
+                : '🏃 收到，正在前往！';
+        this.showCitizenBubble(rig, line, 2.5, rippleColor);
+      }
+    });
+
+    const label = targetBuilding?.label ?? '目标位置';
+    if (kind === 'build') {
+      state.setBuildFeedback(`🔨 已指派 ${rigs.length} 位居民前往「${label}」加速施工！`);
+    } else if (kind === 'visit_academy') {
+      state.setBuildFeedback(`🎓 已指派 ${rigs.length} 位居民前往「拓荒学院」研修转职`);
+    } else if (kind === 'farm') {
+      const ripe = targetBuilding ? isFarmlandRipe(targetBuilding) : false;
+      state.setBuildFeedback(
+        ripe
+          ? `🌾 已指派 ${rigs.length} 位居民前往「${label}」收割成熟星麦！`
+          : `💧 已指派 ${rigs.length} 位居民前往「${label}」照料催熟星麦！`,
+      );
+    }
   }
 
   /**
@@ -604,34 +927,54 @@ export class HomelandSceneSystem {
       return;
     }
 
-    // 3. 探索模式：按前端到后端顺序精确命中建筑 -> 连接段 -> 空白处取消选中
+    // 3. 探索模式：先支持移动端/快捷点击指派已选居民，再命中建筑 -> 连接段 -> 空白处取消选中
+    const hitBuilding = this.hitTestHomelandBuilding(state, worldX, worldY);
+
+    if (state.selectedCitizenIds.length > 0) {
+      if (hitBuilding && isBuildingActiveConstructionSite(hitBuilding)) {
+        const pos = getBuildingWorldPosition(hitBuilding);
+        this.executeRtsCommand(state.selectedCitizenIds, 'build', pos.x, pos.y, hitBuilding.id);
+        return;
+      }
+      if (hitBuilding && isFarmlandBuilding(hitBuilding) && isBuildingCompleted(hitBuilding)) {
+        const pos = getBuildingWorldPosition(hitBuilding);
+        this.executeRtsCommand(state.selectedCitizenIds, 'farm', pos.x, pos.y, hitBuilding.id);
+        return;
+      }
+      if (
+        hitBuilding &&
+        hitBuilding.moduleCode === 'wonder_pioneer_academy' &&
+        isBuildingCompleted(hitBuilding) &&
+        state.rtsBoxSelectMode
+      ) {
+        const pos = getBuildingWorldPosition(hitBuilding);
+        this.executeRtsCommand(
+          state.selectedCitizenIds,
+          'visit_academy',
+          pos.x,
+          pos.y,
+          hitBuilding.id,
+        );
+        return;
+      }
+      if (!hitBuilding && state.rtsBoxSelectMode) {
+        this.executeRtsCommand(state.selectedCitizenIds, 'move', worldX, worldY, null);
+        return;
+      }
+    }
+
+    if (hitBuilding) {
+      if (state.selectedCitizenIds.length > 0) {
+        state.clearSelectedCitizens();
+      }
+      state.selectBuilding(hitBuilding.id);
+      return;
+    }
+
     const homelandBuildings = state.buildings
       .filter((b) => !b.isDeleted && b.locationId === 'homeland')
       .map((b) => ({ b, pos: getBuildingWorldPosition(b) }))
       .sort((a, c) => c.pos.y - a.pos.y);
-
-    // 3a. 优先命中建筑/城墙塔/道路节点（前排优先）
-    for (const { b, pos } of homelandBuildings) {
-      const dx = worldX - pos.x;
-      const dy = worldY - pos.y;
-      let hit = false;
-      if (b.moduleType === 'wall') {
-        hit = Math.abs(dx) <= 22 && dy >= -34 && dy <= 14;
-      } else if (b.moduleType === 'road') {
-        hit = Math.hypot(dx, dy) <= 17;
-      } else {
-        const scale = getBuildingVisualScale(b.moduleCode);
-        const halfW = Math.max(15, 28 * scale);
-        const topH = Math.max(24, 48 * scale);
-        const botH = Math.max(10, 16 * scale);
-        const extraStackH = Math.max(0, (b.stackLevel - 1) * 18 * scale);
-        hit = Math.abs(dx) <= halfW && dy >= -topH - extraStackH && dy <= botH;
-      }
-      if (hit) {
-        state.selectBuilding(b.id);
-        return;
-      }
-    }
 
     // 3b. 其次命中道路或城墙连接段
     const homelandLinks = state.homelandLinks ?? [];
@@ -663,7 +1006,10 @@ export class HomelandSceneSystem {
       return;
     }
 
-    // 3c. 点击空白处 -> 取消选中建筑或连接段
+    // 3c. 点击空白处 -> 取消选中居民、建筑或连接段
+    if (state.selectedCitizenIds.length > 0) {
+      state.clearSelectedCitizens();
+    }
     if (state.selectedBuildingId || state.selectedLinkId) {
       state.clearHomelandSelection();
     }
@@ -932,6 +1278,7 @@ export class HomelandSceneSystem {
 
     this.updateExplorerShip(dtSec);
     this.updateCitizens(dtSec);
+    this.updateRtsRipples(dtSec);
 
     if (this.nightGlowLayer.visible) {
       this.nightGlowLayer.alpha = 0.82 + 0.18 * Math.sin(this.elapsedSec * 1.9);
@@ -1072,8 +1419,122 @@ export class HomelandSceneSystem {
       const stackSpec = this.atlas.stackLayers[building.moduleCode];
       const layers = def?.stackable ? Math.min(Math.max(1, building.stackLevel), 4) : 1;
       const flipScale = building.rotation === 90 || building.rotation === 270 ? -1 : 1;
+      const completed = isBuildingCompleted(building);
+      const activeSite = isBuildingActiveConstructionSite(building);
+      const awaitingFunding = isGrandProjectAwaitingFunding(building);
 
-      if (layers > 1 && stackSpec) {
+      if (!completed) {
+        const tex =
+          this.atlas.buildingByCode[building.moduleCode] ??
+          this.atlas.buildings[building.moduleType];
+        const spriteSize = 58 * scale;
+        const pct = Math.max(0, Math.min(100, building.constructionProgress ?? 0));
+        const totalStages = building.projectTotalStages ?? def?.grandProjectStages?.length ?? 6;
+        const stageIdx = building.projectStage ?? 0;
+        const revealFrac = def?.isGrandProject
+          ? Math.max(
+              0.12,
+              Math.min(1, (stageIdx + (activeSite ? pct / 100 : 0)) / Math.max(1, totalStages)),
+            )
+          : Math.max(0.14, Math.min(1, pct / 100));
+
+        // 1) 蓝图半透明剪影底稿
+        const ghost = new Sprite(tex);
+        ghost.anchor.set(0.5, 0.78);
+        ghost.width = spriteSize;
+        ghost.height = spriteSize;
+        ghost.scale.x = Math.abs(ghost.scale.x) * flipScale;
+        ghost.alpha = 0.28;
+        ghost.tint = 0x7dd3fc;
+        group.addChild(ghost);
+
+        // 2) 自底向上逐层显现的实景主体（使用垂直遮罩精确裁剪）
+        const solid = new Sprite(tex);
+        solid.anchor.set(0.5, 0.78);
+        solid.width = spriteSize;
+        solid.height = spriteSize;
+        solid.scale.x = Math.abs(solid.scale.x) * flipScale;
+        const maskH = spriteSize * revealFrac;
+        const bottomY = spriteSize * 0.22;
+        const clipMask = new Graphics();
+        clipMask.rect(-spriteSize * 0.6, bottomY - maskH, spriteSize * 1.2, maskH + 4).fill(0xffffff);
+        solid.mask = clipMask;
+        group.addChild(clipMask, solid);
+
+        // 3) 手绘木质施工脚手架与交叉斜撑
+        const scaffold = new Graphics();
+        const halfW = 20 * scale;
+        const topY = -36 * scale * Math.max(0.45, revealFrac + 0.15);
+        const baseY = 6 * scale;
+        // 立柱
+        scaffold
+          .moveTo(-halfW, baseY)
+          .lineTo(-halfW, topY)
+          .moveTo(halfW, baseY)
+          .lineTo(halfW, topY)
+          .stroke({ width: 2.2, color: 0xb45309, alpha: 0.92 });
+        // 横梁与 X 型斜撑
+        const midY = (baseY + topY) * 0.52;
+        scaffold
+          .moveTo(-halfW - 3, baseY - 4)
+          .lineTo(halfW + 3, baseY - 4)
+          .moveTo(-halfW - 2, midY)
+          .lineTo(halfW + 2, midY)
+          .moveTo(-halfW, baseY - 4)
+          .lineTo(halfW, midY)
+          .moveTo(halfW, baseY - 4)
+          .lineTo(-halfW, midY)
+          .stroke({ width: 1.5, color: 0xf59e0b, alpha: 0.8 });
+        group.addChild(scaffold);
+
+        // 4) 工地进度条 / 等待注资标签
+        const barW = Math.max(46, 48 * scale);
+        const pillY = 12 * scale;
+        const hud = new Graphics();
+        if (awaitingFunding) {
+          hud
+            .roundRect(-barW * 0.78, pillY - 8, barW * 1.56, 16, 8)
+            .fill({ color: 0x0b1326, alpha: 0.9 })
+            .stroke({ width: 1.2, color: TERRA_PALETTE.amberGold, alpha: 0.9 });
+          const badge = new Text({
+            text: `✨ 待注资 ${stageIdx}/${totalStages}`,
+            style: {
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontSize: 9.5,
+              fontWeight: '700',
+              fill: 0xfde68a,
+            },
+          });
+          badge.anchor.set(0.5);
+          badge.position.set(0, pillY);
+          group.addChild(hud, badge);
+        } else {
+          hud
+            .roundRect(-barW / 2 - 2, pillY - 4, barW + 4, 8, 4)
+            .fill({ color: 0x070b16, alpha: 0.88 })
+            .stroke({ width: 1, color: TERRA_PALETTE.amberGold, alpha: 0.7 });
+          if (pct > 1) {
+            hud
+              .roundRect(-barW / 2, pillY - 2, Math.max(3, (barW * pct) / 100), 4, 2)
+              .fill({ color: TERRA_PALETTE.amberGold, alpha: 0.95 });
+          }
+          const lbl = new Text({
+            text: def?.isGrandProject
+              ? `🔨 ${stageIdx + 1}/${totalStages} · ${Math.round(pct)}%`
+              : `🔨 施工 ${Math.round(pct)}%`,
+            style: {
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontSize: 9,
+              fontWeight: '700',
+              fill: 0xfef3c7,
+              stroke: { color: 0x070b16, width: 2.2 },
+            },
+          });
+          lbl.anchor.set(0.5, 0);
+          lbl.position.set(0, pillY + 6);
+          group.addChild(hud, lbl);
+        }
+      } else if (layers > 1 && stackSpec) {
         // 按每种建筑实测像素比例精确匹配下层基座与顶层屋顶尺寸与层高
         const isGreenhouse = building.moduleCode === 'structure_glass_greenhouse';
         const isCabin = building.moduleCode === 'structure_scholar_cabin';
@@ -1114,7 +1575,77 @@ export class HomelandSceneSystem {
         sprite.width = 58 * scale;
         sprite.height = 58 * scale;
         sprite.scale.x = Math.abs(sprite.scale.x) * flipScale;
-        group.addChild(sprite);
+
+        // 若为已竣工的星麦农田，按成熟度渲染青苗 -> 抽穗 -> 金黄待收割视觉与标签
+        if (def?.isFarmland) {
+          const growth = Math.max(0, Math.min(100, building.cropGrowth ?? 0));
+          const ripe = growth >= 100;
+          const granaryReady = hasBuiltGranary(buildings);
+          if (!ripe) {
+            sprite.tint = growth < 40 ? 0xa7f3d0 : 0xd9f99d;
+            sprite.height = 58 * scale * (0.76 + 0.24 * (growth / 100));
+            group.addChild(sprite);
+
+            const barW = 42 * scale;
+            const pillY = 10 * scale;
+            const hud = new Graphics();
+            hud
+              .roundRect(-barW / 2 - 2, pillY - 3.5, barW + 4, 7, 3.5)
+              .fill({ color: 0x070b16, alpha: 0.85 })
+              .stroke({ width: 1, color: 0x34d399, alpha: 0.7 });
+            if (growth > 1) {
+              hud
+                .roundRect(-barW / 2, pillY - 1.5, Math.max(3, (barW * growth) / 100), 3, 1.5)
+                .fill({ color: 0x34d399, alpha: 0.95 });
+            }
+            const lbl = new Text({
+              text: `🌱 ${Math.round(growth)}%`,
+              style: {
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize: 8.5,
+                fontWeight: '700',
+                fill: 0xd1fae5,
+                stroke: { color: 0x070b16, width: 2 },
+              },
+            });
+            lbl.anchor.set(0.5, 0);
+            lbl.position.set(0, pillY + 5);
+            group.addChild(hud, lbl);
+          } else {
+            const ripeAura = new Sprite(this.glowAmberTexture);
+            ripeAura.anchor.set(0.5);
+            ripeAura.width = 74 * scale;
+            ripeAura.height = 52 * scale;
+            ripeAura.alpha = 0.55;
+            group.addChild(ripeAura, sprite);
+
+            const pillY = 11 * scale;
+            const pillBg = new Graphics();
+            const pillText = new Text({
+              text: granaryReady ? '🌾 待收割' : '⚠️ 需建谷仓',
+              style: {
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize: 9,
+                fontWeight: '700',
+                fill: granaryReady ? 0xfef3c7 : 0xfecaca,
+              },
+            });
+            pillText.anchor.set(0.5);
+            pillText.position.set(0, pillY);
+            const pw = pillText.width + 12;
+            pillBg
+              .roundRect(-pw / 2, pillY - 7.5, pw, 15, 7.5)
+              .fill({ color: 0x0b1326, alpha: 0.9 })
+              .stroke({
+                width: 1.2,
+                color: granaryReady ? TERRA_PALETTE.amberGold : 0xf87171,
+                alpha: 0.9,
+              });
+            group.addChild(pillBg, pillText);
+          }
+        } else {
+          group.addChild(sprite);
+        }
       }
 
       this.entitiesLayer.addChild(group);
@@ -1662,17 +2193,36 @@ export class HomelandSceneSystem {
       }
     }
 
-    // 2. 新增居民或校验既有居民是否因新放建筑/城墙被卡住
+    // 2. 新增居民或校验既有居民状态、职业、选中圈与新障碍避让
+    const selectedSet = new Set(state.selectedCitizenIds);
     for (let i = 0; i < citizens.length; i += 1) {
       const c = citizens[i]!;
       const existing = this.citizenRigs.get(c.id);
       const isCompanion = this.activeStudyCompanionId === c.id;
+      const prof: CitizenProfession = c.profession ?? 'novice';
+      const profTier: 1 | 2 = c.professionTier ?? 1;
+      const profMeta = CITIZEN_PROFESSION_META[prof];
       const desiredTagText = isCompanion ? `★ ${c.name}` : c.name;
+      const desiredBadge = prof === 'novice' ? '' : profMeta.icon;
+      const isSelected = selectedSet.has(c.id);
+
       if (existing) {
+        existing.role = c.role;
+        existing.outfit = c.outfit;
+        existing.profession = prof;
+        existing.professionTier = profTier;
+        existing.selectionRing.visible = isSelected;
+        existing.profBadge.text = desiredBadge;
+        existing.profBadge.visible = desiredBadge.length > 0;
         if (existing.name !== c.name || existing.nameTag.text !== desiredTagText) {
           existing.name = c.name;
           existing.nameTag.text = desiredTagText;
           existing.nameTag.style.fill = isCompanion ? 0xfbbf24 : 0xfef3c7;
+        }
+        if (isSelected && !existing.bubbleContainer.visible) {
+          existing.nameTag.visible = true;
+        } else if (!isSelected) {
+          existing.nameTag.visible = false;
         }
         // 若玩家刚在居民脚下放下建筑/城墙，自动平滑迁至最近安全空地并重置路径
         if (!this.isPointClearForCitizen(existing.x, existing.y)) {
@@ -1715,6 +2265,14 @@ export class HomelandSceneSystem {
       wrap.eventMode = 'static';
       wrap.cursor = 'pointer';
 
+      // RTS 脚下青色发光选中圈
+      const selectionRing = new Graphics();
+      selectionRing
+        .ellipse(0, 1, 13.5, 6.8)
+        .fill({ color: TERRA_PALETTE.aetherCyan, alpha: 0.16 })
+        .stroke({ width: 1.8, color: TERRA_PALETTE.aetherCyan, alpha: 0.95 });
+      selectionRing.visible = isSelected;
+
       const shadow = new Sprite(this.atlas.contactShadow);
       shadow.anchor.set(0.5);
       shadow.position.set(0, 1);
@@ -1726,6 +2284,17 @@ export class HomelandSceneSystem {
       sprite.anchor.set(0.5, 0.92);
       sprite.width = CITIZEN_SPRITE_SIZE;
       sprite.height = CITIZEN_SPRITE_SIZE;
+
+      const profBadge = new Text({
+        text: desiredBadge,
+        style: {
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          fontSize: 9.5,
+        },
+      });
+      profBadge.anchor.set(0.5, 1);
+      profBadge.position.set(10, -CITIZEN_SPRITE_SIZE + 8);
+      profBadge.visible = desiredBadge.length > 0;
 
       const nameTag = new Text({
         text: desiredTagText,
@@ -1739,7 +2308,7 @@ export class HomelandSceneSystem {
       });
       nameTag.anchor.set(0.5, 1);
       nameTag.position.set(0, -CITIZEN_SPRITE_SIZE + 2);
-      nameTag.visible = false;
+      nameTag.visible = isSelected;
 
       // 地标互动 & 相遇打招呼悬浮气泡
       const bubbleContainer = new Container();
@@ -1758,7 +2327,7 @@ export class HomelandSceneSystem {
       bubbleText.anchor.set(0.5, 0.5);
       bubbleContainer.addChild(bubbleBg, bubbleText);
 
-      wrap.addChild(shadow, sprite, nameTag, bubbleContainer);
+      wrap.addChild(selectionRing, shadow, sprite, profBadge, nameTag, bubbleContainer);
 
       wrap.on('pointerover', () => {
         if (!bubbleContainer.visible) {
@@ -1766,22 +2335,32 @@ export class HomelandSceneSystem {
         }
       });
       wrap.on('pointerout', () => {
-        nameTag.visible = false;
+        if (!useWorldStore.getState().selectedCitizenIds.includes(c.id)) {
+          nameTag.visible = false;
+        }
       });
       wrap.on('pointertap', (ev) => {
         ev.stopPropagation();
         markHomelandEntityTap();
         const latest = useWorldStore.getState();
-        const hall = latest.buildings.find(
-          (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_citizen_hall',
-        );
-        latest.setBuildFeedback(`居民「${c.name} · ${c.role}」正在主岛悠闲漫步`);
-        const clickedRig = this.citizenRigs.get(c.id);
-        if (clickedRig) {
-          this.showCitizenBubble(clickedRig, `👋 你好呀，我是${clickedRig.name}！`, 3.2, TERRA_PALETTE.amberGold);
+        if (latest.interactionMode === 'build' || latest.movingBuildingId) {
+          return;
         }
-        if (hall) {
-          latest.openFunctionalBuilding(hall.id);
+        const clickedRig = this.citizenRigs.get(c.id);
+        const liveCitizen = (latest.citizens ?? []).find((item) => item.id === c.id);
+        const liveProf = liveCitizen?.profession ?? 'novice';
+        const liveProfMeta = CITIZEN_PROFESSION_META[liveProf];
+        latest.selectCitizens([c.id]);
+        latest.setBuildFeedback(
+          `已选中「${liveCitizen?.name ?? c.name} · ${liveProfMeta.icon} ${liveCitizen?.role ?? c.role}」——右键空地行军、右键/点击工地开工，或使用底部 RTS 指令栏！`,
+        );
+        if (clickedRig) {
+          this.showCitizenBubble(
+            clickedRig,
+            liveProf === 'builder' ? '🔨 工匠待命中！' : `👋 ${clickedRig.name}待命中！`,
+            2.6,
+            TERRA_PALETTE.aetherCyan,
+          );
         }
       });
 
@@ -1792,9 +2371,13 @@ export class HomelandSceneSystem {
         name: c.name,
         role: c.role,
         outfit: c.outfit,
+        profession: prof,
+        professionTier: profTier,
         container: wrap,
+        selectionRing,
         sprite,
         shadow,
+        profBadge,
         nameTag,
         bubbleContainer,
         bubbleBg,
@@ -1804,9 +2387,13 @@ export class HomelandSceneSystem {
         startX: spawnX,
         startY: spawnY,
         waypoints: [],
-        baseSpeed: 20 + Math.random() * 7,
+        baseSpeed: 22 + Math.random() * 6,
         facing: Math.random() > 0.5 ? 1 : -1,
         mode: 'idle',
+        taskKind: 'wander',
+        targetBuildingId: null,
+        buildSparkCooldown: 0.4,
+        farmHarvestTimerSec: 0,
         idleRemainingSec: 0.6 + Math.random() * 2.0,
         strideAccum: 0,
         walkSeqIdx: 0,
@@ -1913,9 +2500,35 @@ export class HomelandSceneSystem {
     const clampedDt = Math.min(dtSec, 0.08);
     const rigs = Array.from(this.citizenRigs.values());
 
+    const state = useWorldStore.getState();
+    const activeSites = state.buildings.filter((b) => isBuildingActiveConstructionSite(b));
+    const activeSiteMap = new Map<string, HomelandBuilding>();
+    for (const site of activeSites) {
+      activeSiteMap.set(site.id, site);
+    }
+    const ripeFarms = state.buildings.filter((b) => isFarmlandRipe(b));
+    const growingFarms = state.buildings.filter((b) => isFarmlandGrowing(b));
+    const allFarmsMap = new Map<string, HomelandBuilding>();
+    for (const f of [...ripeFarms, ...growingFarms]) {
+      allFarmsMap.set(f.id, f);
+    }
+    const granaryBuilt = hasBuiltGranary(state.buildings);
+    const teaMult = isTeaBuffActive(state.granaryState) ? 1.5 : 1.0;
+
+    // 所有已竣工成长中的农田均享有温和自然生长（约 13%/分钟）
+    for (const gf of growingFarms) {
+      const prev = this.farmGrowthAccum.get(gf.id) ?? 0;
+      this.farmGrowthAccum.set(gf.id, prev + 0.22 * clampedDt);
+    }
+
     for (const rig of rigs) {
       const frames =
         this.atlas.citizenFrames[rig.outfit] ?? this.atlas.citizenFrames.scholar;
+
+      if (rig.selectionRing.visible) {
+        const pulse = 1 + Math.sin(this.elapsedSec * 5.2 + rig.phaseOffset) * 0.08;
+        rig.selectionRing.scale.set(pulse);
+      }
 
       // 更新气泡冷却与平滑弹入/漂浮/淡出动画
       if (rig.bubbleCooldownSec > 0) rig.bubbleCooldownSec -= clampedDt;
@@ -1944,7 +2557,209 @@ export class HomelandSceneSystem {
         }
       }
 
+      // 正在工地施工敲打模式
+      if (rig.mode === 'hammering') {
+        const site = rig.targetBuildingId ? activeSiteMap.get(rig.targetBuildingId) : undefined;
+        if (!site) {
+          rig.mode = 'idle';
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
+          rig.idleRemainingSec = 1.2;
+          continue;
+        }
+        const sitePos = getBuildingWorldPosition(site);
+        rig.facing = sitePos.x >= rig.x ? 1 : -1;
+        const swing = Math.sin(this.elapsedSec * 12 + rig.phaseOffset);
+        const hop = Math.max(0, swing) * 3.2;
+        const scaleAbsX = CITIZEN_SPRITE_SIZE / Math.max(1, frames[0].width);
+        const scaleAbsY = CITIZEN_SPRITE_SIZE / Math.max(1, frames[0].height);
+        rig.sprite.texture = swing > 0 ? frames[0] : frames[2];
+        rig.sprite.scale.set(scaleAbsX * rig.facing, scaleAbsY);
+        rig.sprite.y = -hop;
+        rig.sprite.rotation = swing * 0.14 * rig.facing;
+        rig.shadow.width = 18;
+        rig.shadow.height = 8.5;
+
+        rig.buildSparkCooldown -= clampedDt;
+        if (rig.buildSparkCooldown <= 0) {
+          rig.buildSparkCooldown = 0.42 + Math.random() * 0.25;
+          const sparkX = rig.x + (sitePos.x - rig.x) * 0.42;
+          const sparkY = rig.y - 10 + (sitePos.y - rig.y) * 0.25;
+          this.spawnBurstMotes(sparkX, sparkY, TERRA_PALETTE.amberGold, 2);
+        }
+
+        const profMeta = CITIZEN_PROFESSION_META[rig.profession];
+        const speedMult =
+          rig.professionTier >= 2
+            ? profMeta.masterBuildSpeedMultiplier
+            : profMeta.buildSpeedMultiplier;
+        const durationSec = Math.max(8, site.constructionDurationSec ?? 20);
+        const deltaProg = (100 / durationSec) * speedMult * teaMult * clampedDt;
+        const prevAccum = this.buildProgressAccum.get(site.id) ?? 0;
+        this.buildProgressAccum.set(site.id, prevAccum + deltaProg);
+        continue;
+      }
+
+      // 正在农田耕作照料或收割模式
+      if (rig.mode === 'farming') {
+        const farm = rig.targetBuildingId ? allFarmsMap.get(rig.targetBuildingId) : undefined;
+        if (!farm) {
+          rig.mode = 'idle';
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
+          rig.farmHarvestTimerSec = 0;
+          rig.idleRemainingSec = 1.2;
+          continue;
+        }
+        const farmPos = getBuildingWorldPosition(farm);
+        rig.facing = farmPos.x >= rig.x ? 1 : -1;
+        const swing = Math.sin(this.elapsedSec * 9.5 + rig.phaseOffset);
+        const hop = Math.max(0, swing) * 2.2;
+        const scaleAbsX = CITIZEN_SPRITE_SIZE / Math.max(1, frames[0].width);
+        const scaleAbsY = CITIZEN_SPRITE_SIZE / Math.max(1, frames[0].height);
+        rig.sprite.texture = swing > 0 ? frames[1] : frames[3];
+        rig.sprite.scale.set(scaleAbsX * rig.facing, scaleAbsY);
+        rig.sprite.y = -hop;
+        rig.sprite.rotation = swing * 0.1 * rig.facing;
+        rig.shadow.width = 18;
+        rig.shadow.height = 8.5;
+
+        const isFarmer = rig.profession === 'farmer';
+        const farmerTier = rig.professionTier ?? 1;
+
+        if (isFarmlandRipe(farm)) {
+          // 成熟星麦：挥镰收割倒计时完成后入仓（未建成谷仓则散落提示）
+          rig.buildSparkCooldown -= clampedDt;
+          if (rig.buildSparkCooldown <= 0) {
+            rig.buildSparkCooldown = 0.36;
+            this.spawnBurstMotes(
+              rig.x + (farmPos.x - rig.x) * 0.4,
+              rig.y - 8,
+              TERRA_PALETTE.amberGold,
+              2,
+            );
+          }
+          const harvestDur = isFarmer ? (farmerTier >= 2 ? 0.9 : 1.2) : 1.8;
+          rig.farmHarvestTimerSec += clampedDt * teaMult;
+          if (rig.farmHarvestTimerSec >= harvestDur) {
+            rig.farmHarvestTimerSec = 0;
+            const res = useWorldStore.getState().harvestFarmland(farm.id, rig.id);
+            if (res.ok) {
+              if (res.noGranary) {
+                this.showCitizenBubble(rig, '⚠️ 没建谷仓，麦子散落了！', 3.4, 0xf87171);
+              } else if (res.granaryFull) {
+                this.showCitizenBubble(rig, '⚠️ 星麦谷仓存满啦！', 3.2, TERRA_PALETTE.amberGold);
+              } else {
+                this.spawnBurstMotes(farmPos.x, farmPos.y - 14, TERRA_PALETTE.amberGold, 14);
+                this.showCitizenBubble(
+                  rig,
+                  `🌾 收获 +${res.stored} 麦粮入仓！`,
+                  3.2,
+                  TERRA_PALETTE.amberGold,
+                );
+              }
+            }
+            rig.mode = 'idle';
+            rig.taskKind = 'wander';
+            rig.targetBuildingId = null;
+            rig.idleRemainingSec = 1.4;
+          }
+        } else {
+          // 生长中星麦：浇水照料大幅加速催熟
+          rig.buildSparkCooldown -= clampedDt;
+          if (rig.buildSparkCooldown <= 0) {
+            rig.buildSparkCooldown = 0.55;
+            this.spawnBurstMotes(
+              rig.x + (farmPos.x - rig.x) * 0.4,
+              rig.y - 8,
+              0x34d399,
+              2,
+            );
+          }
+          const tendSpeed = (isFarmer ? (farmerTier >= 2 ? 4.2 : 3.0) : 1.5) * teaMult;
+          const prevG = this.farmGrowthAccum.get(farm.id) ?? 0;
+          this.farmGrowthAccum.set(farm.id, prevG + tendSpeed * clampedDt);
+        }
+        continue;
+      }
+
       if (rig.mode === 'idle') {
+        // 营造工匠空闲时自动寻找最近未完工工地前往施工！
+        if (rig.profession === 'builder' && rig.taskKind === 'wander' && activeSites.length > 0) {
+          let nearestSite = activeSites[0]!;
+          let bestDist = Infinity;
+          for (const site of activeSites) {
+            const sp = getBuildingWorldPosition(site);
+            const d = Math.hypot(sp.x - rig.x, sp.y - rig.y);
+            if (d < bestDist) {
+              bestDist = d;
+              nearestSite = site;
+            }
+          }
+          const sp = getBuildingWorldPosition(nearestSite);
+          const scale = getBuildingVisualScale(nearestSite.moduleCode);
+          const ang = Math.atan2(rig.y - sp.y, rig.x - sp.x);
+          const safe = this.findNearestClearPoint(
+            sp.x + Math.cos(ang) * Math.max(30, 32 * scale + 8),
+            sp.y + Math.sin(ang) * Math.max(24, 24 * scale + 6),
+          );
+          const path = this.findCitizenPath(rig.x, rig.y, safe.x, safe.y);
+          rig.taskKind = 'build';
+          rig.targetBuildingId = nearestSite.id;
+          rig.startX = rig.x;
+          rig.startY = rig.y;
+          rig.waypoints = path.length > 0 ? path : [{ x: safe.x, y: safe.y }];
+          rig.mode = 'walking';
+          rig.strideAccum = 0;
+          if (rig.bubbleRemainingSec <= 0) {
+            this.showCitizenBubble(rig, '🔨 发现新工地，我去帮忙！', 2.6, TERRA_PALETTE.amberGold);
+          }
+          continue;
+        }
+
+        // 拓荒农夫空闲时自动巡田：建成谷仓后自动收割成熟田，平时自动照料成长中农田！
+        if (rig.profession === 'farmer' && rig.taskKind === 'wander') {
+          const candidatePool =
+            granaryBuilt && ripeFarms.length > 0 ? ripeFarms : growingFarms;
+          if (candidatePool.length > 0) {
+            let nearestFarm = candidatePool[0]!;
+            let bestDist = Infinity;
+            for (const f of candidatePool) {
+              const fp = getBuildingWorldPosition(f);
+              const d = Math.hypot(fp.x - rig.x, fp.y - rig.y);
+              if (d < bestDist) {
+                bestDist = d;
+                nearestFarm = f;
+              }
+            }
+            const fp = getBuildingWorldPosition(nearestFarm);
+            const scale = getBuildingVisualScale(nearestFarm.moduleCode);
+            const ang = Math.atan2(rig.y - fp.y, rig.x - fp.x);
+            const safe = this.findNearestClearPoint(
+              fp.x + Math.cos(ang) * Math.max(30, 32 * scale + 6),
+              fp.y + Math.sin(ang) * Math.max(24, 24 * scale + 6),
+            );
+            const path = this.findCitizenPath(rig.x, rig.y, safe.x, safe.y);
+            rig.taskKind = 'farm';
+            rig.targetBuildingId = nearestFarm.id;
+            rig.farmHarvestTimerSec = 0;
+            rig.startX = rig.x;
+            rig.startY = rig.y;
+            rig.waypoints = path.length > 0 ? path : [{ x: safe.x, y: safe.y }];
+            rig.mode = 'walking';
+            rig.strideAccum = 0;
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(
+                rig,
+                isFarmlandRipe(nearestFarm) ? '🌾 星麦熟啦，前去收割！' : '💧 去照料星麦田啦',
+                2.5,
+                0x34d399,
+              );
+            }
+            continue;
+          }
+        }
+
         rig.idleRemainingSec -= clampedDt;
         rig.sprite.texture = frames[3];
         const breath = 1 + Math.sin(this.elapsedSec * 2.4 + rig.phaseOffset) * 0.018;
@@ -1959,6 +2774,8 @@ export class HomelandSceneSystem {
         if (rig.idleRemainingSec <= 0) {
           const path = this.planCitizenWalkPath(rig);
           if (path.length > 0) {
+            rig.taskKind = 'wander';
+            rig.targetBuildingId = null;
             rig.startX = rig.x;
             rig.startY = rig.y;
             rig.waypoints = path;
@@ -1983,15 +2800,54 @@ export class HomelandSceneSystem {
       const distToWp = Math.hypot(dx, dy);
       const isFinalWp = rig.waypoints.length === 1;
 
-      if (distToWp <= (isFinalWp ? 2.4 : 6.0)) {
+      if (distToWp <= (isFinalWp ? 2.8 : 6.0)) {
         rig.waypoints.shift();
         if (rig.waypoints.length === 0) {
           rig.x = currentTarget.x;
           rig.y = currentTarget.y;
-          rig.mode = 'idle';
-          rig.idleRemainingSec = 3.2 + Math.random() * 4.0;
           rig.container.position.set(rig.x, rig.y);
           rig.container.zIndex = Math.round(rig.y);
+
+          if (rig.taskKind === 'build' && rig.targetBuildingId && activeSiteMap.has(rig.targetBuildingId)) {
+            rig.mode = 'hammering';
+            rig.buildSparkCooldown = 0.15;
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(rig, '🔨 叮当叮当施工中！', 2.4, TERRA_PALETTE.amberGold);
+            }
+            continue;
+          }
+
+          if (rig.taskKind === 'farm' && rig.targetBuildingId && allFarmsMap.has(rig.targetBuildingId)) {
+            rig.mode = 'farming';
+            rig.farmHarvestTimerSec = 0;
+            rig.buildSparkCooldown = 0.2;
+            const targetFarm = allFarmsMap.get(rig.targetBuildingId)!;
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(
+                rig,
+                isFarmlandRipe(targetFarm) ? '🌾 挥镰收割星麦中！' : '💧 悉心浇灌星麦中！',
+                2.4,
+                isFarmlandRipe(targetFarm) ? TERRA_PALETTE.amberGold : 0x34d399,
+              );
+            }
+            continue;
+          }
+
+          if (rig.taskKind === 'visit_academy' && rig.targetBuildingId) {
+            const academyId = rig.targetBuildingId;
+            rig.taskKind = 'wander';
+            rig.targetBuildingId = null;
+            rig.mode = 'idle';
+            rig.idleRemainingSec = 3.5;
+            this.showCitizenBubble(rig, '🎓 抵达拓荒学院啦！', 2.8, TERRA_PALETTE.aetherCyan);
+            useWorldStore.getState().openFunctionalBuilding(academyId);
+            continue;
+          }
+
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
+          rig.mode = 'idle';
+          rig.idleRemainingSec = 3.2 + Math.random() * 4.0;
 
           // 抵达地标或景点停步时触发情景互动气泡，并轻转身朝向附近地标
           if (rig.bubbleCooldownSec <= 0 && rig.bubbleRemainingSec <= 0) {
@@ -2026,11 +2882,12 @@ export class HomelandSceneSystem {
         continue;
       }
 
-      // 两位漫步居民迎面近距离相遇时，短暂驻足面向彼此打招呼聊天
-      if (rig.chatCooldownSec <= 0 && rig.bubbleRemainingSec <= 0) {
+      // 两位漫步居民迎面近距离相遇时，短暂驻足面向彼此打招呼聊天（仅限自由漫步，不打断 RTS 指令）
+      if (rig.taskKind === 'wander' && rig.chatCooldownSec <= 0 && rig.bubbleRemainingSec <= 0) {
         const peer = rigs.find(
           (other) =>
             other.id !== rig.id &&
+            other.taskKind === 'wander' &&
             other.chatCooldownSec <= 0 &&
             other.bubbleRemainingSec <= 0 &&
             Math.hypot(other.x - rig.x, other.y - rig.y) <= 28,
@@ -2090,9 +2947,40 @@ export class HomelandSceneSystem {
           nextX = rig.x + vx;
           nextY = rig.y + vy;
         } else {
-          // 遇到障碍物立即停步并在短暂停顿后重新 A* 绕行，绝不穿模
+          // 若正在赶往工地且已足够贴近工地，直接原地进入敲打施工态；否则停步并短暂重规划
+          if (rig.taskKind === 'build' && rig.targetBuildingId) {
+            const site = activeSiteMap.get(rig.targetBuildingId);
+            if (site) {
+              const sp = getBuildingWorldPosition(site);
+              const bScale = getBuildingVisualScale(site.moduleCode);
+              if (Math.hypot(sp.x - rig.x, sp.y - rig.y) <= Math.max(58, 48 * bScale + 20)) {
+                rig.waypoints = [];
+                rig.mode = 'hammering';
+                rig.buildSparkCooldown = 0.15;
+                continue;
+              }
+            }
+          }
+          if (rig.taskKind === 'farm' && rig.targetBuildingId) {
+            const farm = allFarmsMap.get(rig.targetBuildingId);
+            if (farm) {
+              const fp = getBuildingWorldPosition(farm);
+              const bScale = getBuildingVisualScale(farm.moduleCode);
+              if (Math.hypot(fp.x - rig.x, fp.y - rig.y) <= Math.max(58, 48 * bScale + 20)) {
+                rig.waypoints = [];
+                rig.mode = 'farming';
+                rig.farmHarvestTimerSec = 0;
+                rig.buildSparkCooldown = 0.2;
+                continue;
+              }
+            }
+          }
           rig.waypoints = [];
           rig.mode = 'idle';
+          if (rig.taskKind !== 'wander') {
+            rig.taskKind = 'wander';
+            rig.targetBuildingId = null;
+          }
           rig.idleRemainingSec = 0.45 + Math.random() * 0.5;
           continue;
         }
@@ -2134,6 +3022,54 @@ export class HomelandSceneSystem {
 
       rig.container.position.set(rig.x, rig.y);
       rig.container.zIndex = Math.round(rig.y);
+    }
+
+    // 节流提交居民敲打累积的施工进度至全局 store（每 0.35s 刷新一次，兼顾丝滑动画与低开销）
+    if (this.buildProgressAccum.size > 0) {
+      this.buildCommitTimerSec += clampedDt;
+      if (this.buildCommitTimerSec >= 0.35) {
+        this.buildCommitTimerSec = 0;
+        const store = useWorldStore.getState();
+        const entries = Array.from(this.buildProgressAccum.entries());
+        this.buildProgressAccum.clear();
+        for (const [buildingId, delta] of entries) {
+          const site = activeSiteMap.get(buildingId);
+          const res = store.advanceBuildingConstruction(buildingId, delta);
+          if ((res.completed || res.stageCompleted) && site) {
+            const pos = getBuildingWorldPosition(site);
+            this.spawnBurstMotes(pos.x, pos.y - 20, TERRA_PALETTE.amberGold, 18);
+            this.spawnBurstMotes(pos.x, pos.y - 24, TERRA_PALETTE.aetherCyan, 10);
+            for (const rig of rigs) {
+              if (rig.targetBuildingId === buildingId) {
+                rig.mode = 'idle';
+                rig.taskKind = 'wander';
+                rig.targetBuildingId = null;
+                rig.idleRemainingSec = 1.6;
+                this.showCitizenBubble(
+                  rig,
+                  res.completed ? '🎉 终于完工啦！' : `✨ 第 ${res.stageCompleted} 阶段完工！`,
+                  3.2,
+                  TERRA_PALETTE.amberGold,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 节流提交农田生长增量至全局 store（每 0.85s 刷新一次）
+    if (this.farmGrowthAccum.size > 0) {
+      this.farmCommitTimerSec += clampedDt;
+      if (this.farmCommitTimerSec >= 0.85) {
+        this.farmCommitTimerSec = 0;
+        const deltas: Record<string, number> = {};
+        for (const [id, d] of this.farmGrowthAccum.entries()) {
+          if (d > 0) deltas[id] = d;
+        }
+        this.farmGrowthAccum.clear();
+        useWorldStore.getState().advanceFarmlandGrowth(deltas);
+      }
     }
   }
 

@@ -63,15 +63,38 @@ export class CameraController {
   private dragStartClientY = 0;
   private movedBeyondClickThreshold = false;
 
+  private isBoxSelecting = false;
+  private boxPointerId: number | null = null;
+  private boxStartWorldX = 0;
+  private boxStartWorldY = 0;
+
   private flyAnim: ActiveFlyAnimation | null = null;
 
   private readonly onPointerDownBound: (ev: PointerEvent) => void;
   private readonly onPointerMoveBound: (ev: PointerEvent) => void;
   private readonly onPointerUpBound: (ev: PointerEvent) => void;
   private readonly onWheelBound: (ev: WheelEvent) => void;
+  private readonly onContextMenuBound: (ev: MouseEvent) => void;
 
   public onWorldTap?: (worldX: number, worldY: number) => void;
   public onWorldHover?: (worldX: number, worldY: number) => void;
+  public onWorldRightClick?: (worldX: number, worldY: number) => void;
+  public shouldSuppressContextMenu?: () => boolean;
+  public shouldStartBoxSelect?: (ev: PointerEvent) => boolean;
+  public onBoxSelectMove?: (
+    startWorldX: number,
+    startWorldY: number,
+    currWorldX: number,
+    currWorldY: number,
+  ) => void;
+  public onBoxSelectEnd?: (
+    startWorldX: number,
+    startWorldY: number,
+    endWorldX: number,
+    endWorldY: number,
+    didDrag: boolean,
+  ) => void;
+  public onBoxSelectCancel?: () => void;
 
   constructor(
     host: HTMLElement,
@@ -86,6 +109,7 @@ export class CameraController {
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onWheelBound = this.handleWheel.bind(this);
+    this.onContextMenuBound = this.handleContextMenu.bind(this);
   }
 
   public attach(): void {
@@ -94,6 +118,7 @@ export class CameraController {
     window.addEventListener('pointerup', this.onPointerUpBound);
     window.addEventListener('pointercancel', this.onPointerUpBound);
     this.host.addEventListener('wheel', this.onWheelBound, { passive: false });
+    this.host.addEventListener('contextmenu', this.onContextMenuBound);
   }
 
   public detach(): void {
@@ -102,6 +127,7 @@ export class CameraController {
     window.removeEventListener('pointerup', this.onPointerUpBound);
     window.removeEventListener('pointercancel', this.onPointerUpBound);
     this.host.removeEventListener('wheel', this.onWheelBound);
+    this.host.removeEventListener('contextmenu', this.onContextMenuBound);
     this.activePointers.clear();
   }
 
@@ -221,7 +247,18 @@ export class CameraController {
     this.worldContainer.scale.set(this.zoom);
   }
 
+  private handleContextMenu(ev: MouseEvent): void {
+    if (this.shouldSuppressContextMenu?.()) {
+      ev.preventDefault();
+    }
+  }
+
   private handlePointerDown(ev: PointerEvent): void {
+    if (ev.pointerType === 'mouse' && ev.button === 2) {
+      const worldPos = this.screenToWorld(ev.clientX, ev.clientY);
+      this.onWorldRightClick?.(worldPos.x, worldPos.y);
+      return;
+    }
     if (ev.pointerType === 'mouse' && ev.button !== 0) {
       return;
     }
@@ -235,7 +272,23 @@ export class CameraController {
       this.dragStartClientX = ev.clientX;
       this.dragStartClientY = ev.clientY;
       this.movedBeyondClickThreshold = false;
+
+      if (this.shouldStartBoxSelect?.(ev)) {
+        const startWorld = this.screenToWorld(ev.clientX, ev.clientY);
+        this.isBoxSelecting = true;
+        this.boxPointerId = ev.pointerId;
+        this.boxStartWorldX = startWorld.x;
+        this.boxStartWorldY = startWorld.y;
+      } else {
+        this.isBoxSelecting = false;
+        this.boxPointerId = null;
+      }
     } else if (this.activePointers.size === 2) {
+      if (this.isBoxSelecting) {
+        this.isBoxSelecting = false;
+        this.boxPointerId = null;
+        this.onBoxSelectCancel?.();
+      }
       this.movedBeyondClickThreshold = true;
       const [p1, p2] = Array.from(this.activePointers.values());
       if (p1 && p2) {
@@ -259,6 +312,27 @@ export class CameraController {
     }
     tracked.x = ev.clientX;
     tracked.y = ev.clientY;
+
+    if (this.isBoxSelecting && this.boxPointerId === ev.pointerId && this.activePointers.size === 1) {
+      if (
+        Math.hypot(
+          ev.clientX - this.dragStartClientX,
+          ev.clientY - this.dragStartClientY,
+        ) > 6
+      ) {
+        this.movedBeyondClickThreshold = true;
+      }
+      if (this.movedBeyondClickThreshold) {
+        const currWorld = this.screenToWorld(ev.clientX, ev.clientY);
+        this.onBoxSelectMove?.(
+          this.boxStartWorldX,
+          this.boxStartWorldY,
+          currWorld.x,
+          currWorld.y,
+        );
+      }
+      return;
+    }
 
     if (this.activePointers.size === 1) {
       const dx = ev.clientX - this.lastPanX;
@@ -309,6 +383,24 @@ export class CameraController {
   private handlePointerUp(ev: PointerEvent): void {
     const wasSinglePointer = this.activePointers.size === 1;
     const hadTracked = this.activePointers.delete(ev.pointerId);
+
+    if (this.isBoxSelecting && this.boxPointerId === ev.pointerId) {
+      const didDrag = this.movedBeyondClickThreshold;
+      this.isBoxSelecting = false;
+      this.boxPointerId = null;
+      const worldPos = this.screenToWorld(ev.clientX, ev.clientY);
+      this.onBoxSelectEnd?.(
+        this.boxStartWorldX,
+        this.boxStartWorldY,
+        worldPos.x,
+        worldPos.y,
+        didDrag,
+      );
+      if (!didDrag && ev.target === this.host.querySelector('canvas')) {
+        this.onWorldTap?.(worldPos.x, worldPos.y);
+      }
+      return;
+    }
 
     if (
       hadTracked &&

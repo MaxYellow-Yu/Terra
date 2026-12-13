@@ -108,21 +108,21 @@ export function ResourcePill() {
       className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/82 px-2.5 py-1.5 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] lg:gap-4 lg:bg-[#0F1729]/78 lg:px-4 lg:py-2.5"
       aria-label="同源基建资源"
     >
-      <div className="flex items-center gap-1 lg:gap-2" title="以太结晶：点亮灯塔与探索产出的核心能量">
+      <div className="flex items-center gap-1 lg:gap-2" title="以太结晶【专注产出】：由专注时长产出，用于开垦基建、铺路、学院与大工程施工">
         <AetherCrystalIcon />
         <span className="font-mono text-xs font-medium tracking-wide text-[#F4EFE6] lg:text-sm">
           {resources.aether}
         </span>
       </div>
 
-      <div className="flex items-center gap-1 lg:gap-2" title="灵感星尘：记录顿悟碎片与远航探索的稀有星辉">
+      <div className="flex items-center gap-1 lg:gap-2" title="灵感星尘【思考产出】：由顿悟笔记、点亮灯塔与脑力帆船产出，用于文明建筑、灯光氛围与奇观星辉">
         <StardustIcon />
         <span className="font-mono text-xs font-medium tracking-wide text-[#F4EFE6] lg:text-sm">
           {resources.stardust}
         </span>
       </div>
 
-      <div className="flex items-center gap-1 lg:gap-2" title="黑曜石碎块：格挡走神杂念与完成城市赏金的建材">
+      <div className="flex items-center gap-1 lg:gap-2" title="黑曜石碎块【交付与克制产出】：由完成赏金任务与格挡走神杂念产出，用于黑曜石城墙、奇观地基与守城防线">
         <ObsidianShardIcon />
         <span className="font-mono text-xs font-medium tracking-wide text-[#F4EFE6] lg:text-sm">
           {resources.obsidian}

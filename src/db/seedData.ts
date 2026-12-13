@@ -9,6 +9,7 @@ import type {
   HabitLog,
   HabitState,
   HomelandBuilding,
+  HomelandCitizen,
   HomelandProfile,
   TeleportObelisk,
   TimeCapsuleLetter,
@@ -60,7 +61,29 @@ export const DEMO_IDS = {
   CHAPTER_MALLOC: 'a1000000-0000-4000-8000-000000000006',
   CHAPTER_GRAPH: 'a1000000-0000-4000-8000-000000000007',
   CHAPTER_DP: 'a1000000-0000-4000-8000-000000000008',
+  CITIZEN_PAMMY: '5e6f7a80-9b1c-4d2e-8f30-600000000001',
 } as const;
+
+/** 创建初始伴读与拓荒居民 Pammy（确保尚未建造「拓荒驿馆」时即可指派建造建筑） */
+export function createStarterCitizenPammy(
+  createdAt: string = new Date().toISOString(),
+): HomelandCitizen {
+  return {
+    id: DEMO_IDS.CITIZEN_PAMMY,
+    name: 'Pammy',
+    role: '见习新民',
+    outfit: 'scholar',
+    profession: 'novice',
+    professionTier: 1,
+    homeX: -48,
+    homeY: -44,
+    exp: 0,
+    affinity: 0,
+    focusSecondsTogether: 0,
+    focusSessionsTogether: 0,
+    createdAt,
+  };
+}
 
 export const WORLD_SCHEMA_VERSION = 4;
 
@@ -1041,8 +1064,16 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
     habitLogs,
     unlockedBlueprints,
     clearedContinents: [],
-    citizens: [],
-    studyCompanionId: null,
+    citizens: [createStarterCitizenPammy(nowIso)],
+    studyCompanionId: DEMO_IDS.CITIZEN_PAMMY,
+    granaryState: {
+      storedGrain: 0,
+      fleetRationStacks: 0,
+      teaBuffExpiresAt: null,
+      battleRations: 0,
+      lastTeaPartyDate: null,
+      totalGrainHarvested: 0,
+    },
     museumWings: [...DEFAULT_MUSEUM_WINGS],
     museumExhibits: [...createSeedMuseumExhibits(nowIso)],
     timeCapsules: defaultTimeCapsules,

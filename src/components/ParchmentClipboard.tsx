@@ -6,6 +6,7 @@ import {
   Compass,
   Flame,
   Gift,
+  Hammer,
   Home,
   Layers,
   Lightbulb,
@@ -21,9 +22,19 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Wheat,
   X,
 } from 'lucide-react';
-import { getBlueprintDef } from '@/db/buildingCatalog';
+import { getBuildingWorldPosition } from '@/canvas/autoTile';
+import {
+  getBlueprintDef,
+  hasBuiltGranary,
+  isBuildingActiveConstructionSite,
+  isBuildingCompleted,
+  isFarmlandBuilding,
+  isFarmlandRipe,
+  isGrandProjectAwaitingFunding,
+} from '@/db/buildingCatalog';
 import { selectSelectedNode, useWorldStore } from '@/store/useWorldStore';
 import {
   BIOME_META,
@@ -195,6 +206,9 @@ export function ParchmentClipboard({
   const removeHomelandLink = useWorldStore((s) => s.removeHomelandLink);
   const clearHomelandSelection = useWorldStore((s) => s.clearHomelandSelection);
   const openFunctionalBuilding = useWorldStore((s) => s.openFunctionalBuilding);
+  const citizens = useWorldStore((s) => s.citizens);
+  const selectCitizens = useWorldStore((s) => s.selectCitizens);
+  const issueRtsCommand = useWorldStore((s) => s.issueRtsCommand);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const setInteractionMode = useWorldStore((s) => s.setInteractionMode);
 
@@ -417,16 +431,134 @@ export function ParchmentClipboard({
           const isStackable = Boolean(bpDef?.stackable);
           const isMovingThis = movingBuildingId === selectedBuilding.id;
           const hasSpecialFunction = Boolean(bpDef?.functionalKind);
+          const completed = isBuildingCompleted(selectedBuilding);
+          const activeSite = isBuildingActiveConstructionSite(selectedBuilding);
+          const awaitingFunding = isGrandProjectAwaitingFunding(selectedBuilding);
+          const buildPct = Math.round(selectedBuilding.constructionProgress ?? 0);
+          const canOpenFunction = hasSpecialFunction && (completed || Boolean(bpDef?.isGrandProject));
+          const allCitizens = citizens ?? [];
+          const builders = allCitizens.filter((c) => c.profession === 'builder');
+          const farmers = allCitizens.filter((c) => c.profession === 'farmer');
+          const isFarm = isFarmlandBuilding(selectedBuilding) && completed;
+          const farmRipe = isFarmlandRipe(selectedBuilding);
+          const farmPct = Math.round(selectedBuilding.cropGrowth ?? 0);
+          const granaryBuilt = hasBuiltGranary(buildings);
           return (
             <div className="space-y-2.5 border-t border-[#9B7A4B]/25 pt-2.5 text-[11px]">
-              {hasSpecialFunction && (
+              {isFarm && (
+                <div className="space-y-1.5 rounded-xl border border-[#15803D]/35 bg-[#DCFCE7]/75 p-2.5 text-[#14532D]">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="flex items-center gap-1">
+                      <Wheat className="h-3.5 w-3.5 text-[#15803D]" />
+                      {farmRipe ? '星麦已成熟待收割' : '星麦田生长中'}
+                    </span>
+                    <span className="font-mono">{farmPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#15803D]/20">
+                    <div
+                      className={`h-full rounded-full transition-all ${farmRipe ? 'bg-[#D97706]' : 'bg-[#16A34A]'}`}
+                      style={{ width: `${Math.max(4, farmPct)}%` }}
+                    />
+                  </div>
+                  {!granaryBuilt && (
+                    <div className="rounded-lg bg-[#FEE2E2]/90 px-2 py-1 text-[10px] font-semibold text-[#991B1B]">
+                      ⚠️ 尚未建成「星麦谷仓」，此刻收割的粮食无法储存！请先建造「星麦谷仓」。
+                    </div>
+                  )}
+                  {allCitizens.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const crew = farmers.length > 0 ? farmers : allCitizens;
+                        const ids = crew.map((c) => c.id);
+                        const pos = getBuildingWorldPosition(selectedBuilding);
+                        selectCitizens(ids);
+                        issueRtsCommand({
+                          citizenIds: ids,
+                          kind: 'farm',
+                          x: pos.x,
+                          y: pos.y,
+                          targetBuildingId: selectedBuilding.id,
+                        });
+                      }}
+                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#15803D] py-1.5 text-[11px] font-bold text-[#F0FDF4] transition hover:bg-[#166534]"
+                    >
+                      <Wheat className="h-3 w-3" />
+                      <span>
+                        {farmRipe
+                          ? farmers.length > 0
+                            ? `派拓荒农夫前来收割（${farmers.length}人）`
+                            : '派居民前来收割'
+                          : farmers.length > 0
+                            ? `派拓荒农夫照料催熟（${farmers.length}人）`
+                            : '派居民前来照料'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {!completed && (
+                <div className="space-y-1.5 rounded-xl border border-[#B45309]/35 bg-[#FEF3C7]/75 p-2.5 text-[#78350F]">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="flex items-center gap-1">
+                      <Hammer className="h-3.5 w-3.5 text-[#B45309]" />
+                      {awaitingFunding
+                        ? `第 ${selectedBuilding.projectStage ?? 0}/${selectedBuilding.projectTotalStages ?? 6} 阶段待注资`
+                        : bpDef?.isGrandProject
+                          ? `第 ${(selectedBuilding.projectStage ?? 0) + 1}/${selectedBuilding.projectTotalStages ?? 6} 阶段施工中`
+                          : '建筑工地施工中'}
+                    </span>
+                    {activeSite && <span className="font-mono">{buildPct}%</span>}
+                  </div>
+                  {activeSite && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#B45309]/20">
+                      <div
+                        className="h-full rounded-full bg-[#D97706] transition-all"
+                        style={{ width: `${Math.max(4, buildPct)}%` }}
+                      />
+                    </div>
+                  )}
+                  {activeSite && allCitizens.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const crew = builders.length > 0 ? builders : allCitizens;
+                        const ids = crew.map((c) => c.id);
+                        const pos = getBuildingWorldPosition(selectedBuilding);
+                        selectCitizens(ids);
+                        issueRtsCommand({
+                          citizenIds: ids,
+                          kind: 'build',
+                          x: pos.x,
+                          y: pos.y,
+                          targetBuildingId: selectedBuilding.id,
+                        });
+                      }}
+                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#B45309] py-1.5 text-[11px] font-bold text-[#FEF3C7] transition hover:bg-[#92400E]"
+                    >
+                      <Hammer className="h-3 w-3" />
+                      <span>
+                        {builders.length > 0
+                          ? `召唤工匠加速施工（${builders.length}人）`
+                          : `派全体居民前来施工（${allCitizens.length}人）`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {canOpenFunction && (
                 <button
                   type="button"
                   onClick={() => openFunctionalBuilding(selectedBuilding.id)}
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] py-2 text-xs font-bold text-white shadow-md transition hover:brightness-110"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>进入「{bpDef?.functionBadge ?? '特殊功能'}」</span>
+                  <span>
+                    {awaitingFunding
+                      ? '投入下一阶段工程材料'
+                      : `进入「${bpDef?.functionBadge ?? '特殊功能'}」`}
+                  </span>
                 </button>
               )}
 

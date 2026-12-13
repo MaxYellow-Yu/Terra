@@ -200,6 +200,10 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
     buildSakuraArbor,
     buildCitizenHall,
     buildDirtPath,
+    buildPioneerAcademy,
+    buildGrandClocktower,
+    buildGranary,
+    buildStarWheatField,
   ] = await Promise.all([
     Assets.load<Texture>('/assets/homeland-island.png'),
     Assets.load<Texture>('/assets/sprites/node-wonder.png'),
@@ -251,6 +255,10 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
     Assets.load<Texture>('/assets/sprites/build-sakura-arbor.png'),
     Assets.load<Texture>('/assets/sprites/build-citizen-hall.png'),
     Assets.load<Texture>('/assets/sprites/build-dirt-path.png'),
+    Assets.load<Texture>('/assets/sprites/build-pioneer-academy.png'),
+    Assets.load<Texture>('/assets/sprites/build-grand-clocktower.png'),
+    Assets.load<Texture>('/assets/sprites/build-granary.png'),
+    Assets.load<Texture>('/assets/sprites/build-star-wheat-field.png'),
     preloadBiomeGroundTextures(),
   ]);
 
@@ -344,6 +352,10 @@ export async function loadTerraSpriteAtlas(): Promise<TerraSpriteAtlas> {
       wonder_bounty_planner: buildBountyPlanner,
       wonder_milestone_hall: buildMilestoneHall,
       wonder_citizen_hall: buildCitizenHall,
+      wonder_pioneer_academy: buildPioneerAcademy,
+      wonder_grand_clocktower: buildGrandClocktower,
+      wonder_granary: buildGranary,
+      structure_star_wheat_field: buildStarWheatField,
       structure_glass_greenhouse: buildStructure,
       structure_scholar_cabin: buildCabin,
       structure_oriental_pavilion: buildPavilion,

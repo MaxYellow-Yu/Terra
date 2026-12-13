@@ -4,6 +4,7 @@ import type {
   CivilizationStyle,
   ClearedContinentRecord,
   HomelandBuilding,
+  HomelandGranaryState,
   ResourceInventory,
   UnlockedBlueprint,
 } from '@/types/world';
@@ -19,6 +20,9 @@ export type BuildingFunctionKind =
   | 'bounty_planner'
   | 'milestone_hall'
   | 'citizen_hall'
+  | 'pioneer_academy'
+  | 'granary'
+  | 'grand_project'
   | 'monument';
 
 export type CivBlueprintTier = 'beacon' | 'city' | 'wonder' | 'monument';
@@ -26,15 +30,19 @@ export type CivBlueprintTier = 'beacon' | 'city' | 'wonder' | 'monument';
 /** 母港基础居民人口上限（未建造其他大陆城邦建筑前） */
 export const BASE_POPULATION_CAP = 3;
 
-/** 招募 1 位新居民所需的资源消耗 */
+/** 招募 1 位新居民所需的资源消耗（方案 B：基础建设与人口仅消耗以太结晶） */
 export const CITIZEN_RECRUIT_COST: Readonly<Partial<ResourceInventory>> = {
-  aether: 30,
-  stardust: 18,
-  obsidian: 10,
+  aether: 35,
 };
 
 /** 道路/城墙连接段每单位长度像素（向上取整计费） */
 export const LINK_SEGMENT_UNIT_PX = 56;
+
+export interface GrandProjectStageDef {
+  readonly title: string;
+  readonly summary: string;
+  readonly cost: Readonly<Partial<ResourceInventory>>;
+}
 
 export interface BuildingBlueprintDef {
   readonly moduleCode: string;
@@ -71,6 +79,16 @@ export interface BuildingBlueprintDef {
   readonly requiresCoastline?: boolean;
   /** 是否为主岛预生成核心建筑（可移动，不可拆除） */
   readonly isPrebuiltCore?: boolean;
+  /** 居民建造基础工期（秒）；未填则按建筑类型自动决定（道路/城墙/预生成核心瞬建） */
+  readonly constructionDurationSec?: number;
+  /** 是否为分阶段大型奇观工程（需逐阶段投入方案 B 资源并由居民施工） */
+  readonly isGrandProject?: boolean;
+  /** 分阶段大型工程各阶段定义（第 1 阶段在放置地基时同步注资） */
+  readonly grandProjectStages?: readonly GrandProjectStageDef[];
+  /** 是否为可种植与收割的农田地块 */
+  readonly isFarmland?: boolean;
+  /** 建成仓库后提供的初始存粮容量（每额外堆叠一层 +100 容量） */
+  readonly granaryStorageBonus?: number;
 }
 
 const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
@@ -81,7 +99,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '齿轮灯塔',
     description: '黄铜齿轮风大陆灯塔图纸：发条信号灯柱与蒸汽铜罩（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/clockwork-beacon.png',
-    cost: { aether: 38, stardust: 24, obsidian: 12 },
+    cost: { aether: 38, stardust: 24 },
     emitsLight: 'warm',
     visualScale: 1.05,
     requiredCivStyle: 'clockwork',
@@ -95,7 +113,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '紫晶灯塔',
     description: '秘法浮空风大陆灯塔图纸：悬空紫晶与星纹灯柱（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/arcane-beacon.png',
-    cost: { aether: 38, stardust: 28, obsidian: 10 },
+    cost: { aether: 38, stardust: 28 },
     emitsLight: 'cyan',
     visualScale: 1.05,
     requiredCivStyle: 'arcane',
@@ -109,7 +127,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '琉璃灯楼',
     description: '东方古建筑风大陆灯塔图纸：朱柱飞檐与暖黄宫灯（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/oriental-beacon.png',
-    cost: { aether: 38, stardust: 26, obsidian: 12 },
+    cost: { aether: 38, stardust: 26 },
     emitsLight: 'warm',
     visualScale: 1.05,
     requiredCivStyle: 'oriental',
@@ -123,7 +141,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '全息信标',
     description: '赛博电路风大陆灯塔图纸：霓虹光束阵列信号塔（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/cyber-beacon.png',
-    cost: { aether: 42, stardust: 24, obsidian: 14 },
+    cost: { aether: 42, stardust: 24 },
     emitsLight: 'cyan',
     visualScale: 1.05,
     requiredCivStyle: 'cyber',
@@ -137,7 +155,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '白石火炬',
     description: '古典大理石风大陆灯塔图纸：科林斯柱火盆与星火（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/classical-beacon.png',
-    cost: { aether: 38, stardust: 24, obsidian: 12 },
+    cost: { aether: 38, stardust: 24 },
     emitsLight: 'warm',
     visualScale: 1.05,
     requiredCivStyle: 'classical',
@@ -151,7 +169,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '荧光潮灯',
     description: '深渊荧光风大陆灯塔图纸：深海珊瑚与青绿发光珠（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/abyssal-beacon.png',
-    cost: { aether: 38, stardust: 28, obsidian: 10 },
+    cost: { aether: 38, stardust: 28 },
     emitsLight: 'emerald',
     visualScale: 1.05,
     requiredCivStyle: 'abyssal',
@@ -165,7 +183,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '轨道信标',
     description: '星环轨道风大陆灯塔图纸：微重力环与深空信标（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/orbital-beacon.png',
-    cost: { aether: 44, stardust: 26, obsidian: 15 },
+    cost: { aether: 44, stardust: 26 },
     emitsLight: 'cyan',
     visualScale: 1.05,
     requiredCivStyle: 'orbital',
@@ -179,7 +197,7 @@ const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '符文烽火',
     description: '北欧秘境巨石风大陆灯塔图纸：冰蓝卢恩石柱与暖火（藏经阁 ≥ 1 层可解锁）。',
     previewPath: '/assets/civs/nordic-beacon.png',
-    cost: { aether: 36, stardust: 22, obsidian: 18 },
+    cost: { aether: 36, stardust: 22 },
     emitsLight: 'cyan',
     visualScale: 1.05,
     requiredCivStyle: 'nordic',
@@ -196,7 +214,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '齿轮钟城',
     description: '黄铜齿轮风大陆城邦图纸：多层蒸汽钟楼与铜穹大厅（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/clockwork-city.png',
-    cost: { aether: 62, stardust: 38, obsidian: 24 },
+    cost: { aether: 62, stardust: 38 },
     emitsLight: 'warm',
     visualScale: 1.2,
     requiredCivStyle: 'clockwork',
@@ -210,7 +228,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '奥术学院',
     description: '秘法浮空风大陆城邦图纸：浮石穹殿与星晶高塔（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/arcane-city.png',
-    cost: { aether: 62, stardust: 44, obsidian: 20 },
+    cost: { aether: 62, stardust: 44 },
     emitsLight: 'cyan',
     visualScale: 1.2,
     requiredCivStyle: 'arcane',
@@ -224,7 +242,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '朱墙书院',
     description: '东方古建筑风大陆城邦图纸：重檐青瓦与庭院回廊（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/oriental-city.png',
-    cost: { aether: 62, stardust: 40, obsidian: 24 },
+    cost: { aether: 62, stardust: 40 },
     emitsLight: 'warm',
     visualScale: 1.2,
     requiredCivStyle: 'oriental',
@@ -238,7 +256,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '数据枢纽',
     description: '赛博电路风大陆城邦图纸：霓虹光幕与算力核心楼（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/cyber-city.png',
-    cost: { aether: 68, stardust: 40, obsidian: 26 },
+    cost: { aether: 68, stardust: 40 },
     emitsLight: 'cyan',
     visualScale: 1.2,
     requiredCivStyle: 'cyber',
@@ -252,7 +270,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '柱廊圣殿',
     description: '古典大理石风大陆城邦图纸：白石三角山墙与露天剧场（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/classical-city.png',
-    cost: { aether: 62, stardust: 40, obsidian: 24 },
+    cost: { aether: 62, stardust: 40 },
     emitsLight: 'warm',
     visualScale: 1.2,
     requiredCivStyle: 'classical',
@@ -266,7 +284,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '珊瑚潮宫',
     description: '深渊荧光风大陆城邦图纸：珍珠贝壳穹顶与荧光海藻（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/abyssal-city.png',
-    cost: { aether: 62, stardust: 44, obsidian: 20 },
+    cost: { aether: 62, stardust: 44 },
     emitsLight: 'emerald',
     visualScale: 1.2,
     requiredCivStyle: 'abyssal',
@@ -280,7 +298,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '轨道穹顶',
     description: '星环轨道风大陆城邦图纸：钛白生态舱与重力环港（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/orbital-city.png',
-    cost: { aether: 70, stardust: 44, obsidian: 30 },
+    cost: { aether: 70, stardust: 44 },
     emitsLight: 'cyan',
     visualScale: 1.2,
     requiredCivStyle: 'orbital',
@@ -294,7 +312,7 @@ const CIV_CITY_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '巨木长厅',
     description: '北欧秘境巨石风大陆城邦图纸：原木雕花长屋与符文石基（藏经阁 ≥ 2 层可解锁）。',
     previewPath: '/assets/civs/nordic-city.png',
-    cost: { aether: 58, stardust: 36, obsidian: 34 },
+    cost: { aether: 58, stardust: 36 },
     emitsLight: 'warm',
     visualScale: 1.2,
     requiredCivStyle: 'nordic',
@@ -311,7 +329,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '齿轮工坊',
     description: '黄铜齿轮风大陆奇观图纸：精密齿轮穹顶与蒸汽锻炉（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/clockwork-wonder.png',
-    cost: { aether: 85, stardust: 48, obsidian: 36 },
+    cost: { aether: 85, stardust: 48 },
     emitsLight: 'warm',
     visualScale: 1.35,
     requiredCivStyle: 'clockwork',
@@ -325,7 +343,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '秘法星塔',
     description: '秘法浮空风大陆奇观图纸：悬浮紫晶与奥术星环尖塔（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/arcane-wonder.png',
-    cost: { aether: 85, stardust: 60, obsidian: 30 },
+    cost: { aether: 85, stardust: 60 },
     emitsLight: 'cyan',
     visualScale: 1.35,
     requiredCivStyle: 'arcane',
@@ -339,7 +357,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '飞檐星阁',
     description: '东方古建筑风大陆奇观图纸：重檐琉璃高阁（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/oriental-wonder.png',
-    cost: { aether: 85, stardust: 55, obsidian: 36 },
+    cost: { aether: 85, stardust: 55 },
     emitsLight: 'warm',
     visualScale: 1.35,
     requiredCivStyle: 'oriental',
@@ -353,7 +371,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '全息塔',
     description: '赛博电路风大陆奇观图纸：霓虹光路与全息星核方碑（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/cyber-wonder.png',
-    cost: { aether: 92, stardust: 55, obsidian: 36 },
+    cost: { aether: 92, stardust: 55 },
     emitsLight: 'cyan',
     visualScale: 1.35,
     requiredCivStyle: 'cyber',
@@ -367,7 +385,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '大理石殿',
     description: '古典大理石风大陆奇观图纸：雪白柱廊与星辉神庙穹顶（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/classical-wonder.png',
-    cost: { aether: 85, stardust: 55, obsidian: 36 },
+    cost: { aether: 85, stardust: 55 },
     emitsLight: 'warm',
     visualScale: 1.35,
     requiredCivStyle: 'classical',
@@ -381,7 +399,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '荧光潮亭',
     description: '深渊荧光风大陆奇观图纸：深海发光珊瑚与幽蓝水母尖顶（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/abyssal-wonder.png',
-    cost: { aether: 85, stardust: 60, obsidian: 30 },
+    cost: { aether: 85, stardust: 60 },
     emitsLight: 'emerald',
     visualScale: 1.35,
     requiredCivStyle: 'abyssal',
@@ -395,7 +413,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '轨道星站',
     description: '星环轨道风大陆奇观图纸：环形重力盘与深空射电阵列（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/orbital-wonder.png',
-    cost: { aether: 100, stardust: 62, obsidian: 45 },
+    cost: { aether: 100, stardust: 62 },
     emitsLight: 'cyan',
     visualScale: 1.35,
     requiredCivStyle: 'orbital',
@@ -409,7 +427,7 @@ const CIV_WONDER_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
     shortLabel: '符文石阵',
     description: '北欧秘境巨石风大陆奇观图纸：铭刻微光卢恩符文的极北圣石（藏经阁 ≥ 3 层可解锁）。',
     previewPath: '/assets/civs/nordic-wonder.png',
-    cost: { aether: 80, stardust: 48, obsidian: 52 },
+    cost: { aether: 80, stardust: 48 },
     emitsLight: 'cyan',
     visualScale: 1.35,
     requiredCivStyle: 'nordic',
@@ -601,19 +619,97 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     autoTile: 'wall',
   },
 
-  // ==================== 七大特殊功能建筑 ====================
+  // ==================== 核心功能与大工程建筑 ====================
+  {
+    moduleCode: 'wonder_pioneer_academy',
+    moduleType: 'wonder',
+    label: '拓荒学院',
+    shortLabel: '拓荒学院',
+    description: '【居民职业学府】低门槛开放建造！居民通过伴读积累经验，可在学院中消耗经验转职为营造工匠、拓荒农夫、守夜卫士或星辉学者，并晋升大师阶位。',
+    previewPath: '/assets/sprites/build-pioneer-academy.png',
+    cost: { aether: 20 },
+    emitsLight: 'warm',
+    visualScale: 1.36,
+    functionalKind: 'pioneer_academy',
+    functionBadge: '职业研修 · 经验转职晋升',
+    constructionDurationSec: 18,
+  },
+  {
+    moduleCode: 'wonder_granary',
+    moduleType: 'wonder',
+    label: '星麦谷仓',
+    shortLabel: '星麦谷仓',
+    description: '【存粮仓库】农田收割的星麦必须建成星麦谷仓才可储存（谷仓建成前收割的粮食无法入仓）！可堆叠 1~4 层扩容，点击消耗存粮制作远航干粮、工匠热茶、战备军粮或举办丰收茶会。',
+    previewPath: '/assets/sprites/build-granary.png',
+    cost: { aether: 28 },
+    stackable: true,
+    emitsLight: 'warm',
+    visualScale: 1.32,
+    functionalKind: 'granary',
+    functionBadge: '存粮仓库 · 干粮/热茶/军粮',
+    constructionDurationSec: 18,
+    granaryStorageBonus: 120,
+  },
+  {
+    moduleCode: 'wonder_grand_clocktower',
+    moduleType: 'wonder',
+    label: '星辉大钟楼',
+    shortLabel: '星辉钟楼',
+    description: '【6 阶段大型奇观工程】俯瞰整座主岛的永恒地标！分 6 个建造阶段逐步投入以太、黑曜石与灵感星尘，并指挥营造工匠亲手敲打脚手架将它一砖一瓦建成！',
+    previewPath: '/assets/sprites/build-grand-clocktower.png',
+    cost: { aether: 25, obsidian: 15 },
+    emitsLight: 'cyan',
+    visualScale: 1.58,
+    functionalKind: 'grand_project',
+    functionBadge: '6 阶段大型奇观 · 分期筑造',
+    constructionDurationSec: 22,
+    isGrandProject: true,
+    grandProjectStages: [
+      {
+        title: '黑曜基座奠基',
+        summary: '铺设防震黑曜石基台与主城中心定位桩。',
+        cost: { aether: 25, obsidian: 15 },
+      },
+      {
+        title: '以太主塔立柱',
+        summary: '以专注凝结的以太结晶竖起主钟楼承重石柱。',
+        cost: { aether: 60 },
+      },
+      {
+        title: '磐石抗风扶壁',
+        summary: '加固黑曜石外扶壁与螺旋攀登阶梯。',
+        cost: { aether: 40, obsidian: 30 },
+      },
+      {
+        title: '星尘齿轮机芯',
+        summary: '装填精密黄铜钟摆与流淌星辉的灵感齿盘。',
+        cost: { aether: 50, stardust: 35 },
+      },
+      {
+        title: '穹顶星象浑仪',
+        summary: '悬装天体运行铜环与深空星图玻璃穹顶。',
+        cost: { stardust: 55, obsidian: 35 },
+      },
+      {
+        title: '星辉鸣钟竣工',
+        summary: '点亮塔尖永恒星灯，为主岛奏响拓荒鸣钟！',
+        cost: { aether: 80, stardust: 65, obsidian: 45 },
+      },
+    ],
+  },
   {
     moduleCode: 'wonder_citizen_hall',
     moduleType: 'wonder',
     label: '拓荒驿馆',
     shortLabel: '拓荒驿馆',
-    description: '【居民中心】消耗资源招募在主岛自然漫步生活的居民！建造其他大陆城邦/文明建筑可进一步提升人口上限。',
+    description: '【居民中心】消耗以太结晶招募在主岛生活并可随时 RTS 指派的居民！建造其他大陆城邦/文明建筑可进一步提升人口上限。',
     previewPath: '/assets/sprites/build-citizen-hall.png',
-    cost: { aether: 70, stardust: 38, obsidian: 20 },
+    cost: { aether: 55 },
     emitsLight: 'warm',
     visualScale: 1.32,
     functionalKind: 'citizen_hall',
     functionBadge: '居民招募 · 人口上限管理',
+    constructionDurationSec: 22,
   },
   {
     moduleCode: 'wonder_harbor_dock',
@@ -665,11 +761,12 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     shortLabel: '博物院',
     description: '【博物馆】分展区珍藏各大陆宝箱文物、帆船远航奇物，并支持上传个人实拍照片！',
     previewPath: '/assets/civs/classical-city.png',
-    cost: { aether: 110, stardust: 65, obsidian: 45 },
+    cost: { aether: 100, stardust: 65 },
     emitsLight: 'warm',
     visualScale: 2,
     functionalKind: 'museum',
     functionBadge: '博物馆 · 展区与摄影',
+    constructionDurationSec: 28,
   },
   {
     moduleCode: 'wonder_milestone_hall',
@@ -678,11 +775,12 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     shortLabel: '荣光纪念厅',
     description: '【成就与重要时刻】铭刻你感到自豪、有成就感或值得珍藏的人生高光时刻，支持图文珍藏、置顶与随时重温！',
     previewPath: '/assets/sprites/build-milestone-hall.png',
-    cost: { aether: 85, stardust: 48, obsidian: 28 },
+    cost: { aether: 75, stardust: 45 },
     emitsLight: 'warm',
     visualScale: 1.35,
     functionalKind: 'milestone_hall',
     functionBadge: '成就感与重要时刻档案',
+    constructionDurationSec: 24,
   },
   {
     moduleCode: 'wonder_observatory',
@@ -691,11 +789,12 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     shortLabel: '观象台',
     description: '【拓荒编年史】深度总览全宇宙探索统计、各大陆进度、习惯热力与每日随机顿悟记忆回响！',
     previewPath: '/assets/sprites/build-wonder.png',
-    cost: { aether: 100, stardust: 60, obsidian: 40 },
+    cost: { aether: 90, stardust: 55 },
     emitsLight: 'warm',
     visualScale: 1.5,
     functionalKind: 'observatory',
     functionBadge: '拓荒编年史 · 顿悟回响',
+    constructionDurationSec: 26,
   },
   {
     moduleCode: 'structure_oriental_pavilion',
@@ -739,6 +838,19 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
 
   // ==================== 主岛新奇特色建筑（想象力扩展） ====================
   {
+    moduleCode: 'structure_star_wheat_field',
+    moduleType: 'structure',
+    label: '星麦农田',
+    shortLabel: '星麦农田',
+    description: '【可耕作农田】建成后星麦随时间生长，每次专注结算更会以星光大幅催熟！拓荒农夫会自动前来照料与收割（需先建成「星麦谷仓」才可将收获粮食入仓保存）。',
+    previewPath: '/assets/sprites/build-star-wheat-field.png',
+    cost: { aether: 18 },
+    emitsLight: 'warm',
+    visualScale: 1.24,
+    constructionDurationSec: 12,
+    isFarmland: true,
+  },
+  {
     moduleCode: 'structure_windmill_mill',
     moduleType: 'structure',
     label: '星风磨坊工坊',
@@ -756,7 +868,7 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     shortLabel: '热气球塔',
     description: '木石黄铜系泊高台与晴空蓝金热气球，象征随时可以再次起航的好奇心。',
     previewPath: '/assets/sprites/build-balloon-tower.png',
-    cost: { aether: 65, stardust: 40, obsidian: 15 },
+    cost: { aether: 65, stardust: 40 },
     emitsLight: 'warm',
     visualScale: 1.28,
   },
@@ -833,7 +945,7 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     shortLabel: '露营篝火',
     description: '温暖的帆布探险帐篷、噼啪作响的石圈篝火与黄铜水壶，守护每个夜晚。',
     previewPath: '/assets/sprites/build-hearth-camp.png',
-    cost: { aether: 30, stardust: 20, obsidian: 10 },
+    cost: { aether: 30, stardust: 20 },
     emitsLight: 'warm',
     visualScale: 1.1,
   },
@@ -862,6 +974,95 @@ export function getBlueprintDef(moduleCode: string): BuildingBlueprintDef | unde
 /** 获取指定建筑在主城画布上的线性缩放系数（默认 1） */
 export function getBuildingVisualScale(moduleCode: string): number {
   return getBlueprintDef(moduleCode)?.visualScale ?? 1;
+}
+
+/** 获取建筑默认施工基础时长（秒）；瞬建类型返回 0 */
+export function getDefaultConstructionDurationSec(def: BuildingBlueprintDef | undefined): number {
+  if (!def) return 0;
+  if (def.isPrebuiltCore || def.isMonument) return 0;
+  if (def.moduleType === 'road' || def.moduleType === 'wall') return 0;
+  if (typeof def.constructionDurationSec === 'number') {
+    return Math.max(0, def.constructionDurationSec);
+  }
+  if (def.moduleType === 'wonder') return 26;
+  if (def.moduleType === 'structure') return 20;
+  return 15;
+}
+
+/** 判断某座建筑当前是否处于可施工工地状态（居民可前往敲打推进进度） */
+export function isBuildingActiveConstructionSite(b: HomelandBuilding): boolean {
+  if (b.isDeleted || b.locationId !== 'homeland') return false;
+  const def = getBlueprintDef(b.moduleCode);
+  if (def?.isGrandProject) {
+    const total = b.projectTotalStages ?? def.grandProjectStages?.length ?? 6;
+    const stage = b.projectStage ?? 0;
+    if (stage >= total) return false;
+    return b.projectStageFunded !== false && (b.constructionProgress ?? 100) < 100;
+  }
+  return typeof b.constructionProgress === 'number' && b.constructionProgress < 100;
+}
+
+/** 判断某座大型工程是否处于“等待投入下一阶段资源”状态 */
+export function isGrandProjectAwaitingFunding(b: HomelandBuilding): boolean {
+  if (b.isDeleted || b.locationId !== 'homeland') return false;
+  const def = getBlueprintDef(b.moduleCode);
+  if (!def?.isGrandProject) return false;
+  const total = b.projectTotalStages ?? def.grandProjectStages?.length ?? 6;
+  const stage = b.projectStage ?? 0;
+  return stage < total && b.projectStageFunded === false;
+}
+
+/** 判断某座建筑是否已完全竣工 */
+export function isBuildingCompleted(b: HomelandBuilding): boolean {
+  const def = getBlueprintDef(b.moduleCode);
+  if (def?.isGrandProject) {
+    const total = b.projectTotalStages ?? def.grandProjectStages?.length ?? 6;
+    return (b.projectStage ?? 0) >= total;
+  }
+  return (b.constructionProgress ?? 100) >= 100;
+}
+
+/** 判断某座建筑是否为可耕作农田地块 */
+export function isFarmlandBuilding(b: HomelandBuilding): boolean {
+  return Boolean(getBlueprintDef(b.moduleCode)?.isFarmland);
+}
+
+/** 判断某块农田是否已竣工且星麦成熟待收割 */
+export function isFarmlandRipe(b: HomelandBuilding): boolean {
+  if (b.isDeleted || b.locationId !== 'homeland') return false;
+  return isFarmlandBuilding(b) && isBuildingCompleted(b) && (b.cropGrowth ?? 0) >= 100;
+}
+
+/** 判断某块农田是否已竣工且正在生长中（农夫可前来照料催熟） */
+export function isFarmlandGrowing(b: HomelandBuilding): boolean {
+  if (b.isDeleted || b.locationId !== 'homeland') return false;
+  return isFarmlandBuilding(b) && isBuildingCompleted(b) && (b.cropGrowth ?? 0) < 100;
+}
+
+/** 计算主岛当前所有已竣工「星麦谷仓」提供的总存粮上限（未建成任何谷仓时严格为 0） */
+export function computeHomelandGrainCapacity(buildings: readonly HomelandBuilding[]): number {
+  let capacity = 0;
+  for (const b of buildings) {
+    if (b.isDeleted || b.locationId !== 'homeland') continue;
+    if (!isBuildingCompleted(b)) continue;
+    const def = getBlueprintDef(b.moduleCode);
+    if (def?.granaryStorageBonus) {
+      const extraFloors = Math.max(0, (b.stackLevel ?? 1) - 1);
+      capacity += def.granaryStorageBonus + extraFloors * 100;
+    }
+  }
+  return capacity;
+}
+
+/** 判断主岛是否已建成至少一座「星麦谷仓」 */
+export function hasBuiltGranary(buildings: readonly HomelandBuilding[]): boolean {
+  return computeHomelandGrainCapacity(buildings) > 0;
+}
+
+/** 判断全岛「工匠热茶」鼓舞当前是否处于生效期 */
+export function isTeaBuffActive(granaryState: HomelandGranaryState | undefined): boolean {
+  if (!granaryState?.teaBuffExpiresAt) return false;
+  return new Date(granaryState.teaBuffExpiresAt).getTime() > Date.now();
 }
 
 /** 获取主岛当前「东方蓝图藏经阁」的最高堆叠层数（未建造时返回 0；1~4 层分别对应不同图纸掉落权限） */
@@ -1240,6 +1441,7 @@ export function computeCompanionFocusGrowth(
   elapsedSeconds: number,
   ahaCount: number,
   resolved: boolean,
+  scholarTier: 0 | 1 | 2 = 0,
 ): { readonly earnedExp: number; readonly earnedAffinity: number } {
   if (elapsedSeconds < 60) {
     return { earnedExp: 0, earnedAffinity: 0 };
@@ -1250,7 +1452,8 @@ export function computeCompanionFocusGrowth(
     mins <= 5
       ? 1
       : 1 + Math.min(1.15, Math.pow((Math.min(mins, 120) - 5) / 55, 1.15) * 0.75);
-  const rawExp = (mins * 2 * flowBoost + ahaCount * 6 + (resolved ? 10 : 0)) / 10;
+  const scholarMult = scholarTier === 2 ? 1.35 : scholarTier === 1 ? 1.2 : 1;
+  const rawExp = ((mins * 2 * flowBoost + ahaCount * 6 + (resolved ? 10 : 0)) / 10) * scholarMult;
   const rawAffinity = (mins * 0.85 * flowBoost + ahaCount * 2 + (resolved ? 4 : 0)) / 10;
   const earnedExp = Math.round(rawExp);
   const earnedAffinity = Math.round(rawAffinity);

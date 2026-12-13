@@ -347,6 +347,34 @@ export class TerraMapEngine {
 
     // 跨端多点触控与镜头飞跃控制器
     const camera = new CameraController(this.hostElement, worldLayer);
+    camera.shouldSuppressContextMenu = () =>
+      useWorldStore.getState().worldView.kind === 'homeland';
+    camera.shouldStartBoxSelect = (ev) => {
+      const st = useWorldStore.getState();
+      if (
+        st.worldView.kind !== 'homeland' ||
+        st.interactionMode !== 'explore' ||
+        Boolean(st.movingBuildingId)
+      ) {
+        return false;
+      }
+      return ev.shiftKey || st.rtsBoxSelectMode;
+    };
+    camera.onBoxSelectMove = (sx, sy, cx, cy) => {
+      this.homelandSystem?.updateBoxSelectMarquee(sx, sy, cx, cy);
+    };
+    camera.onBoxSelectCancel = () => {
+      this.homelandSystem?.clearBoxSelectMarquee();
+    };
+    camera.onBoxSelectEnd = (sx, sy, ex, ey, didDrag) => {
+      this.homelandSystem?.finishBoxSelectMarquee(sx, sy, ex, ey, didDrag);
+    };
+    camera.onWorldRightClick = (wx, wy) => {
+      const st = useWorldStore.getState();
+      if (st.worldView.kind === 'homeland') {
+        this.homelandSystem?.handleRightClick(Math.round(wx), Math.round(wy));
+      }
+    };
     camera.onWorldHover = (wx, wy) => {
       this.cursorWorldX = wx;
       this.cursorWorldY = wy;

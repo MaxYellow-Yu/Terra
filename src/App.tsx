@@ -16,6 +16,7 @@ import {
   FocusSanctum,
   HabitEnginePanel,
   HomelandBuildingModal,
+  HomelandRtsBar,
   ModularBuildDock,
   ParchmentClipboard,
   ResourcePill,
@@ -489,6 +490,9 @@ export function App() {
             </div>
           </div>
         )}
+
+        {/* 主城经典 RTS 框选与居民指挥条 */}
+        <HomelandRtsBar />
 
         {/* 底部居中：上下文动作栏 / Homeland 无限模块化沙盒建造栏 */}
         <div className="fixed inset-x-2 bottom-2.5 z-20 flex justify-center lg:inset-x-auto lg:bottom-5 lg:left-1/2 lg:-translate-x-1/2">

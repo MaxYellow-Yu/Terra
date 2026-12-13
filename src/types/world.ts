@@ -345,6 +345,20 @@ export interface HomelandBuilding extends SyncMetadata {
   readonly customInscription?: string;
   /** 若为大陆通关免费纪念碑，绑定的已通关大陆 ID */
   readonly monumentContinentId?: EntityId;
+  /** 居民建造进度（0~100；缺省或 >= 100 视为已竣工） */
+  readonly constructionProgress?: number;
+  /** 单名见习新民完成建造所需的基准秒数（营造工匠速度 ×2.5，资深大师 ×3.5） */
+  readonly constructionDurationSec?: number;
+  /** 多阶段奇观大工程当前已竣工阶段（0 ~ projectTotalStages） */
+  readonly projectStage?: number;
+  /** 多阶段奇观大工程总阶段数 */
+  readonly projectTotalStages?: number;
+  /** 当前施工阶段是否已投入资源等待工匠敲建 */
+  readonly projectStageFunded?: boolean;
+  /** 农田作物成熟度（0~100；仅农田建筑竣工后生效，100 为金黄可收割） */
+  readonly cropGrowth?: number;
+  /** 该地块累计成功收割次数 */
+  readonly totalHarvests?: number;
 }
 
 // ============================================================================
@@ -376,25 +390,25 @@ export const BOUNTY_DIFFICULTY_META: Readonly<Record<BountyDifficulty, BountyDif
     id: 'easy',
     label: '简单',
     badgeClass: 'bg-emerald-700/18 text-emerald-900 border-emerald-700/35',
-    reward: { aether: 20, stardust: 10, obsidian: 12 },
+    reward: { aether: 0, stardust: 0, obsidian: 18 },
   },
   medium: {
     id: 'medium',
     label: '中等',
     badgeClass: 'bg-sky-700/18 text-sky-900 border-sky-700/35',
-    reward: { aether: 35, stardust: 18, obsidian: 22 },
+    reward: { aether: 0, stardust: 0, obsidian: 32 },
   },
   hard: {
     id: 'hard',
     label: '困难',
     badgeClass: 'bg-amber-700/20 text-amber-950 border-amber-700/40',
-    reward: { aether: 55, stardust: 30, obsidian: 35 },
+    reward: { aether: 0, stardust: 0, obsidian: 55 },
   },
   epic: {
     id: 'epic',
     label: '史诗',
     badgeClass: 'bg-purple-800/20 text-purple-950 border-purple-700/40',
-    reward: { aether: 85, stardust: 48, obsidian: 50 },
+    reward: { aether: 0, stardust: 0, obsidian: 90 },
   },
 };
 
@@ -670,12 +684,113 @@ export type CitizenOutfit =
   | 'civ_orbital'
   | 'civ_nordic';
 
-/** 在母港岛屿上自由漫步生活的居民（含经验值、亲密值与同行专注统计） */
+/** 居民 RTS 职业体系：初始为见习新民，通过伴读赚取经验后在「拓荒学院」转职/晋升 */
+export type CitizenProfession = 'novice' | 'builder' | 'farmer' | 'guardian' | 'scholar';
+
+export interface CitizenProfessionMeta {
+  readonly id: CitizenProfession;
+  readonly label: string;
+  readonly masterLabel: string;
+  readonly icon: string;
+  readonly tagline: string;
+  readonly buildSpeedMultiplier: number;
+  readonly masterBuildSpeedMultiplier: number;
+  readonly companionExpBonus: number;
+  readonly defaultOutfit: CitizenOutfit;
+  readonly firstGraduateExpCost: number;
+  readonly switchExpCost: number;
+  readonly masterExpCost: number;
+  readonly accentClass: string;
+}
+
+export const CITIZEN_PROFESSION_META: Readonly<Record<CitizenProfession, CitizenProfessionMeta>> = {
+  novice: {
+    id: 'novice',
+    label: '见习新民',
+    masterLabel: '见习新民',
+    icon: '🌱',
+    tagline: '初到母港的新居民，通过陪你专注赚取经验，再前往「拓荒学院」毕业转职。',
+    buildSpeedMultiplier: 1.0,
+    masterBuildSpeedMultiplier: 1.0,
+    companionExpBonus: 0,
+    defaultOutfit: 'scholar',
+    firstGraduateExpCost: 0,
+    switchExpCost: 0,
+    masterExpCost: 0,
+    accentClass: 'border-slate-400/35 bg-slate-500/18 text-slate-200',
+  },
+  builder: {
+    id: 'builder',
+    label: '营造工匠',
+    masterLabel: '大营造师',
+    icon: '🔨',
+    tagline: '自动寻找主城工地敲建房屋与大工程，施工效率 2.5×（进阶后 3.5×），后续守城战可抢修城墙。',
+    buildSpeedMultiplier: 2.5,
+    masterBuildSpeedMultiplier: 3.5,
+    companionExpBonus: 0,
+    defaultOutfit: 'artisan',
+    firstGraduateExpCost: 25,
+    switchExpCost: 40,
+    masterExpCost: 80,
+    accentClass: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+  },
+  farmer: {
+    id: 'farmer',
+    label: '拓荒农夫',
+    masterLabel: '星田园艺师',
+    icon: '🌾',
+    tagline: '专精主城星麦田与异域灵植耕作，专注催熟收成可化作远航干粮与军粮（二期解锁农田）。',
+    buildSpeedMultiplier: 1.0,
+    masterBuildSpeedMultiplier: 1.2,
+    companionExpBonus: 0,
+    defaultOutfit: 'botanist',
+    firstGraduateExpCost: 25,
+    switchExpCost: 40,
+    masterExpCost: 80,
+    accentClass: 'border-emerald-400/45 bg-emerald-500/18 text-emerald-200',
+  },
+  guardian: {
+    id: 'guardian',
+    label: '守夜卫士',
+    masterLabel: '黑曜统领',
+    icon: '🛡️',
+    tagline: '沿黑曜石城墙巡逻布防，抗击海岸「杂念影兽」入侵的前排主力（三期解锁守城战）。',
+    buildSpeedMultiplier: 0.85,
+    masterBuildSpeedMultiplier: 1.0,
+    companionExpBonus: 0,
+    defaultOutfit: 'civ_nordic',
+    firstGraduateExpCost: 25,
+    switchExpCost: 40,
+    masterExpCost: 80,
+    accentClass: 'border-rose-400/45 bg-rose-500/18 text-rose-200',
+  },
+  scholar: {
+    id: 'scholar',
+    label: '星辉学者',
+    masterLabel: '大星象学家',
+    icon: '✨',
+    tagline: '伴读同行额外获得 +20% 经验（进阶 +35%）；守城战中可在城墙后排施放星光净化环。',
+    buildSpeedMultiplier: 0.9,
+    masterBuildSpeedMultiplier: 1.1,
+    companionExpBonus: 0.2,
+    defaultOutfit: 'scholar',
+    firstGraduateExpCost: 25,
+    switchExpCost: 40,
+    masterExpCost: 80,
+    accentClass: 'border-sky-400/45 bg-sky-500/18 text-sky-200',
+  },
+};
+
+/** 在母港岛屿上自由漫步生活的居民（含职业、经验值、亲密值与同行专注统计） */
 export interface HomelandCitizen {
   readonly id: EntityId;
   readonly name: string;
   readonly role: string;
   readonly outfit: CitizenOutfit;
+  /** RTS 职业（新招募默认为 novice 见习新民，通过学院消耗经验转职） */
+  readonly profession?: CitizenProfession;
+  /** 职业阶位：1 = 正式职业，2 = 资深大师 */
+  readonly professionTier?: 1 | 2;
   /** 居民出生/归属驿馆锚点坐标 */
   readonly homeX: number;
   readonly homeY: number;
@@ -842,6 +957,22 @@ export interface ClearedContinentRecord {
   readonly completedBountyCount: number;
 }
 
+/** 星麦谷仓存粮与粮食加工/增益状态（未建成「星麦谷仓」前收割的粮食无法入仓） */
+export interface HomelandGranaryState {
+  /** 谷仓内当前储存的星麦粮食 */
+  readonly storedGrain: number;
+  /** 供给探索者帆船的远航干粮份数（每份 +25% 帆船星尘收益，上限 2 份） */
+  readonly fleetRationStacks: number;
+  /** 全岛「工匠热茶」鼓舞到期时间（生效期间建造与农田照料速度 +50%） */
+  readonly teaBuffExpiresAt: ISODateString | null;
+  /** 为三期黑曜城墙守城战储备的战备军粮份数 */
+  readonly battleRations: number;
+  /** 最近一次举办「主岛丰收茶会」的本地日期 YYYY-MM-DD（每日限 1 次） */
+  readonly lastTeaPartyDate: string | null;
+  /** 累计成功入仓的粮食总量 */
+  readonly totalGrainHarvested: number;
+}
+
 /** 可完整持久化与同步的世界状态快照 */
 export interface WorldSnapshot {
   readonly schemaVersion: number;
@@ -864,6 +995,8 @@ export interface WorldSnapshot {
   readonly citizens?: readonly HomelandCitizen[];
   /** 当前在「拓荒驿馆」选定的专注伴读伙伴居民 ID */
   readonly studyCompanionId?: EntityId | null;
+  /** 星麦谷仓存粮与干粮/热茶/军粮状态 */
+  readonly granaryState?: HomelandGranaryState;
   readonly museumWings?: readonly MuseumWing[];
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];

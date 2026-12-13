@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   BOUNTY_DIFFICULTY_META,
+  CITIZEN_PROFESSION_META,
   CIVILIZATION_STYLE_META,
   getEffectiveBountyKind,
   type ActiveScene,
@@ -12,6 +13,7 @@ import {
   type BountyDifficulty,
   type BountyKind,
   type CitizenOutfit,
+  type CitizenProfession,
   type CityBounty,
   type CivilizationStyle,
   type ClearedContinentRecord,
@@ -30,6 +32,7 @@ import {
   type HabitState,
   type HomelandBuilding,
   type HomelandCitizen,
+  type HomelandGranaryState,
   type HomelandLink,
   type HomelandSpirit,
   type MilestoneCategory,
@@ -61,6 +64,7 @@ import type {
 } from './repository';
 import {
   createSeedWorldSnapshot,
+  createStarterCitizenPammy,
   generateRuinsForContinent,
   generateUUID,
 } from './seedData';
@@ -69,6 +73,7 @@ import {
   CITIZEN_RECRUIT_COST,
   CIVILIZATION_BLUEPRINTS,
   computeCompanionFocusGrowth,
+  computeHomelandGrainCapacity,
   computeHomelandLinkCost,
   computeHomelandPopulationCap,
   formatResourceCostShort,
@@ -77,11 +82,16 @@ import {
   getCitizenLevelInfo,
   getCitizenOutfitMeta,
   getCivBlueprintsForStyle,
+  getDefaultConstructionDurationSec,
   getMaxPavilionLevel,
   getMonumentBlueprintForStyle,
   getPavilionUnlockTier,
   getUnlockedCitizenOutfits,
+  hasBuiltGranary,
   isBlueprintUnlocked,
+  isBuildingCompleted,
+  isFarmlandBuilding,
+  isFarmlandRipe,
   mergeResourceCosts,
 } from './buildingCatalog';
 import {
@@ -279,6 +289,15 @@ export interface InspectedTerrainInfo {
 
 export type SettingsModalTab = 'courses' | 'habits' | 'auth' | 'guard';
 
+export interface HomelandRtsCommand {
+  readonly seq: number;
+  readonly citizenIds: readonly EntityId[];
+  readonly kind: 'move' | 'build' | 'visit_academy' | 'farm';
+  readonly x: number;
+  readonly y: number;
+  readonly targetBuildingId?: EntityId;
+}
+
 export interface WorldUIState {
   readonly activeScene: ActiveScene;
   readonly worldView: WorldViewState;
@@ -286,6 +305,9 @@ export interface WorldUIState {
   readonly selectedBuildingId: EntityId | null;
   readonly selectedLinkId: EntityId | null;
   readonly movingBuildingId: EntityId | null;
+  readonly selectedCitizenIds: readonly EntityId[];
+  readonly rtsBoxSelectMode: boolean;
+  readonly rtsCommandEvent: HomelandRtsCommand | null;
   readonly buildChainAnchorId: EntityId | null;
   readonly buildChainHasBuiltNew: boolean;
   readonly inspectedEcology: InspectedEcologyItem | null;
@@ -350,6 +372,8 @@ export interface FocusSettlementSummary {
   readonly discoveredCityTitles: readonly string[];
   readonly unlockedBlueprintName: string | null;
   readonly companionReport?: CompanionSettlementReport | null;
+  /** 本次专注星光催熟至可收割状态的星麦农田数量 */
+  readonly farmlandsRipenedCount?: number;
 }
 
 export interface WorldActions {
@@ -586,7 +610,7 @@ export interface WorldActions {
   openDailySummary(dateStr?: string): void;
   dismissDailySummary(): void;
 
-  // 母港居民系统（拓荒驿馆招募、更名、告别；支持指定已解锁的文明专属移民外观）
+  // 母港居民系统（拓荒驿馆招募、更名、告别；拓荒学院转职与晋升；RTS 点选/框选指派）
   recruitCitizen(
     customName?: string,
     preferredOutfit?: CitizenOutfit,
@@ -598,6 +622,52 @@ export interface WorldActions {
   renameCitizen(citizenId: EntityId, name: string): boolean;
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
+  graduateCitizenProfession(
+    citizenId: EntityId,
+    profession: Exclude<CitizenProfession, 'novice'>,
+  ): {
+    readonly ok: boolean;
+    readonly reason?: string;
+    readonly citizen?: HomelandCitizen;
+  };
+  promoteCitizenProfessionTier(citizenId: EntityId): {
+    readonly ok: boolean;
+    readonly reason?: string;
+    readonly citizen?: HomelandCitizen;
+  };
+  advanceBuildingConstruction(
+    buildingId: EntityId,
+    deltaProgress: number,
+  ): {
+    readonly completed: boolean;
+    readonly stageCompleted?: number;
+  };
+  fundGrandProjectNextStage(buildingId: EntityId): {
+    readonly ok: boolean;
+    readonly reason?: string;
+    readonly stageIndex?: number;
+  };
+  selectCitizens(citizenIds: readonly EntityId[]): void;
+  clearSelectedCitizens(): void;
+  setRtsBoxSelectMode(enabled: boolean): void;
+  issueRtsCommand(command: Omit<HomelandRtsCommand, 'seq'>): void;
+
+  // 二期：星麦农田耕作收割 & 星麦谷仓存粮/加工系统
+  advanceFarmlandGrowth(deltasByBuildingId: Readonly<Record<EntityId, number>>): void;
+  harvestFarmland(
+    buildingId: EntityId,
+    harvesterCitizenId?: EntityId,
+  ): {
+    readonly ok: boolean;
+    readonly stored: number;
+    readonly wasted: number;
+    readonly noGranary: boolean;
+    readonly granaryFull: boolean;
+  };
+  packFleetRations(): { readonly ok: boolean; readonly reason?: string };
+  brewArtisanTea(): { readonly ok: boolean; readonly reason?: string };
+  craftBattleRations(): { readonly ok: boolean; readonly reason?: string };
+  hostHarvestTeaParty(): { readonly ok: boolean; readonly reason?: string };
 
   // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金、自建子任务 & 脑力习惯事件）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
@@ -621,6 +691,15 @@ export interface WorldActions {
 }
 
 export type MockWorldStoreState = WorldSnapshot & WorldUIState & WorldActions;
+
+const DEFAULT_GRANARY_STATE: HomelandGranaryState = {
+  storedGrain: 0,
+  fleetRationStacks: 0,
+  teaBuffExpiresAt: null,
+  battleRations: 0,
+  lastTeaPartyDate: null,
+  totalGrainHarvested: 0,
+};
 
 const INITIAL_FOCUS_SESSION: FocusSession = {
   nodeId: null,
@@ -687,9 +766,10 @@ export function computeFocusDurationReward(elapsedSeconds: number): FocusDuratio
   const extraMins = Math.max(0, Math.min(effectiveMins, 240) - 120);
   const curve = Math.pow(coreMins, 1.42) + extraMins * 7.5;
 
-  const baseAether = Math.max(2, Math.round(0.24 * curve));
-  const baseStardust = Math.max(1, Math.round(0.14 * curve));
-  const baseObsidian = Math.max(1, Math.round(0.085 * curve));
+  // 方案 B 单源专精：连续专注时长只产出「以太结晶」（提高单源转化系数），星尘与黑曜石分别来自顿悟/点亮/帆船与赏金/格挡杂念
+  const baseAether = Math.max(4, Math.round(0.42 * curve));
+  const baseStardust = 0;
+  const baseObsidian = 0;
   const bonusInsightShards = 0;
 
   const flowMultiplier = Number(Math.pow(coreMins / 5, 0.42).toFixed(2));
@@ -1205,6 +1285,7 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     clearedContinents: state.clearedContinents ?? [],
     citizens: state.citizens ?? [],
     studyCompanionId: state.studyCompanionId ?? null,
+    granaryState: state.granaryState ?? DEFAULT_GRANARY_STATE,
     museumWings: state.museumWings ?? DEFAULT_MUSEUM_WINGS,
     museumExhibits: state.museumExhibits ?? [],
     timeCapsules: state.timeCapsules ?? [],
@@ -1237,6 +1318,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       selectedBuildingId: null,
       selectedLinkId: null,
       movingBuildingId: null,
+      selectedCitizenIds: [],
+      rtsBoxSelectMode: false,
+      rtsCommandEvent: null,
       buildChainAnchorId: null,
       buildChainHasBuiltNew: false,
       inspectedEcology: null,
@@ -1276,6 +1360,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          selectedCitizenIds: [],
+          rtsBoxSelectMode: false,
+          rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           inspectedEcology: null,
@@ -1293,6 +1380,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           selectedNodeId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          selectedCitizenIds: [],
+          rtsBoxSelectMode: false,
+          rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           inspectedEcology: null,
@@ -1325,6 +1415,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          selectedCitizenIds: [],
+          rtsBoxSelectMode: false,
+          rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           inspectedEcology: null,
@@ -1375,6 +1468,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          selectedCitizenIds: [],
+          rtsBoxSelectMode: false,
+          rtsCommandEvent: null,
         });
       },
 
@@ -2220,8 +2316,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           return null;
         }
 
-        const baseAether = alreadyLit ? 0 : target.nodeType === 'wonder' ? 45 : 24;
-        const baseStardust = alreadyLit ? 0 : 10;
+        // 方案 B 单源专精：点亮灯塔/城邦/奇观只产出「灵感星尘」（以太由专注时长产出，黑曜石由赏金/格挡杂念产出）
+        const baseAether = 0;
+        const baseStardust = alreadyLit ? 0 : target.nodeType === 'wonder' ? 32 : 18;
         const earnedAether = applyGoldenBonus(baseAether, state.habitState);
         const earnedStardust = applyGoldenBonus(baseStardust, state.habitState);
 
@@ -2565,6 +2662,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             return { ok: false, reason };
           }
         }
+        if (def?.isGrandProject) {
+          const existingGrand = state.buildings.find(
+            (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === brush.moduleCode,
+          );
+          if (existingGrand) {
+            const reason = `主岛已奠基一座「${def.label}」，点击它即可查看并投入下一阶段工程！`;
+            set({ selectedBuildingId: existingGrand.id, lastBuildFeedback: reason });
+            return { ok: false, reason };
+          }
+        }
         const nodeCost = def?.cost ?? { aether: 6 };
 
         const rx = Math.round(worldX);
@@ -2782,6 +2889,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
+        const defaultBuildDuration = getDefaultConstructionDurationSec(def);
+        const isGrandProject = Boolean(def?.isGrandProject);
+        const grandStageTotal = def?.grandProjectStages?.length ?? 6;
+        const startsUnderConstruction = isGrandProject || defaultBuildDuration > 0;
+
         const building: HomelandBuilding = {
           id: generateUUID(),
           userId: state.userId,
@@ -2795,6 +2907,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           label: brush.label,
           rotation: state.buildRotation,
           stackLevel: 1,
+          constructionProgress: startsUnderConstruction ? 0 : 100,
+          constructionDurationSec: startsUnderConstruction ? defaultBuildDuration : undefined,
+          projectStage: isGrandProject ? 0 : undefined,
+          projectTotalStages: isGrandProject ? grandStageTotal : undefined,
+          projectStageFunded: isGrandProject ? true : undefined,
+          cropGrowth: def?.isFarmland ? 0 : undefined,
+          totalHarvests: def?.isFarmland ? 0 : undefined,
           customInscription: monumentInscription,
           monumentContinentId,
           createdAt: nowIso,
@@ -2831,7 +2950,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ? `已新建「${brush.label}」并铺设连接段（共消耗 ${formatResourceCostShort(totalCost)}，含长度费）`
             : isChainable
               ? `已落成「${brush.label}」起点（继续点击空地即可按长度铺设连接段）`
-              : `已在 (${rx}, ${ry}) 自由落成「${brush.label}」`,
+              : isGrandProject
+                ? `已奠基大型工程「${brush.label}」第 1/${grandStageTotal} 阶段工地！营造工匠将自动前往施工，也可点选/框选居民指派加速。`
+                : startsUnderConstruction
+                  ? `已放置「${brush.label}」施工工地！营造工匠将自动前来建造，也可点选/框选居民指派加速。`
+                  : `已在 (${rx}, ${ry}) 自由落成「${brush.label}」`,
         });
 
         return { ok: true, building };
@@ -3477,8 +3600,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ]
             : curr.unlockedBlueprints,
           lastBuildFeedback: rolledBlueprint
-            ? `悬赏「${target.title}」完成！获得 +${earnedAether} 以太 · +${earnedStardust} 星尘 · +${earnedObsidian} 黑曜石，并解锁稀有图纸「${rolledBlueprint.name}」！`
-            : `悬赏「${target.title}」完成！获得 +${earnedAether} 以太 · +${earnedStardust} 星尘 · +${earnedObsidian} 黑曜石`,
+            ? `悬赏「${target.title}」完成！获得 ${formatResourceCostShort({ aether: earnedAether, stardust: earnedStardust, obsidian: earnedObsidian })}，并解锁稀有图纸「${rolledBlueprint.name}」！`
+            : `悬赏「${target.title}」完成！获得 ${formatResourceCostShort({ aether: earnedAether, stardust: earnedStardust, obsidian: earnedObsidian })}`,
         }));
 
         if (targetContinent) {
@@ -3544,7 +3667,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         const nowIso = new Date().toISOString();
-        const reward = target.rewardPreview ?? { aether: 35, stardust: 15, obsidian: 20 };
+        const reward = target.rewardPreview ?? BOUNTY_DIFFICULTY_META[target.difficulty ?? 'medium'].reward;
         const earnedAether = applyGoldenBonus(reward.aether ?? 0, state.habitState);
         const earnedStardust = applyGoldenBonus(reward.stardust ?? 0, state.habitState);
         const earnedObsidian = applyGoldenBonus(reward.obsidian ?? 0, state.habitState);
@@ -3976,9 +4099,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             : fallbackRatio;
         const voyage = computeFleetVoyageMultiplier(voyageFocusSec, voyageRatio);
 
-        const baseAether = Math.max(8, Math.round((18 + Math.random() * 8) * voyage.multiplier));
-        const baseStardust = Math.max(6, Math.round((16 + Math.random() * 6) * voyage.multiplier));
-        const baseObsidian = Math.max(4, Math.round((9 + Math.random() * 5) * voyage.multiplier));
+        // 方案 B 单源专精：脑力习惯远航帆船只产出「灵感星尘」+ 博物院远航奇物 + 图纸线索（叠加谷仓远航干粮加成）
+        const currentGranary = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const rationStacks = Math.max(0, Math.min(2, currentGranary.fleetRationStacks ?? 0));
+        const rationMult = 1 + rationStacks * 0.25;
+        const baseAether = 0;
+        const baseStardust = Math.max(
+          12,
+          Math.round((28 + Math.random() * 10) * voyage.multiplier * rationMult),
+        );
+        const baseObsidian = 0;
         const earnedAether = applyGoldenBonus(baseAether, state.habitState);
         const earnedStardust = applyGoldenBonus(baseStardust, state.habitState);
         const earnedObsidian = applyGoldenBonus(baseObsidian, state.habitState);
@@ -4089,6 +4219,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }),
           museumExhibits: [fleetCurio, ...currentExhibits],
           unlockedBlueprints: nextBlueprints,
+          ...(rationStacks > 0
+            ? {
+                granaryState: {
+                  ...currentGranary,
+                  fleetRationStacks: 0,
+                },
+              }
+            : {}),
           latestFleetLoot: reward,
         });
 
@@ -4096,6 +4234,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       openFunctionalBuilding: (buildingId) => {
+        if (!buildingId) {
+          set({ activeFunctionalBuildingId: null });
+          return;
+        }
+        const state = get();
+        const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
+        if (!target) {
+          set({ activeFunctionalBuildingId: null });
+          return;
+        }
+        const def = getBlueprintDef(target.moduleCode);
+        if (!def?.isGrandProject && !isBuildingCompleted(target)) {
+          const pct = Math.round(target.constructionProgress ?? 0);
+          set({
+            selectedBuildingId: target.id,
+            lastBuildFeedback: `「${target.label ?? def?.label ?? '该建筑'}」正在施工中（${pct}%），请等待居民建成或点选/框选居民指派加速建造！`,
+          });
+          return;
+        }
         set({ activeFunctionalBuildingId: buildingId });
       },
 
@@ -4382,6 +4539,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           set({ lastBuildFeedback: reason });
           return { ok: false, reason };
         }
+        if (!isBuildingCompleted(hall)) {
+          const reason = '「拓荒驿馆」仍在施工中，待居民建成后再来招募新居民！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
 
         const currentCitizens = state.citizens ?? [];
         const popCap = computeHomelandPopulationCap(state.buildings);
@@ -4431,8 +4593,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const citizen: HomelandCitizen = {
           id: generateUUID(),
           name: finalName,
-          role: meta.defaultRole,
+          role: '见习新民',
           outfit: chosenOutfit,
+          profession: 'novice',
+          professionTier: 1,
           homeX: Math.round(hallPos.x),
           homeY: Math.round(hallPos.y + 18),
           exp: 0,
@@ -4480,12 +4644,21 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       dismissCitizen: (citizenId) => {
         const state = get();
         const current = state.citizens ?? [];
+        if (current.length <= 1) {
+          set({
+            lastBuildFeedback: '主岛至少需要保留 1 位居民协助施工建造，无法告别最后一位伙伴！',
+          });
+          return;
+        }
         const target = current.find((c) => c.id === citizenId);
         if (!target) return;
+        const remaining = current.filter((c) => c.id !== citizenId);
         set({
-          citizens: current.filter((c) => c.id !== citizenId),
+          citizens: remaining,
           studyCompanionId:
-            state.studyCompanionId === citizenId ? null : (state.studyCompanionId ?? null),
+            state.studyCompanionId === citizenId
+              ? (remaining[0]?.id ?? null)
+              : (state.studyCompanionId ?? null),
           lastBuildFeedback: `居民「${target.name}」已启程前往远方游历`,
         });
       },
@@ -4495,7 +4668,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (!citizenId) {
           set({
             studyCompanionId: null,
-            lastBuildFeedback: '已取消当前专注伴读伙伴，随时可在拓荒驿馆重新指派',
+            lastBuildFeedback: '已取消当前专注伴读伙伴，随时可在拓荒驿馆或学院重新指派',
           });
           return;
         }
@@ -4505,6 +4678,453 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           studyCompanionId: target.id,
           lastBuildFeedback: `已选定「${target.name}」为专注伴读伙伴！之后的专注时长将转化为 TA 的经验值与亲密值`,
         });
+      },
+
+      graduateCitizenProfession: (citizenId, profession) => {
+        const state = get();
+        const academy = state.buildings.find(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_pioneer_academy' &&
+            isBuildingCompleted(b),
+        );
+        if (!academy) {
+          const reason = '请先在主岛建成「拓荒学院」，方可为居民转职研修！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+        const current = state.citizens ?? [];
+        const target = current.find((c) => c.id === citizenId);
+        if (!target) {
+          return { ok: false, reason: '未找到该居民' };
+        }
+        const currentProf: CitizenProfession = target.profession ?? 'novice';
+        if (currentProf === profession) {
+          return { ok: false, reason: `「${target.name}」已经是${CITIZEN_PROFESSION_META[profession].label}了` };
+        }
+        const profMeta = CITIZEN_PROFESSION_META[profession];
+        const expCost = currentProf === 'novice' ? profMeta.firstGraduateExpCost : profMeta.switchExpCost;
+        const currentExp = Math.max(0, Math.floor(target.exp ?? 0));
+        if (currentExp < expCost) {
+          const reason = `「${target.name}」当前经验不足（${currentExp}/${expCost} EXP），设 TA 为专注伴读即可通过真实专注积累经验！`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const isBasicOutfit =
+          target.outfit === 'scholar' || target.outfit === 'artisan' || target.outfit === 'botanist';
+        const nextOutfit: CitizenOutfit = isBasicOutfit ? profMeta.defaultOutfit : target.outfit;
+        const updated: HomelandCitizen = {
+          ...target,
+          profession,
+          professionTier: 1,
+          role: profMeta.label,
+          outfit: nextOutfit,
+          exp: currentExp - expCost,
+        };
+        set({
+          citizens: current.map((c) => (c.id === citizenId ? updated : c)),
+          lastBuildFeedback: `${profMeta.icon} 「${updated.name}」从拓荒学院毕业，正式成为「${profMeta.label}」！（消耗 ${expCost} EXP）`,
+        });
+        return { ok: true, citizen: updated };
+      },
+
+      promoteCitizenProfessionTier: (citizenId) => {
+        const state = get();
+        const academy = state.buildings.find(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_pioneer_academy' &&
+            isBuildingCompleted(b),
+        );
+        if (!academy) {
+          const reason = '请先在主岛建成「拓荒学院」，方可晋升职业大师阶位！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+        const current = state.citizens ?? [];
+        const target = current.find((c) => c.id === citizenId);
+        if (!target) {
+          return { ok: false, reason: '未找到该居民' };
+        }
+        const currentProf: CitizenProfession = target.profession ?? 'novice';
+        if (currentProf === 'novice') {
+          return { ok: false, reason: '请先让该居民毕业转职为正式职业，再进行大师晋升！' };
+        }
+        if ((target.professionTier ?? 1) >= 2) {
+          return { ok: false, reason: `「${target.name}」已达当前最高大师阶位！` };
+        }
+        const profMeta = CITIZEN_PROFESSION_META[currentProf];
+        const expCost = profMeta.masterExpCost;
+        const currentExp = Math.max(0, Math.floor(target.exp ?? 0));
+        if (currentExp < expCost) {
+          const reason = `晋升「${profMeta.masterLabel}」需要 ${expCost} EXP（当前 ${currentExp} EXP）`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+        const updated: HomelandCitizen = {
+          ...target,
+          professionTier: 2,
+          role: profMeta.masterLabel,
+          exp: currentExp - expCost,
+        };
+        set({
+          citizens: current.map((c) => (c.id === citizenId ? updated : c)),
+          lastBuildFeedback: `🌟 「${updated.name}」在拓荒学院完成高阶研修，晋升为「${profMeta.masterLabel}」！（消耗 ${expCost} EXP）`,
+        });
+        return { ok: true, citizen: updated };
+      },
+
+      advanceBuildingConstruction: (buildingId, deltaProgress) => {
+        if (deltaProgress <= 0) {
+          return { completed: false };
+        }
+        const state = get();
+        const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
+        if (!target) {
+          return { completed: false };
+        }
+        const def = getBlueprintDef(target.moduleCode);
+        const nowIso = new Date().toISOString();
+
+        if (def?.isGrandProject) {
+          const totalStages = target.projectTotalStages ?? def.grandProjectStages?.length ?? 6;
+          const currentStage = target.projectStage ?? 0;
+          if (currentStage >= totalStages || target.projectStageFunded === false) {
+            return { completed: false };
+          }
+          const prevProg = target.constructionProgress ?? 0;
+          const nextProg = Math.min(100, prevProg + deltaProgress);
+          if (nextProg >= 100) {
+            const nextStage = currentStage + 1;
+            const allDone = nextStage >= totalStages;
+            const stageTitle = def.grandProjectStages?.[currentStage]?.title ?? `第 ${nextStage} 阶段`;
+            const updated: HomelandBuilding = {
+              ...target,
+              projectStage: nextStage,
+              projectTotalStages: totalStages,
+              projectStageFunded: allDone,
+              constructionProgress: allDone ? 100 : 0,
+              updatedAt: nowIso,
+            };
+            set({
+              buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
+              lastBuildFeedback: allDone
+                ? `🎉 大型奇观「${target.label ?? def.label}」全部 ${totalStages} 阶段竣工落成！永恒星辉照耀母港！`
+                : `✨ 「${target.label ?? def.label}」第 ${nextStage}/${totalStages} 阶段「${stageTitle}」已完工！点击建筑或专注结算后即可投入下一阶段材料。`,
+            });
+            return { completed: allDone, stageCompleted: nextStage };
+          }
+          const updated: HomelandBuilding = {
+            ...target,
+            constructionProgress: Number(nextProg.toFixed(2)),
+            updatedAt: nowIso,
+          };
+          set({
+            buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
+          });
+          return { completed: false };
+        }
+
+        const prevProg = target.constructionProgress ?? 100;
+        if (prevProg >= 100) {
+          return { completed: false };
+        }
+        const nextProg = Math.min(100, prevProg + deltaProgress);
+        const finished = nextProg >= 100;
+        const updated: HomelandBuilding = {
+          ...target,
+          constructionProgress: finished ? 100 : Number(nextProg.toFixed(2)),
+          updatedAt: nowIso,
+        };
+        set({
+          buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
+          ...(finished
+            ? {
+                lastBuildFeedback: `✨ 居民们已齐心建成「${target.label ?? def?.label ?? '新建筑'}」！点击即可启用功能。`,
+              }
+            : {}),
+        });
+        return { completed: finished };
+      },
+
+      fundGrandProjectNextStage: (buildingId) => {
+        const state = get();
+        const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
+        if (!target) {
+          return { ok: false, reason: '未找到大型工程建筑' };
+        }
+        const def = getBlueprintDef(target.moduleCode);
+        if (!def?.isGrandProject || !def.grandProjectStages) {
+          return { ok: false, reason: '该建筑不属于分阶段大型工程' };
+        }
+        const totalStages = target.projectTotalStages ?? def.grandProjectStages.length;
+        const currentStage = target.projectStage ?? 0;
+        if (currentStage >= totalStages) {
+          return { ok: false, reason: '该大型工程已全部竣工！' };
+        }
+        if (target.projectStageFunded !== false) {
+          return { ok: false, reason: '当前阶段已注资并正在施工中，等待居民建造完成即可！' };
+        }
+        const stageDef = def.grandProjectStages[currentStage];
+        if (!stageDef) {
+          return { ok: false, reason: '未找到下一阶段工程定义' };
+        }
+        if (!canAffordCost(state.habitState.resources, stageDef.cost)) {
+          const reason = `资源不足：开启第 ${currentStage + 1} 阶段「${stageDef.title}」需 ${formatResourceCostShort(stageDef.cost)}`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+        const nowIso = new Date().toISOString();
+        const nextResources: ResourceInventory = {
+          ...state.habitState.resources,
+          aether: state.habitState.resources.aether - (stageDef.cost.aether ?? 0),
+          stardust: state.habitState.resources.stardust - (stageDef.cost.stardust ?? 0),
+          obsidian: state.habitState.resources.obsidian - (stageDef.cost.obsidian ?? 0),
+        };
+        const updated: HomelandBuilding = {
+          ...target,
+          projectStageFunded: true,
+          constructionProgress: 0,
+          constructionDurationSec: def.constructionDurationSec ?? 22,
+          updatedAt: nowIso,
+        };
+        set({
+          buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
+          habitState: {
+            ...state.habitState,
+            resources: nextResources,
+            updatedAt: nowIso,
+          },
+          lastBuildFeedback: `🔨 已为「${target.label ?? def.label}」第 ${currentStage + 1}/${totalStages} 阶段「${stageDef.title}」投入 ${formatResourceCostShort(stageDef.cost)}，工匠们已动身开工！`,
+        });
+        return { ok: true, stageIndex: currentStage + 1 };
+      },
+
+      selectCitizens: (citizenIds) => {
+        const validSet = new Set((get().citizens ?? []).map((c) => c.id));
+        const filtered = Array.from(new Set(citizenIds)).filter((id) => validSet.has(id));
+        set({
+          selectedCitizenIds: filtered,
+          ...(filtered.length > 0 ? { selectedBuildingId: null, selectedLinkId: null } : {}),
+        });
+      },
+
+      clearSelectedCitizens: () => {
+        set({ selectedCitizenIds: [] });
+      },
+
+      setRtsBoxSelectMode: (enabled) => {
+        set({
+          rtsBoxSelectMode: enabled,
+          ...(enabled
+            ? {
+                interactionMode: 'explore',
+                activeBuildBrush: null,
+                movingBuildingId: null,
+              }
+            : {}),
+        });
+      },
+
+      issueRtsCommand: (command) => {
+        const prevSeq = get().rtsCommandEvent?.seq ?? 0;
+        set({
+          rtsCommandEvent: {
+            ...command,
+            seq: prevSeq + 1,
+          },
+        });
+      },
+
+      advanceFarmlandGrowth: (deltasByBuildingId) => {
+        const entries = Object.entries(deltasByBuildingId).filter(([, d]) => d > 0);
+        if (entries.length === 0) return;
+        const deltaMap = new Map<string, number>(entries);
+        const state = get();
+        let changed = false;
+        const nextBuildings = state.buildings.map((b) => {
+          const delta = deltaMap.get(b.id);
+          if (!delta || b.isDeleted || !isFarmlandBuilding(b) || !isBuildingCompleted(b)) {
+            return b;
+          }
+          const prev = b.cropGrowth ?? 0;
+          if (prev >= 100) return b;
+          changed = true;
+          const next = Math.min(100, Number((prev + delta).toFixed(2)));
+          return {
+            ...b,
+            cropGrowth: next,
+          };
+        });
+        if (changed) {
+          set({ buildings: nextBuildings });
+        }
+      },
+
+      harvestFarmland: (buildingId, harvesterCitizenId) => {
+        const state = get();
+        const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
+        if (!target || !isFarmlandRipe(target)) {
+          return { ok: false, stored: 0, wasted: 0, noGranary: false, granaryFull: false };
+        }
+        const harvester = harvesterCitizenId
+          ? (state.citizens ?? []).find((c) => c.id === harvesterCitizenId)
+          : undefined;
+        const isFarmer = harvester?.profession === 'farmer';
+        const rawYield = isFarmer
+          ? (harvester?.professionTier ?? 1) >= 2
+            ? 45
+            : 32
+          : 18;
+        const nowIso = new Date().toISOString();
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        const currGranary = state.granaryState ?? DEFAULT_GRANARY_STATE;
+
+        if (capacity <= 0) {
+          set({
+            buildings: state.buildings.map((b) =>
+              b.id === buildingId ? { ...b, cropGrowth: 0, updatedAt: nowIso } : b,
+            ),
+            lastBuildFeedback:
+              '⚠️ 收割了星麦但主岛尚未建成「星麦谷仓」，粮食无处存放散落了！请先在建造栏「奇观」建造并完工「星麦谷仓」。',
+          });
+          return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false };
+        }
+
+        const room = Math.max(0, capacity - currGranary.storedGrain);
+        const stored = Math.min(rawYield, room);
+        const wasted = rawYield - stored;
+        const granaryFull = room <= 0;
+
+        set({
+          buildings: state.buildings.map((b) =>
+            b.id === buildingId
+              ? {
+                  ...b,
+                  cropGrowth: 0,
+                  totalHarvests: (b.totalHarvests ?? 0) + 1,
+                  updatedAt: nowIso,
+                }
+              : b,
+          ),
+          granaryState: {
+            ...currGranary,
+            storedGrain: currGranary.storedGrain + stored,
+            totalGrainHarvested: currGranary.totalGrainHarvested + stored,
+          },
+          lastBuildFeedback: granaryFull
+            ? `⚠️ 「星麦谷仓」已存满（${currGranary.storedGrain}/${capacity} 粮），请先消耗存粮或叠建谷仓扩容！`
+            : wasted > 0
+              ? `🌾 收获 +${stored} 星麦入仓（谷仓已满，溢出 ${wasted} 粮；点击谷仓消耗或叠建扩容）`
+              : `🌾 收获 +${stored} 星麦入仓！当前谷仓存粮 ${currGranary.storedGrain + stored}/${capacity}`,
+        });
+        return { ok: true, stored, wasted, noGranary: false, granaryFull };
+      },
+
+      packFleetRations: () => {
+        const state = get();
+        if (!hasBuiltGranary(state.buildings)) {
+          return { ok: false, reason: '请先在主岛建成「星麦谷仓」再制作远航干粮！' };
+        }
+        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        if (curr.fleetRationStacks >= 2) {
+          return { ok: false, reason: '本次航程的远航干粮已备齐上限（2 份 / +50% 星尘收益）！' };
+        }
+        const cost = 30;
+        if (curr.storedGrain < cost) {
+          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        }
+        const nextStacks = curr.fleetRationStacks + 1;
+        set({
+          granaryState: {
+            ...curr,
+            storedGrain: curr.storedGrain - cost,
+            fleetRationStacks: nextStacks,
+          },
+          lastBuildFeedback: `⛵ 已为探索者帆船备好第 ${nextStacks}/2 份远航干粮（返航灵感星尘 +${nextStacks * 25}%）！`,
+        });
+        return { ok: true };
+      },
+
+      brewArtisanTea: () => {
+        const state = get();
+        if (!hasBuiltGranary(state.buildings)) {
+          return { ok: false, reason: '请先建成「星麦谷仓」再冲泡工匠热茶！' };
+        }
+        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const cost = 20;
+        if (curr.storedGrain < cost) {
+          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        }
+        const baseMs = Math.max(
+          Date.now(),
+          curr.teaBuffExpiresAt ? new Date(curr.teaBuffExpiresAt).getTime() : 0,
+        );
+        const expiresIso = new Date(baseMs + 10 * 60 * 1000).toISOString();
+        set({
+          granaryState: {
+            ...curr,
+            storedGrain: curr.storedGrain - cost,
+            teaBuffExpiresAt: expiresIso,
+          },
+          lastBuildFeedback: '🍵 全岛飘起星麦热茶香！接下来 10 分钟所有居民建造与农田照料效率 +50%！',
+        });
+        return { ok: true };
+      },
+
+      craftBattleRations: () => {
+        const state = get();
+        if (!hasBuiltGranary(state.buildings)) {
+          return { ok: false, reason: '请先建成「星麦谷仓」再储备战备军粮！' };
+        }
+        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const cost = 40;
+        if (curr.storedGrain < cost) {
+          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        }
+        set({
+          granaryState: {
+            ...curr,
+            storedGrain: curr.storedGrain - cost,
+            battleRations: curr.battleRations + 1,
+          },
+          lastBuildFeedback: `🛡️ 已烘焙储备 1 份战备军粮（现有 ${curr.battleRations + 1} 份，将在三期黑曜守城战中支援卫士与学者）！`,
+        });
+        return { ok: true };
+      },
+
+      hostHarvestTeaParty: () => {
+        const state = get();
+        if (!hasBuiltGranary(state.buildings)) {
+          return { ok: false, reason: '请先建成「星麦谷仓」再举办丰收茶会！' };
+        }
+        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const todayStr = getLocalDateString();
+        if (curr.lastTeaPartyDate === todayStr) {
+          return { ok: false, reason: '今天已经举办过主岛丰收茶会啦，明天再来共享星麦点心吧！' };
+        }
+        const cost = 60;
+        if (curr.storedGrain < cost) {
+          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        }
+        const citizens = state.citizens ?? [];
+        set({
+          granaryState: {
+            ...curr,
+            storedGrain: curr.storedGrain - cost,
+            lastTeaPartyDate: todayStr,
+          },
+          citizens: citizens.map((c) => ({
+            ...c,
+            exp: (c.exp ?? 0) + 15,
+            affinity: (c.affinity ?? 0) + 8,
+          })),
+          lastBuildFeedback: `🎉 主岛丰收茶会圆满举行！全部 ${citizens.length} 位居民获得 +15 EXP 与 +8 亲密值！`,
+        });
+        return { ok: true };
       },
 
       harvestSpiritCreature: (spiritId) => {
@@ -4818,6 +5438,33 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const durationObsidian = applyGoldenBonus(durationReward.baseObsidian, state.habitState);
         const durationBonusShards = durationReward.bonusInsightShards;
 
+        const ripenFarmlandsFromFocus = (): number => {
+          const growthGain = Math.min(
+            100,
+            Math.round((elapsedSeconds / 60) * 4) + (resolved ? 25 : 0),
+          );
+          if (growthGain <= 0) return 0;
+          const latest = get();
+          let ripenedNow = 0;
+          let changed = false;
+          const nextBuildings = latest.buildings.map((b) => {
+            if (b.isDeleted || b.locationId !== 'homeland') return b;
+            if (!isFarmlandBuilding(b) || !isBuildingCompleted(b)) return b;
+            const prev = b.cropGrowth ?? 0;
+            if (prev >= 100) return b;
+            const next = Math.min(100, prev + growthGain);
+            if (prev < 100 && next >= 100) {
+              ripenedNow += 1;
+            }
+            changed = true;
+            return { ...b, cropGrowth: next, updatedAt: nowIso };
+          });
+          if (changed) {
+            set({ buildings: nextBuildings });
+          }
+          return ripenedNow;
+        };
+
         const applyCompanionSettlement = (): CompanionSettlementReport | null => {
           const latestState = get();
           const activeCompanionId = latestState.studyCompanionId ?? null;
@@ -4830,10 +5477,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           if (!companion) {
             return null;
           }
+          const scholarTier: 0 | 1 | 2 =
+            companion.profession === 'scholar' ? (companion.professionTier ?? 1) : 0;
           const { earnedExp, earnedAffinity } = computeCompanionFocusGrowth(
             elapsedSeconds,
             ahaCount,
             resolved,
+            scholarTier,
           );
           const prevExp = companion.exp ?? 0;
           const prevAffinity = companion.affinity ?? 0;
@@ -4922,14 +5572,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ]
             : state.habitLogs;
 
-          const completionBonusAether = resolved
-            ? applyGoldenBonus(4, state.habitState)
-            : 0;
-          const earnedAether = durationAether + completionBonusAether;
+          const earnedAether = durationAether;
           const earnedStardust =
-            durationStardust + applyGoldenBonus(ahaCount * 8, state.habitState);
+            durationStardust + applyGoldenBonus(ahaCount * 12, state.habitState);
           const earnedObsidian =
-            durationObsidian + applyGoldenBonus(dumpCount * 4, state.habitState);
+            durationObsidian + applyGoldenBonus(dumpCount * 6, state.habitState);
           const earnedInsightShards = ahaCount + durationBonusShards;
 
           const nextCompletionRatio = computeTodayMentalHabitCompletionRatio(nextHabits, todayStr);
@@ -4995,6 +5642,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }));
 
           const companionReport = applyCompanionSettlement();
+          const farmlandsRipenedCount = ripenFarmlandsFromFocus();
 
           persistActiveFocusSession(null);
           set({
@@ -5023,6 +5671,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             discoveredCityTitles: [],
             unlockedBlueprintName: null,
             companionReport,
+            farmlandsRipenedCount,
           };
         }
 
@@ -5039,8 +5688,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             return null;
           }
 
-          const stardustFromAha = applyGoldenBonus(ahaCount * 8, state.habitState);
-          const obsidianFromDumps = applyGoldenBonus(dumpCount * 4, state.habitState);
+          const stardustFromAha = applyGoldenBonus(ahaCount * 12, state.habitState);
+          const obsidianFromDumps = applyGoldenBonus(dumpCount * 6, state.habitState);
           const earnedInsightShards = ahaCount + durationBonusShards;
 
           let earnedAether = durationAether;
@@ -5210,6 +5859,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
 
           const companionReport = applyCompanionSettlement();
+          const farmlandsRipenedCount = ripenFarmlandsFromFocus();
           persistActiveFocusSession(null);
           set((curr) => ({
             dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
@@ -5250,6 +5900,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             discoveredCityTitles: [],
             unlockedBlueprintName,
             companionReport,
+            farmlandsRipenedCount,
           };
         }
 
@@ -5287,8 +5938,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           createdAt: draft.createdAt,
         }));
 
-        const stardustFromAha = applyGoldenBonus(ahaCount * 8, state.habitState);
-        const obsidianFromDumps = applyGoldenBonus(dumpCount * 4, state.habitState);
+        const stardustFromAha = applyGoldenBonus(ahaCount * 12, state.habitState);
+        const obsidianFromDumps = applyGoldenBonus(dumpCount * 6, state.habitState);
         const earnedInsightShards = ahaCount + durationBonusShards;
 
         set((curr) => ({
@@ -5350,19 +6001,19 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               discoveredCityTitles = lightResult.discoveredCities.map((c) => c.title);
             }
 
-            // 若节点原本已点亮，也给予本次重访攻坚的完成加成（叠加在非线性专注时长奖励之上）
+            // 若节点原本已点亮，重访攻坚给予少量灵感星尘加成（方案 B：点亮/重访节点产出星尘）
             if (wasAlreadyLit) {
-              const bonusAether = applyGoldenBonus(
-                durationReward.qualified ? 12 : 6,
+              const bonusStardust = applyGoldenBonus(
+                durationReward.qualified ? 8 : 4,
                 get().habitState,
               );
-              earnedAether += bonusAether;
+              earnedStardust += bonusStardust;
               set((curr) => ({
                 habitState: {
                   ...curr.habitState,
                   resources: {
                     ...curr.habitState.resources,
-                    aether: curr.habitState.resources.aether + bonusAether,
+                    stardust: curr.habitState.resources.stardust + bonusStardust,
                   },
                   updatedAt: nowIso,
                 },
@@ -5416,18 +6067,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
               if (shouldCompleteBounty) {
                 completedBountyIdForModal = bounty.id;
-                const reward = bounty.rewardPreview ?? {
-                  aether: 40,
-                  stardust: 20,
-                  obsidian: 25,
-                };
-                const bountyAether = applyGoldenBonus(reward.aether ?? 40, get().habitState);
+                const diffMeta = BOUNTY_DIFFICULTY_META[bounty.difficulty ?? 'medium'];
+                const reward = bounty.rewardPreview ?? diffMeta.reward;
+                const bountyAether = applyGoldenBonus(reward.aether ?? diffMeta.reward.aether, get().habitState);
                 const bountyStardust = applyGoldenBonus(
-                  reward.stardust ?? 20,
+                  reward.stardust ?? diffMeta.reward.stardust,
                   get().habitState,
                 );
                 const bountyObsidian = applyGoldenBonus(
-                  reward.obsidian ?? 25,
+                  reward.obsidian ?? diffMeta.reward.obsidian,
                   get().habitState,
                 );
 
@@ -5550,13 +6198,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         // 3. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
         const companionReport = applyCompanionSettlement();
+          const farmlandsRipenedCount = ripenFarmlandsFromFocus();
 
-        // 记录本次节点/赏金专注的时长、净增资源与已完成赏金至当日账本（lightNode 已计入自身点亮资源，避免重复叠加）
-        const lightNodeAether = didLightTargetNode
-          ? applyGoldenBonus(targetNode.nodeType === 'wonder' ? 45 : 24, state.habitState)
-          : 0;
+        // 记录本次节点/赏金专注的时长、净增资源与已完成赏金至当日账本（lightNode 已计入自身点亮星尘，避免重复叠加）
+        const lightNodeAether = 0;
         const lightNodeStardust = didLightTargetNode
-          ? applyGoldenBonus(10, state.habitState)
+          ? applyGoldenBonus(targetNode.nodeType === 'wonder' ? 32 : 18, state.habitState)
           : 0;
         const completedBountyEntry =
           completedBountyIdForModal
@@ -5603,6 +6250,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           discoveredCityTitles,
           unlockedBlueprintName,
           companionReport,
+            farmlandsRipenedCount,
         };
       },
 
@@ -5659,6 +6307,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           snapshot.buildings,
           snapshot.userId,
         );
+        const rawCitizens = snapshot.citizens ?? [];
+        const ensuredCitizens =
+          rawCitizens.length > 0 ? rawCitizens : [createStarterCitizenPammy()];
+        const ensuredCompanionId =
+          snapshot.studyCompanionId &&
+          ensuredCitizens.some((c) => c.id === snapshot.studyCompanionId)
+            ? snapshot.studyCompanionId
+            : rawCitizens.length === 0
+              ? ensuredCitizens[0]!.id
+              : null;
 
         set((curr) => ({
           ...snapshot,
@@ -5666,8 +6324,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           homelandLinks: snapshot.homelandLinks ?? [],
           customHabits: snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
           clearedContinents: snapshot.clearedContinents ?? [],
-          citizens: snapshot.citizens ?? [],
-          studyCompanionId: snapshot.studyCompanionId ?? null,
+          citizens: ensuredCitizens,
+          studyCompanionId: ensuredCompanionId,
+          granaryState: snapshot.granaryState ?? DEFAULT_GRANARY_STATE,
           museumWings: snapshot.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits:
             snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
@@ -5705,6 +6364,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          selectedCitizenIds: [],
+          rtsBoxSelectMode: false,
+          rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           inspectedEcology: null,
@@ -5739,6 +6401,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             persisted.studyCompanionId !== undefined
               ? persisted.studyCompanionId
               : (currentState.studyCompanionId ?? null),
+          granaryState: persisted.granaryState ?? currentState.granaryState ?? DEFAULT_GRANARY_STATE,
           museumWings: persisted.museumWings ?? currentState.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits: persisted.museumExhibits ?? currentState.museumExhibits ?? [],
           timeCapsules: persisted.timeCapsules ?? currentState.timeCapsules ?? [],
@@ -5766,8 +6429,19 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (state) {
           // 为既有存档自动补齐预生成的「星海船坞」与「悬赏公会」核心建筑，并检查已通关大陆纪念碑
           const patchedBuildings = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
-          if (patchedBuildings !== state.buildings) {
-            useMockWorldStore.setState({ buildings: patchedBuildings });
+          const currentCitizens = state.citizens ?? [];
+          if (patchedBuildings !== state.buildings || currentCitizens.length === 0) {
+            const ensuredCitizens =
+              currentCitizens.length > 0 ? currentCitizens : [createStarterCitizenPammy()];
+            useMockWorldStore.setState({
+              ...(patchedBuildings !== state.buildings ? { buildings: patchedBuildings } : {}),
+              ...(currentCitizens.length === 0
+                ? {
+                    citizens: ensuredCitizens,
+                    studyCompanionId: state.studyCompanionId ?? ensuredCitizens[0]!.id,
+                  }
+                : {}),
+            });
           }
           // 清理残留的孤立已删大陆节点/章节，确保天文台编年史只保留有效大陆统计
           const activeContinentIds = new Set(

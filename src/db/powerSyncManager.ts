@@ -22,6 +22,7 @@ import type {
   HabitState,
   HomelandBuilding,
   HomelandCitizen,
+  HomelandGranaryState,
   HomelandLink,
   MilestoneMoment,
   MuseumExhibit,
@@ -226,7 +227,24 @@ interface ExtraSyncEnvelope {
   readonly clearedContinents?: readonly ClearedContinentRecord[];
   readonly citizens?: readonly HomelandCitizen[];
   readonly studyCompanionId?: string | null;
+  readonly granaryState?: HomelandGranaryState;
   readonly insightShards?: number;
+  readonly buildingExtras?: Readonly<
+    Record<
+      string,
+      {
+        readonly constructionProgress?: number;
+        readonly constructionDurationSec?: number;
+        readonly projectStage?: number;
+        readonly projectTotalStages?: number;
+        readonly projectStageFunded?: boolean;
+        readonly cropGrowth?: number;
+        readonly totalHarvests?: number;
+        readonly customInscription?: string;
+        readonly monumentContinentId?: string;
+      }
+    >
+  >;
   readonly linkExtras?: Readonly<
     Record<
       string,
@@ -253,6 +271,45 @@ interface ExtraSyncEnvelope {
 }
 
 function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
+  const buildingExtras: Record<
+    string,
+    {
+      readonly constructionProgress?: number;
+      readonly constructionDurationSec?: number;
+      readonly projectStage?: number;
+      readonly projectTotalStages?: number;
+      readonly projectStageFunded?: boolean;
+      readonly cropGrowth?: number;
+      readonly totalHarvests?: number;
+      readonly customInscription?: string;
+      readonly monumentContinentId?: string;
+    }
+  > = {};
+  for (const b of snapshot.buildings) {
+    if (
+      typeof b.constructionProgress === 'number' ||
+      typeof b.constructionDurationSec === 'number' ||
+      typeof b.projectStage === 'number' ||
+      typeof b.projectTotalStages === 'number' ||
+      typeof b.projectStageFunded === 'boolean' ||
+      typeof b.cropGrowth === 'number' ||
+      typeof b.totalHarvests === 'number' ||
+      b.customInscription ||
+      b.monumentContinentId
+    ) {
+      buildingExtras[b.id] = {
+        constructionProgress: b.constructionProgress,
+        constructionDurationSec: b.constructionDurationSec,
+        projectStage: b.projectStage,
+        projectTotalStages: b.projectTotalStages,
+        projectStageFunded: b.projectStageFunded,
+        cropGrowth: b.cropGrowth,
+        totalHarvests: b.totalHarvests,
+        customInscription: b.customInscription,
+        monumentContinentId: b.monumentContinentId,
+      };
+    }
+  }
   const linkExtras: Record<
     string,
     {
@@ -319,7 +376,9 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     clearedContinents: snapshot.clearedContinents ?? [],
     citizens: snapshot.citizens ?? [],
     studyCompanionId: snapshot.studyCompanionId ?? null,
+    granaryState: snapshot.granaryState,
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
+    buildingExtras,
     linkExtras,
     bountyExtras,
   };
@@ -352,6 +411,7 @@ function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
     cc: snapshot.clearedContinents ?? [],
     cz: snapshot.citizens ?? [],
     sc: snapshot.studyCompanionId ?? null,
+    gs: snapshot.granaryState ?? null,
   });
 }
 
@@ -862,7 +922,23 @@ function assembleSnapshotFromTables(
     ruins,
     nodes,
     obelisks,
-    buildings,
+    buildings: buildings.map((b) => {
+      const extra = extraEnvelope?.buildingExtras?.[b.id];
+      return extra
+        ? {
+            ...b,
+            constructionProgress: extra.constructionProgress,
+            constructionDurationSec: extra.constructionDurationSec,
+            projectStage: extra.projectStage,
+            projectTotalStages: extra.projectTotalStages,
+            projectStageFunded: extra.projectStageFunded,
+            cropGrowth: extra.cropGrowth,
+            totalHarvests: extra.totalHarvests,
+            customInscription: extra.customInscription,
+            monumentContinentId: extra.monumentContinentId,
+          }
+        : b;
+    }),
     homelandLinks: homelandLinks.map((l) => {
       const extra = extraEnvelope?.linkExtras?.[l.id];
       return extra
@@ -895,6 +971,7 @@ function assembleSnapshotFromTables(
       extraEnvelope?.studyCompanionId !== undefined
         ? extraEnvelope.studyCompanionId
         : (fallback.studyCompanionId ?? null),
+    granaryState: extraEnvelope?.granaryState ?? fallback.granaryState,
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,
