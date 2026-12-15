@@ -66,6 +66,10 @@ import {
   isStudyPlanSubtaskDone,
   isValidYmdString,
 } from '@/utils/bountyUrgency';
+import {
+  computeMeaningfulWorldHash,
+  getSnapshotEditedAtMs,
+} from '@/utils/worldSnapshotStamp';
 import type {
   CreateBountyInput,
   CreateContinentInput,
@@ -574,7 +578,7 @@ export interface WorldActions {
   ): CustomHabitItem | null;
   removeCustomHabit(habitId: EntityId): void;
   toggleCustomHabitToday(habitId: EntityId): void;
-  tickHabitLifecycle(): void;
+  tickHabitLifecycle(options?: { readonly skipLivingEconomyTick?: boolean }): void;
   setBuildFeedback(message: string | null): void;
   logPhysicalHabit(habitName: string): HabitState;
   logMentalHabit(habitName: string): HabitState;
@@ -655,6 +659,8 @@ export interface WorldActions {
   renameCitizen(citizenId: EntityId, name: string): boolean;
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
+  setCitizenAssignedFarm(citizenIds: readonly EntityId[], farmId: EntityId | null): void;
+  stampWorldEditedAt(tsMs?: number): number;
   graduateCitizenProfession(
     citizenId: EntityId,
     profession: Exclude<CitizenProfession, 'novice'>,
@@ -1535,9 +1541,13 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     lastDailySummaryDate: state.lastDailySummaryDate ?? null,
     lastObservatoryEchoDate: state.lastObservatoryEchoDate ?? null,
     activeFocusSession: normalizeFocusSessionForSync(state.focusSession),
+    worldEditedAtMs: state.worldEditedAtMs,
     lastSyncedAt: state.lastSyncedAt,
   };
 }
+
+let isHydratingWorldSnapshot = false;
+let lastTrackedMeaningfulHash = '';
 
 const seedSnapshot = createSeedWorldSnapshot();
 
@@ -3433,6 +3443,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           buildings: state.buildings.map((b) =>
             b.id === buildingId ? { ...b, isDeleted: true, updatedAt: nowIso } : b,
           ),
+          citizens: (state.citizens ?? []).map((c) =>
+            c.assignedFarmId === buildingId ? { ...c, assignedFarmId: null } : c,
+          ),
           homelandLinks: remainingLinks,
           selectedBuildingId:
             state.selectedBuildingId === buildingId ? null : state.selectedBuildingId,
@@ -4206,7 +4219,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
       },
 
-      tickHabitLifecycle: () => {
+      tickHabitLifecycle: (options) => {
         const state = get();
         if (!state.hasHydrated) {
           return;
@@ -4330,8 +4343,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           });
         }
 
-        // 5. 推进在线农牧成长与餐馆就餐幸福度循环（仅在应用活跃时温和推进，专注潜行期间暂停饥饿扣减）
-        get().tickHomelandLivingEconomy(20);
+        // 5. 推进在线农牧成长与餐馆就餐幸福度循环（仅在应用活跃时温和推进，水合阶段跳过以避免污染已同步状态）
+        if (!options?.skipLivingEconomyTick) {
+          get().tickHomelandLivingEconomy(20);
+        }
       },
 
       logPhysicalHabit: (habitName) => {
@@ -5098,6 +5113,40 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
       },
 
+      setCitizenAssignedFarm: (citizenIds, farmId) => {
+        if (citizenIds.length === 0) return;
+        const state = get();
+        const idSet = new Set(citizenIds);
+        const current = state.citizens ?? [];
+        let changed = false;
+        const nextCitizens = current.map((c) => {
+          if (!idSet.has(c.id)) return c;
+          const prevFarmId = c.assignedFarmId ?? null;
+          if (prevFarmId === farmId) return c;
+          changed = true;
+          return {
+            ...c,
+            assignedFarmId: farmId,
+          };
+        });
+        if (changed) {
+          set({ citizens: nextCitizens });
+        }
+      },
+
+      stampWorldEditedAt: (tsMs) => {
+        const curr = get().worldEditedAtMs ?? 0;
+        const nextTs = Math.max(tsMs ?? Date.now(), curr + 1);
+        isHydratingWorldSnapshot = true;
+        try {
+          set({ worldEditedAtMs: nextTs });
+          lastTrackedMeaningfulHash = computeMeaningfulWorldHash(pickSnapshot(get()));
+        } finally {
+          isHydratingWorldSnapshot = false;
+        }
+        return nextTs;
+      },
+
       setStudyCompanion: (citizenId) => {
         const state = get();
         if (!citizenId) {
@@ -5489,6 +5538,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 ? { ...b, plantedCropId: null, cropGrowth: 0, updatedAt: nowIso }
                 : b,
             ),
+            citizens: (state.citizens ?? []).map((c) =>
+              c.assignedFarmId === buildingId ? { ...c, assignedFarmId: null } : c,
+            ),
             lastBuildFeedback: `⚠️ 收割了「${cropName}」但主岛尚未建成「丰饶物产库」，作物无处存放散落了！请先在建造栏「奇观」建造并完工物产库。`,
           });
           return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false, cropName, replanted: false };
@@ -5530,6 +5582,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 }
               : b,
           ),
+          ...(!replantedCropId
+            ? {
+                citizens: (state.citizens ?? []).map((c) =>
+                  c.assignedFarmId === buildingId ? { ...c, assignedFarmId: null } : c,
+                ),
+              }
+            : {}),
           granaryState: {
             ...currGranary,
             items: nextItems,
@@ -7630,70 +7689,83 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? ensuredCitizens[0]!.id
               : null;
 
-        set((curr) => ({
-          ...snapshot,
-          buildings: nextBuildings,
-          homelandLinks: snapshot.homelandLinks ?? [],
-          customHabits: snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
-          clearedContinents: snapshot.clearedContinents ?? [],
-          citizens: ensuredCitizens,
-          studyCompanionId: ensuredCompanionId,
-          granaryState: normalizedGranary,
-          museumWings: snapshot.museumWings ?? DEFAULT_MUSEUM_WINGS,
-          museumExhibits:
-            snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
-          timeCapsules: snapshot.timeCapsules ?? [],
-          milestoneMoments: snapshot.milestoneMoments ?? [],
-          dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
-          lastActiveDate: snapshot.lastActiveDate ?? curr.lastActiveDate ?? null,
-          lastDailySummaryDate:
-            snapshot.lastDailySummaryDate ?? curr.lastDailySummaryDate ?? null,
-          pendingDailySummaryDate:
-            curr.pendingDailySummaryDate &&
-            snapshot.lastDailySummaryDate === curr.pendingDailySummaryDate
-              ? null
-              : curr.pendingDailySummaryDate,
-          lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
-          focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
-          selectedNodeId:
-            !preserveFocus && isRemoteFocusActive
-              ? nextFocusSession.nodeId
-              : curr.selectedNodeId,
-          syncState: 'synced',
-        }));
-        get().tickHabitLifecycle();
+        isHydratingWorldSnapshot = true;
+        try {
+          set((curr) => ({
+            ...snapshot,
+            buildings: nextBuildings,
+            homelandLinks: snapshot.homelandLinks ?? [],
+            customHabits: snapshot.customHabits ?? DEFAULT_FALLBACK_HABITS,
+            clearedContinents: snapshot.clearedContinents ?? [],
+            citizens: ensuredCitizens,
+            studyCompanionId: ensuredCompanionId,
+            granaryState: normalizedGranary,
+            museumWings: snapshot.museumWings ?? DEFAULT_MUSEUM_WINGS,
+            museumExhibits:
+              snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
+            timeCapsules: snapshot.timeCapsules ?? [],
+            milestoneMoments: snapshot.milestoneMoments ?? [],
+            dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
+            lastActiveDate: snapshot.lastActiveDate ?? curr.lastActiveDate ?? null,
+            lastDailySummaryDate:
+              snapshot.lastDailySummaryDate ?? curr.lastDailySummaryDate ?? null,
+            pendingDailySummaryDate:
+              curr.pendingDailySummaryDate &&
+              snapshot.lastDailySummaryDate === curr.pendingDailySummaryDate
+                ? null
+                : curr.pendingDailySummaryDate,
+            lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
+            worldEditedAtMs: getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt),
+            focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
+            selectedNodeId:
+              !preserveFocus && isRemoteFocusActive
+                ? nextFocusSession.nodeId
+                : curr.selectedNodeId,
+            syncState: 'synced',
+          }));
+          get().tickHabitLifecycle({ skipLivingEconomyTick: true });
+          lastTrackedMeaningfulHash = computeMeaningfulWorldHash(pickSnapshot(get()));
+        } finally {
+          isHydratingWorldSnapshot = false;
+        }
       },
 
       resetToSeed: () => {
         const freshSeed = createSeedWorldSnapshot();
         persistActiveFocusSession(null);
-        set({
-          ...freshSeed,
-          activeScene: { kind: 'homeland' },
-          worldView: { kind: 'overview' },
-          selectedNodeId: null,
-          selectedBuildingId: null,
-          activeFunctionalBuildingId: null,
-          selectedLinkId: null,
-          movingBuildingId: null,
-          selectedCitizenIds: [],
-          rtsBoxSelectMode: false,
-          rtsCommandEvent: null,
-          buildChainAnchorId: null,
-          buildChainHasBuiltNew: false,
-          inspectedEcology: null,
-          inspectedTerrain: null,
-          interactionMode: 'explore',
-          obeliskLinkSourceId: null,
-          activeBuildBrush: null,
-          activeSpirits: [],
-          cameraFlyRequest: null,
-          chainDiscoveryEvent: null,
-          isSettingsOpen: false,
-          pendingChapterToPlaceId: null,
-          latestRuinLoot: null,
-          focusSession: INITIAL_FOCUS_SESSION,
-        });
+        isHydratingWorldSnapshot = true;
+        try {
+          set({
+            ...freshSeed,
+            activeScene: { kind: 'homeland' },
+            worldView: { kind: 'overview' },
+            selectedNodeId: null,
+            selectedBuildingId: null,
+            activeFunctionalBuildingId: null,
+            selectedLinkId: null,
+            movingBuildingId: null,
+            selectedCitizenIds: [],
+            rtsBoxSelectMode: false,
+            rtsCommandEvent: null,
+            buildChainAnchorId: null,
+            buildChainHasBuiltNew: false,
+            inspectedEcology: null,
+            inspectedTerrain: null,
+            interactionMode: 'explore',
+            obeliskLinkSourceId: null,
+            activeBuildBrush: null,
+            activeSpirits: [],
+            cameraFlyRequest: null,
+            chainDiscoveryEvent: null,
+            isSettingsOpen: false,
+            pendingChapterToPlaceId: null,
+            latestRuinLoot: null,
+            focusSession: INITIAL_FOCUS_SESSION,
+          });
+          lastTrackedMeaningfulHash = computeMeaningfulWorldHash(pickSnapshot(get()));
+        } finally {
+          isHydratingWorldSnapshot = false;
+        }
         return freshSeed;
       },
     }),
@@ -7726,6 +7798,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             persisted.lastDailySummaryDate ?? currentState.lastDailySummaryDate ?? null,
           lastObservatoryEchoDate:
             persisted.lastObservatoryEchoDate ?? currentState.lastObservatoryEchoDate ?? null,
+          worldEditedAtMs:
+            typeof persisted.worldEditedAtMs === 'number'
+              ? persisted.worldEditedAtMs
+              : currentState.worldEditedAtMs,
         };
       },
       onRehydrateStorage: () => (state, error) => {
@@ -7738,53 +7814,83 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
         // 严格在水合合并完成后才解锁存储写入闸门，彻底杜绝未水合种子覆写本地存档
         unlockTerraPersistWrites();
-        state?.setHasHydrated(true);
-        state?.tickHabitLifecycle();
-        if (state) {
-          // 为既有存档自动补齐预生成核心建筑，并在从未有居民离开的历史存档中补齐初始伴读 Pammy
-          const patchedBuildings = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
-          const currentCitizens = state.citizens ?? [];
-          const hasDepartedHistory = (state.granaryState?.departedCitizensCount ?? 0) > 0;
-          const shouldInjectPammy = currentCitizens.length === 0 && !hasDepartedHistory;
-          if (patchedBuildings !== state.buildings || shouldInjectPammy) {
-            const ensuredCitizens = shouldInjectPammy
-              ? [createStarterCitizenPammy()]
-              : currentCitizens;
-            useMockWorldStore.setState({
-              ...(patchedBuildings !== state.buildings ? { buildings: patchedBuildings } : {}),
-              ...(shouldInjectPammy
-                ? {
-                    citizens: ensuredCitizens,
-                    studyCompanionId: state.studyCompanionId ?? ensuredCitizens[0]!.id,
-                  }
-                : {}),
-            });
-          }
-          // 清理残留的孤立已删大陆节点/章节，确保天文台编年史只保留有效大陆统计
-          const activeContinentIds = new Set(
-            state.continents.filter((c) => !c.isDeleted).map((c) => c.id),
-          );
-          for (const cId of activeContinentIds) {
-            useMockWorldStore.getState().checkAndRecordContinentClear(cId);
-          }
+        isHydratingWorldSnapshot = true;
+        try {
+          state?.setHasHydrated(true);
+          state?.tickHabitLifecycle({ skipLivingEconomyTick: true });
+          if (state) {
+            // 为既有存档自动补齐预生成核心建筑，并在从未有居民离开的历史存档中补齐初始伴读 Pammy
+            const patchedBuildings = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
+            const currentCitizens = state.citizens ?? [];
+            const hasDepartedHistory = (state.granaryState?.departedCitizensCount ?? 0) > 0;
+            const shouldInjectPammy = currentCitizens.length === 0 && !hasDepartedHistory;
+            if (patchedBuildings !== state.buildings || shouldInjectPammy) {
+              const ensuredCitizens = shouldInjectPammy
+                ? [createStarterCitizenPammy()]
+                : currentCitizens;
+              useMockWorldStore.setState({
+                ...(patchedBuildings !== state.buildings ? { buildings: patchedBuildings } : {}),
+                ...(shouldInjectPammy
+                  ? {
+                      citizens: ensuredCitizens,
+                      studyCompanionId: state.studyCompanionId ?? ensuredCitizens[0]!.id,
+                    }
+                  : {}),
+              });
+            }
+            // 清理残留的孤立已删大陆节点/章节，确保天文台编年史只保留有效大陆统计
+            const activeContinentIds = new Set(
+              state.continents.filter((c) => !c.isDeleted).map((c) => c.id),
+            );
+            for (const cId of activeContinentIds) {
+              useMockWorldStore.getState().checkAndRecordContinentClear(cId);
+            }
 
-          // 若手机息屏或系统回收 WebView 后重新拉起应用，自动恢复未结算的专注会话并补齐熄屏期间经过时间
-          const restored = loadPersistedActiveFocusSession(
-            state.nodes,
-            state.customHabits ?? DEFAULT_FALLBACK_HABITS,
-            state.bounties,
-          );
-          if (restored) {
-            useMockWorldStore.setState({
-              focusSession: restored,
-              ...(restored.nodeId ? { selectedNodeId: restored.nodeId } : {}),
-            });
+            // 若手机息屏或系统回收 WebView 后重新拉起应用，自动恢复未结算的专注会话并补齐熄屏期间经过时间
+            const restored = loadPersistedActiveFocusSession(
+              state.nodes,
+              state.customHabits ?? DEFAULT_FALLBACK_HABITS,
+              state.bounties,
+            );
+            if (restored) {
+              useMockWorldStore.setState({
+                focusSession: restored,
+                ...(restored.nodeId ? { selectedNodeId: restored.nodeId } : {}),
+              });
+            }
           }
+          lastTrackedMeaningfulHash = computeMeaningfulWorldHash(
+            pickSnapshot(useMockWorldStore.getState()),
+          );
+        } finally {
+          isHydratingWorldSnapshot = false;
         }
       },
     },
   ),
 );
+
+// 监听任意「必要业务改动」，自动推进存档时间戳 worldEditedAtMs（被动后台计时永不推进时间戳）
+useMockWorldStore.subscribe((state) => {
+  if (!state.hasHydrated || isHydratingWorldSnapshot) {
+    return;
+  }
+  const nextHash = computeMeaningfulWorldHash(pickSnapshot(state));
+  if (!lastTrackedMeaningfulHash) {
+    lastTrackedMeaningfulHash = nextHash;
+    return;
+  }
+  if (nextHash !== lastTrackedMeaningfulHash) {
+    lastTrackedMeaningfulHash = nextHash;
+    const nextTs = Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1);
+    isHydratingWorldSnapshot = true;
+    try {
+      useMockWorldStore.setState({ worldEditedAtMs: nextTs });
+    } finally {
+      isHydratingWorldSnapshot = false;
+    }
+  }
+});
 
 /**
  * 基于 `useMockWorldStore` 的 `WorldRepository` 标准实现。

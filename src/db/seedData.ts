@@ -1085,6 +1085,7 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
     museumExhibits: [...createSeedMuseumExhibits(nowIso)],
     timeCapsules: defaultTimeCapsules,
     lastObservatoryEchoDate: null,
+    worldEditedAtMs: 0,
     lastSyncedAt: null,
   };
 }

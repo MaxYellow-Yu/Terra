@@ -905,6 +905,17 @@ export class HomelandSceneSystem {
     });
 
     const label = targetBuilding?.label ?? '目标位置';
+    if (kind === 'farm' && targetBuildingId) {
+      state.setCitizenAssignedFarm(
+        rigs.map((r) => r.id),
+        targetBuildingId,
+      );
+    } else {
+      state.setCitizenAssignedFarm(
+        rigs.map((r) => r.id),
+        null,
+      );
+    }
     if (kind === 'build') {
       state.setBuildFeedback(`🔨 已指派 ${rigs.length} 位居民前往「${label}」加速施工！`);
     } else if (kind === 'visit_academy') {
@@ -2274,8 +2285,14 @@ export class HomelandSceneSystem {
       }
     }
 
-    // 2. 新增居民或校验既有居民状态、职业、选中圈与新障碍避让
+    // 2. 新增居民或校验既有居民状态、职业、选中圈、云端农田照料指派与新障碍避让
     const selectedSet = new Set(state.selectedCitizenIds);
+    const activeFarmsMap = new Map<string, HomelandBuilding>();
+    for (const b of state.buildings) {
+      if (isFarmlandGrowing(b) || isFarmlandRipe(b)) {
+        activeFarmsMap.set(b.id, b);
+      }
+    }
     for (let i = 0; i < citizens.length; i += 1) {
       const c = citizens[i]!;
       const existing = this.citizenRigs.get(c.id);
@@ -2330,14 +2347,63 @@ export class HomelandSceneSystem {
             prevY = wp.y;
           }
         }
+
+        // 同步云端/持久化记录的「当前照料农田」状态（跨端拉取后自动继续照料同一块农田）
+        const syncedFarm = c.assignedFarmId ? activeFarmsMap.get(c.assignedFarmId) : undefined;
+        if (syncedFarm) {
+          if (existing.taskKind !== 'farm' || existing.targetBuildingId !== syncedFarm.id) {
+            const fp = getBuildingWorldPosition(syncedFarm);
+            const bScale = getBuildingVisualScale(syncedFarm.moduleCode);
+            const ang = (i * 2.39996 + 0.35) % (Math.PI * 2);
+            const safeFarmSpot = this.findNearestClearPoint(
+              fp.x + Math.cos(ang) * Math.max(30, 32 * bScale + 6),
+              fp.y + Math.sin(ang) * Math.max(24, 24 * bScale + 6),
+            );
+            existing.taskKind = 'farm';
+            existing.targetBuildingId = syncedFarm.id;
+            existing.farmHarvestTimerSec = 0;
+            if (Math.hypot(fp.x - existing.x, fp.y - existing.y) <= Math.max(58, 48 * bScale + 20)) {
+              existing.waypoints = [];
+              existing.mode = 'farming';
+            } else {
+              const path = this.findCitizenPath(
+                existing.x,
+                existing.y,
+                safeFarmSpot.x,
+                safeFarmSpot.y,
+              );
+              existing.startX = existing.x;
+              existing.startY = existing.y;
+              existing.waypoints = path.length > 0 ? path : [safeFarmSpot];
+              existing.mode = 'walking';
+              existing.strideAccum = 0;
+            }
+          }
+        } else if (!c.assignedFarmId && existing.taskKind === 'farm') {
+          existing.mode = 'idle';
+          existing.taskKind = 'wander';
+          existing.targetBuildingId = null;
+          existing.farmHarvestTimerSec = 0;
+          existing.waypoints = [];
+          existing.idleRemainingSec = 0.8;
+        }
         continue;
       }
 
       const frames = this.atlas.citizenFrames[c.outfit] ?? this.atlas.citizenFrames.scholar;
       const wrap = new Container();
       const scatterAngle = (i * 2.39996) % (Math.PI * 2);
-      const rawSpawnX = c.homeX + Math.cos(scatterAngle) * 32;
-      const rawSpawnY = c.homeY + Math.sin(scatterAngle) * 22;
+      const initialSyncedFarm = c.assignedFarmId ? activeFarmsMap.get(c.assignedFarmId) : undefined;
+      const initialFarmPos = initialSyncedFarm ? getBuildingWorldPosition(initialSyncedFarm) : null;
+      const initialFarmScale = initialSyncedFarm
+        ? getBuildingVisualScale(initialSyncedFarm.moduleCode)
+        : 1;
+      const rawSpawnX = initialFarmPos
+        ? initialFarmPos.x + Math.cos(scatterAngle) * Math.max(30, 32 * initialFarmScale + 6)
+        : c.homeX + Math.cos(scatterAngle) * 32;
+      const rawSpawnY = initialFarmPos
+        ? initialFarmPos.y + Math.sin(scatterAngle) * Math.max(24, 24 * initialFarmScale + 6)
+        : c.homeY + Math.sin(scatterAngle) * 22;
       const safeSpawn = this.findNearestClearPoint(rawSpawnX, rawSpawnY);
       const spawnX = safeSpawn.x;
       const spawnY = safeSpawn.y;
@@ -2470,9 +2536,9 @@ export class HomelandSceneSystem {
         waypoints: [],
         baseSpeed: 22 + Math.random() * 6,
         facing: Math.random() > 0.5 ? 1 : -1,
-        mode: 'idle',
-        taskKind: 'wander',
-        targetBuildingId: null,
+        mode: initialSyncedFarm ? 'farming' : 'idle',
+        taskKind: initialSyncedFarm ? 'farm' : 'wander',
+        targetBuildingId: initialSyncedFarm ? initialSyncedFarm.id : null,
         buildSparkCooldown: 0.4,
         farmHarvestTimerSec: 0,
         idleRemainingSec: 0.6 + Math.random() * 2.0,
@@ -2697,6 +2763,7 @@ export class HomelandSceneSystem {
           rig.targetBuildingId = null;
           rig.farmHarvestTimerSec = 0;
           rig.idleRemainingSec = 1.2;
+          useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
           continue;
         }
         const farmPos = getBuildingWorldPosition(farm);
@@ -2781,6 +2848,7 @@ export class HomelandSceneSystem {
               rig.taskKind = 'wander';
               rig.targetBuildingId = null;
               rig.idleRemainingSec = 1.4;
+              useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
             }
           }
         } else {
@@ -2864,6 +2932,7 @@ export class HomelandSceneSystem {
             rig.taskKind = 'farm';
             rig.targetBuildingId = nearestFarm.id;
             rig.farmHarvestTimerSec = 0;
+            useWorldStore.getState().setCitizenAssignedFarm([rig.id], nearestFarm.id);
             rig.startX = rig.x;
             rig.startY = rig.y;
             rig.waypoints = path.length > 0 ? path : [{ x: safe.x, y: safe.y }];
@@ -3099,6 +3168,9 @@ export class HomelandSceneSystem {
           rig.waypoints = [];
           rig.mode = 'idle';
           if (rig.taskKind !== 'wander') {
+            if (rig.taskKind === 'farm') {
+              useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
+            }
             rig.taskKind = 'wander';
             rig.targetBuildingId = null;
           }

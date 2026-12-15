@@ -822,6 +822,8 @@ export interface HomelandCitizen {
   readonly lastMealName?: string;
   /** 历史因幸福度归零离开主城的次数（再次请回后递增成本） */
   readonly pastDepartureCount?: number;
+  /** 当前指派并持续照料中的农田建筑 ID（随云端同步，跨端或重载后自动恢复继续照料） */
+  readonly assignedFarmId?: EntityId | null;
   readonly createdAt: ISODateString;
 }
 
@@ -1110,5 +1112,7 @@ export interface WorldSnapshot {
   readonly lastObservatoryEchoDate?: string | null;
   /** 正在进行中的跨端实时专注会话（空闲或已结算时为 null） */
   readonly activeFocusSession?: FocusSession | null;
+  /** 最近一次「必要业务改动」的时间戳（毫秒纪元，用于多端同步“时间戳靠后覆盖靠前”仲裁） */
+  readonly worldEditedAtMs?: number;
   readonly lastSyncedAt: ISODateString | null;
 }

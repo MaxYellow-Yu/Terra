@@ -132,6 +132,7 @@ export function SettingsModal({
   const syncChannel = useWorldStore((s) => s.syncChannel);
   const syncError = useWorldStore((s) => s.syncError);
   const lastSyncedAt = useWorldStore((s) => s.lastSyncedAt);
+  const worldEditedAtMs = useWorldStore((s) => s.worldEditedAtMs ?? 0);
   const focusAnchorTitle = useWorldStore((s) => s.focusSession.anchorTitle);
   const focusPhase = useWorldStore((s) => s.focusSession.phase);
 
@@ -1593,6 +1594,16 @@ export function SettingsModal({
                 second: '2-digit',
               })
             : null;
+          const formattedEditedTime =
+            worldEditedAtMs > 0
+              ? new Date(worldEditedAtMs).toLocaleString('zh-CN', {
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })
+              : null;
 
           return (
           <div className="min-h-0 flex-1 overflow-y-auto p-4 text-xs sm:p-6">
@@ -1615,6 +1626,11 @@ export function SettingsModal({
                         ? `${syncChannel ?? 'Supabase 云端同步'}${formattedSyncTime ? ` · 最近同步 ${formattedSyncTime}` : ''}`
                         : '云同步服务已内置就绪 · 支持 Windows / Android 全量双向同步'}
                     </div>
+                    {formattedEditedTime && (
+                      <div className="mt-0.5 font-mono text-[10.5px] text-[#7DD3FC]">
+                        存档时间戳：{formattedEditedTime}（新时间戳自动覆盖旧存档）
+                      </div>
+                    )}
                   </div>
                 </div>
                 <span

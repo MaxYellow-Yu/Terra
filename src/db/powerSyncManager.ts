@@ -43,6 +43,10 @@ import { terraPowerSyncSchema } from './powerSyncSchema';
 import { NIL_UUID } from './powerSyncConnector';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { useMockWorldStore } from './mockStore';
+import {
+  computeMeaningfulWorldHash,
+  getSnapshotEditedAtMs,
+} from '@/utils/worldSnapshotStamp';
 
 /** 存于 unlocked_blueprints 表中的系统扩展元信息行标识（兼容 001 建表脚本实现 100% 全字段同步） */
 const EXTRA_STATE_MODULE_CODE = '__terra_ext_v1__';
@@ -230,6 +234,7 @@ interface ExtraSyncEnvelope {
   readonly studyCompanionId?: string | null;
   readonly granaryState?: HomelandGranaryState;
   readonly insightShards?: number;
+  readonly worldEditedAtMs?: number;
   readonly buildingExtras?: Readonly<
     Record<
       string,
@@ -418,6 +423,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     studyCompanionId: snapshot.studyCompanionId ?? null,
     granaryState: snapshot.granaryState,
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
+    worldEditedAtMs: snapshot.worldEditedAtMs,
     buildingExtras,
     linkExtras,
     bountyExtras,
@@ -425,35 +431,9 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
   };
 }
 
-/** 计算世界业务内容哈希（彻底排除专注会话与易变时间戳，避免专注启停触发 11 表重型同步） */
+/** 计算世界「必要业务改动」哈希（彻底排除被动后台计时、专注会话与易变时间戳） */
 function computeSnapshotContentHash(snapshot: WorldSnapshot): string {
-  const { updatedAt: _ignoredUpdatedAt, ...habitStateCore } = snapshot.habitState;
-  void _ignoredUpdatedAt;
-  return JSON.stringify({
-    c: snapshot.continents,
-    ch: snapshot.chapters,
-    r: snapshot.ruins,
-    n: snapshot.nodes,
-    o: snapshot.obelisks,
-    b: snapshot.buildings,
-    l: snapshot.homelandLinks ?? [],
-    bo: snapshot.bounties,
-    hs: habitStateCore,
-    cu: snapshot.customHabits ?? [],
-    hl: snapshot.habitLogs,
-    ub: snapshot.unlockedBlueprints,
-    mw: snapshot.museumWings ?? [],
-    me: snapshot.museumExhibits ?? [],
-    tc: snapshot.timeCapsules ?? [],
-    mm: snapshot.milestoneMoments ?? [],
-    ds: snapshot.dailyStatsByDate ?? {},
-    ld: snapshot.lastDailySummaryDate ?? null,
-    oe: snapshot.lastObservatoryEchoDate ?? null,
-    cc: snapshot.clearedContinents ?? [],
-    cz: snapshot.citizens ?? [],
-    sc: snapshot.studyCompanionId ?? null,
-    gs: snapshot.granaryState ?? null,
-  });
+  return computeMeaningfulWorldHash(snapshot);
 }
 
 /** 将演示种子中的固定 UUID 确定性地重映射为当前用户专属 UUID（解决多账号共享 001 表主键冲突） */
@@ -613,6 +593,14 @@ let snapshotTableMode: 'unknown' | 'available' | 'missing' = 'unknown';
 let unlockedBlueprintsNameMode: 'unknown' | 'available' | 'missing' = 'unknown';
 let powerSyncAuthHint: string | null = null;
 let lifecycleCleanup: (() => void) | null = null;
+
+function clearPendingWorldPushQueue(): void {
+  if (pushDebounceTimer) {
+    clearTimeout(pushDebounceTimer);
+    pushDebounceTimer = null;
+  }
+  pendingPushSnapshot = null;
+}
 
 function hasPendingLocalWorldEdits(): boolean {
   if (pushInFlight || pushDebounceTimer !== null || pendingPushSnapshot !== null) {
@@ -1046,6 +1034,10 @@ function assembleSnapshotFromTables(
       extraEnvelope?.activeFocusSession !== undefined
         ? extraEnvelope.activeFocusSession
         : null,
+    worldEditedAtMs:
+      typeof extraEnvelope?.worldEditedAtMs === 'number'
+        ? extraEnvelope.worldEditedAtMs
+        : parseWatermarkMs(asStr(hs?.updated_at, nowIso)),
     lastSyncedAt: asStr(hs?.updated_at, nowIso),
   };
 }
@@ -1054,21 +1046,31 @@ function assembleSnapshotFromTables(
 // 通道 1（主通道）：Supabase Postgres 直连实时同步
 // ============================================================================
 
-async function fetchRemoteWatermark(
+async function fetchRemoteWorldMeta(
   client: SupabaseClient,
   userId: string,
-): Promise<string | null> {
+): Promise<{ readonly updatedAt: string | null; readonly editedAtMs: number }> {
   if (snapshotTableMode !== 'missing') {
     const res = await client
       .from('terra_world_snapshots')
-      .select('updated_at')
+      .select('edited_ms:snapshot_json->worldEditedAtMs, updated_at')
       .eq('user_id', userId)
       .maybeSingle();
     if (!res.error) {
       snapshotTableMode = 'available';
-      return res.data
-        ? asNullableStr((res.data as Record<string, unknown>).updated_at)
-        : null;
+      if (!res.data) {
+        return { updatedAt: null, editedAtMs: 0 };
+      }
+      const row = res.data as Record<string, unknown>;
+      const updatedAt = asNullableStr(row.updated_at);
+      const rawEdited = row.edited_ms;
+      const parsedEdited =
+        typeof rawEdited === 'number' && Number.isFinite(rawEdited)
+          ? Math.max(0, Math.round(rawEdited))
+          : typeof rawEdited === 'string' && Number.isFinite(Number(rawEdited))
+            ? Math.max(0, Math.round(Number(rawEdited)))
+            : parseWatermarkMs(updatedAt);
+      return { updatedAt, editedAtMs: parsedEdited };
     }
     if (isMissingTableError(res.error)) {
       snapshotTableMode = 'missing';
@@ -1081,9 +1083,10 @@ async function fetchRemoteWatermark(
     .eq('user_id', userId)
     .maybeSingle();
   if (!res.error && res.data) {
-    return asNullableStr((res.data as Record<string, unknown>).updated_at);
+    const updatedAt = asNullableStr((res.data as Record<string, unknown>).updated_at);
+    return { updatedAt, editedAtMs: parseWatermarkMs(updatedAt) };
   }
-  return null;
+  return { updatedAt: null, editedAtMs: 0 };
 }
 
 async function pullFromSupabaseDirect(
@@ -1584,15 +1587,40 @@ async function pushFocusLiveRow(
   userId: string,
   envelope: FocusLiveEnvelope,
 ): Promise<void> {
-  // 优先走 terra_world_snapshots（与 002 建表脚本完全兼容，彻底避免旧库 unlocked_blueprints 缺 name 列触发 42703 刷屏）
+  // 优先走 terra_world_snapshots（绝不以本机较旧世界存档覆盖云端较新世界存档！）
   if (snapshotTableMode !== 'missing') {
     const syncIso = new Date(envelope.updatedAtMs).toISOString();
     const latestSnap = useMockWorldStore.getState().extractSnapshot();
+    const localEditedAtMs = getSnapshotEditedAtMs(latestSnap, latestSnap.lastSyncedAt);
+
+    let baseWorldSnapshot: Record<string, unknown> = {
+      ...latestSnap,
+      userId,
+    };
+
+    try {
+      const remoteMeta = await fetchRemoteWorldMeta(client, userId);
+      if (remoteMeta.editedAtMs > localEditedAtMs) {
+        const remoteSnapRes = await client
+          .from('terra_world_snapshots')
+          .select('snapshot_json')
+          .eq('user_id', userId)
+          .maybeSingle();
+        if (!remoteSnapRes.error && remoteSnapRes.data?.snapshot_json) {
+          baseWorldSnapshot = {
+            ...(remoteSnapRes.data.snapshot_json as Record<string, unknown>),
+            userId,
+          };
+        }
+      }
+    } catch {
+      // 若读取远端元信息失败则安全回退
+    }
+
     const snapRes = await client.from('terra_world_snapshots').upsert({
       user_id: userId,
       snapshot_json: {
-        ...latestSnap,
-        userId,
+        ...baseWorldSnapshot,
         activeFocusSession: envelope.session,
         focusLiveEnvelope: envelope,
         lastSyncedAt: syncIso,
@@ -1848,10 +1876,10 @@ async function pullFocusLiveAndApply(userId: string): Promise<boolean> {
 }
 
 /**
- * 轻量检查远端世界水位线（仅 1 行查询）：
- * - 毫秒级数值比对（彻底消除 Postgres `+00:00` 与 JS `Z` 字符串误判导致的无限重拉）；
- * - 拉取前与拉取后双重校验 `localWorldRevision` 与未上传脏改动，绝不覆盖刚安放的城邦/建筑！
- * - 拉取后只更新世界数据（`preserveFocus: true`），绝不干扰专注态！
+ * 轻量检查远端世界「必要改动时间戳」与水位线（严格执行“时间戳靠后覆盖时间戳靠前”）：
+ * - 若远端 `worldEditedAtMs` 严格晚于本机 `worldEditedAtMs`，立即拉取覆盖（并先自动留存本地备份）；
+ * - 若本机 `worldEditedAtMs` 严格晚于远端，绝不用旧云端覆盖本机，转而上行推送本机新存档；
+ * - 拉取后仅更新世界数据（`preserveFocus: true`），绝不干扰专注态！
  */
 async function checkAndPullIfRemoteChanged(
   userId: string,
@@ -1859,58 +1887,91 @@ async function checkAndPullIfRemoteChanged(
   options?: { readonly forceCheck?: boolean },
 ): Promise<boolean> {
   const client = getSupabaseClient();
-  if (!client || activeUserId !== userId || worldPullInFlight || hasPendingLocalWorldEdits()) {
+  if (!client || activeUserId !== userId || worldPullInFlight) {
     return false;
   }
 
   worldPullInFlight = true;
   try {
-    const remoteTs = await fetchRemoteWatermark(client, userId);
+    const remoteMeta = await fetchRemoteWorldMeta(client, userId);
+    const remoteTs = remoteMeta.updatedAt;
     const remoteMs = parseWatermarkMs(remoteTs);
-    if (!remoteTs || (!options?.forceCheck && remoteMs <= lastRemoteWatermarkMs + 250)) {
+    const localBefore = useMockWorldStore.getState().extractSnapshot();
+    const localEditedAtMs = getSnapshotEditedAtMs(localBefore, localBefore.lastSyncedAt);
+
+    if (!remoteTs && remoteMeta.editedAtMs <= 0) {
       return false;
     }
 
-    if (hasPendingLocalWorldEdits()) {
+    // 严格仲裁：本机时间戳更晚时，绝不拉取旧云端覆盖本机
+    if (localEditedAtMs > remoteMeta.editedAtMs) {
       return false;
+    }
+
+    const remoteStrictlyNewer = remoteMeta.editedAtMs > localEditedAtMs;
+    if (!remoteStrictlyNewer) {
+      if (hasPendingLocalWorldEdits()) {
+        return false;
+      }
+      if (!options?.forceCheck && remoteMs <= lastRemoteWatermarkMs + 250) {
+        return false;
+      }
     }
 
     const revBeforePull = localWorldRevision;
-    const localBefore = useMockWorldStore.getState().extractSnapshot();
     const pulled = await pullFromSupabaseDirect(client, userId, localBefore);
     if (!pulled.snapshot) {
       return false;
     }
 
-    // 关键防覆盖门禁：网络拉取期间若用户进行了任何本地操作，立即放弃本次远端覆盖！
+    const latestLocalNow = useMockWorldStore.getState().extractSnapshot();
+    const latestLocalEditedAtMs = getSnapshotEditedAtMs(
+      latestLocalNow,
+      latestLocalNow.lastSyncedAt,
+    );
+    const pulledEditedAtMs = getSnapshotEditedAtMs(pulled.snapshot, pulled.updatedAt);
+
+    // 拉取完成后再次比对时间戳：若网络飞行期间本机产生了更新时间戳的改动，绝对放弃覆盖！
+    if (activeUserId !== userId || latestLocalEditedAtMs > pulledEditedAtMs) {
+      return false;
+    }
     if (
-      activeUserId !== userId ||
-      localWorldRevision !== revBeforePull ||
-      hasPendingLocalWorldEdits()
+      pulledEditedAtMs === latestLocalEditedAtMs &&
+      (localWorldRevision !== revBeforePull || hasPendingLocalWorldEdits())
     ) {
       return false;
     }
 
     const remoteHash = computeSnapshotContentHash(pulled.snapshot);
-    const localHash = computeSnapshotContentHash(localBefore);
+    const localHash = computeSnapshotContentHash(latestLocalNow);
     const pulledMs = Math.max(remoteMs, parseWatermarkMs(pulled.updatedAt));
     lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pulledMs);
     lastRemoteTimestamp = pulled.updatedAt ?? remoteTs;
 
-    if (remoteHash !== localHash) {
-      saveSyncBackup(backupReason, localBefore);
+    if (remoteHash !== localHash || pulledEditedAtMs > latestLocalEditedAtMs) {
+      clearPendingWorldPushQueue();
+      if (remoteHash !== localHash) {
+        saveSyncBackup(backupReason, latestLocalNow);
+      }
 
-      lastSyncedContentHash = remoteHash;
-      lastObservedWorldHash = remoteHash;
-      seedTableHashesFromSnapshot(pulled.snapshot);
       isApplyingRemoteToStore = true;
       try {
         useMockWorldStore
           .getState()
-          .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+          .hydrateFromSnapshot(
+            { ...pulled.snapshot, worldEditedAtMs: pulledEditedAtMs },
+            { preserveFocus: true },
+          );
       } finally {
         isApplyingRemoteToStore = false;
       }
+
+      const postSnap = useMockWorldStore.getState().extractSnapshot();
+      const postHash = computeSnapshotContentHash(postSnap);
+      lastSyncedContentHash = postHash;
+      lastObservedWorldHash = postHash;
+      lastPushedWorldRevision = localWorldRevision;
+      seedTableHashesFromSnapshot(postSnap);
     } else {
       lastSyncedContentHash = remoteHash;
       lastObservedWorldHash = remoteHash;
@@ -2239,6 +2300,19 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   pushInFlight = true;
   const pushingRev = localWorldRevision;
   try {
+    // 严格防旧覆新门禁：推送前先比对云端必要改动时间戳，若云端更新则中止本次陈旧推送并改为拉取！
+    const localEditedAtMs = getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt);
+    const remoteMeta = await fetchRemoteWorldMeta(client, userId);
+    if (remoteMeta.editedAtMs > localEditedAtMs) {
+      clearPendingWorldPushQueue();
+      lastPushedWorldRevision = localWorldRevision;
+      pushInFlight = false;
+      void checkAndPullIfRemoteChanged(userId, '发现云端更新存档，自动拉取前本地备份', {
+        forceCheck: true,
+      });
+      return;
+    }
+
     const res = await pushToSupabaseDirect(client, snapshot, userId, { incremental: true });
     const pushedMs = parseWatermarkMs(res.syncIso);
     lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pushedMs);
@@ -2286,19 +2360,32 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   }
 }
 
-/** 安全的前台恢复/跨端唤醒同步：绝不覆盖本地尚未上传的脏改动！ */
+/** 安全的前台恢复/跨端唤醒同步：严格遵循“时间戳靠后覆盖时间戳靠前”！ */
 export async function syncOnAppResume(userId: string): Promise<void> {
   if (!userId || activeUserId !== userId || !initialSyncReady) {
     return;
   }
+  const client = getSupabaseClient();
+  if (!client) return;
+
   // 1. 专注态零延迟优先拉取（300B 独立行，带单调时间戳保护）
   void pullFocusLiveAndApply(userId);
 
-  // 2. 世界数据：若本地有未上传改动，优先推上去；本地干净时才检查远端是否更新
-  if (hasPendingLocalWorldEdits()) {
-    const latestSnap = useMockWorldStore.getState().extractSnapshot();
-    void flushLocalPush(latestSnap, userId);
-    return;
+  // 2. 世界数据：比对本机与云端的必要改动时间戳，谁更晚谁胜出
+  try {
+    const remoteMeta = await fetchRemoteWorldMeta(client, userId);
+    const localSnap = useMockWorldStore.getState().extractSnapshot();
+    const localEditedAtMs = getSnapshotEditedAtMs(localSnap, localSnap.lastSyncedAt);
+    if (remoteMeta.editedAtMs > localEditedAtMs) {
+      await checkAndPullIfRemoteChanged(userId, '切回前台同步覆盖前备份', { forceCheck: true });
+      return;
+    }
+    if (localEditedAtMs > remoteMeta.editedAtMs || hasPendingLocalWorldEdits()) {
+      void flushLocalPush(localSnap, userId);
+      return;
+    }
+  } catch {
+    // 网络瞬断时走常规回退
   }
   await checkAndPullIfRemoteChanged(userId, '切回前台同步覆盖前备份');
 }
@@ -2462,27 +2549,42 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       return;
     }
 
-    if (pulled.snapshot) {
+    const localEditedAtMs = getSnapshotEditedAtMs(localSnapshot, localSnapshot.lastSyncedAt);
+    const remoteEditedAtMs = pulled.snapshot
+      ? getSnapshotEditedAtMs(pulled.snapshot, pulled.updatedAt)
+      : 0;
+    const shouldAdoptRemote = Boolean(
+      pulled.snapshot && remoteEditedAtMs >= localEditedAtMs,
+    );
+
+    if (pulled.snapshot && shouldAdoptRemote) {
       const remoteHash = computeSnapshotContentHash(pulled.snapshot);
       const localHash = computeSnapshotContentHash(localSnapshot);
       if (remoteHash !== localHash) {
         saveSyncBackup('登录载入云端存档前自动备份', localSnapshot);
       }
 
-      lastSyncedContentHash = remoteHash;
-      lastObservedWorldHash = remoteHash;
       lastRemoteTimestamp = pulled.updatedAt ?? pulled.snapshot.lastSyncedAt;
       lastRemoteWatermarkMs = parseWatermarkMs(lastRemoteTimestamp);
-      seedTableHashesFromSnapshot(pulled.snapshot);
 
       isApplyingRemoteToStore = true;
       try {
         useMockWorldStore
           .getState()
-          .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+          .hydrateFromSnapshot(
+            { ...pulled.snapshot, worldEditedAtMs: remoteEditedAtMs },
+            { preserveFocus: true },
+          );
       } finally {
         isApplyingRemoteToStore = false;
       }
+
+      const postSnap = useMockWorldStore.getState().extractSnapshot();
+      const postHash = computeSnapshotContentHash(postSnap);
+      lastSyncedContentHash = postHash;
+      lastObservedWorldHash = postHash;
+      lastPushedWorldRevision = localWorldRevision;
+      seedTableHashesFromSnapshot(postSnap);
 
       // 独立初始化专注态（优先采用 __terra_focus_v1__，否则回退快照中的 activeFocusSession）
       const fallbackFocus = pulled.snapshot.activeFocusSession ?? null;
@@ -2507,6 +2609,9 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
         lastSyncedAt: lastRemoteTimestamp,
       });
     } else {
+      if (pulled.snapshot && remoteEditedAtMs < localEditedAtMs) {
+        saveSyncBackup('本机存档更新于云端，自动上传覆盖前的云端版本', pulled.snapshot);
+      }
       const pushed = await pushToSupabaseDirect(client, localSnapshot, userId, {
         incremental: false,
       });
@@ -2517,6 +2622,7 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       const latestHash = computeSnapshotContentHash(latestSnap);
       lastSyncedContentHash = latestHash;
       lastObservedWorldHash = latestHash;
+      lastPushedWorldRevision = localWorldRevision;
       lastRemoteTimestamp = pushed.syncIso;
       lastRemoteWatermarkMs = parseWatermarkMs(pushed.syncIso);
       seedTableHashesFromSnapshot(latestSnap);
@@ -2586,10 +2692,34 @@ export async function syncNowWithCloud(): Promise<{
   // 先同步专注实时状态
   const focusChanged = await pullFocusLiveAndApply(uid);
 
-  // 再检查世界数据：本地有脏改动优先上传，否则主动拉取云端最新
+  // 再按「必要改动时间戳」仲裁：谁的时间戳更晚，谁覆盖谁
+  const localSnap = store.extractSnapshot();
+  const localEditedAtMs = getSnapshotEditedAtMs(localSnap, localSnap.lastSyncedAt);
+  const remoteMeta = await fetchRemoteWorldMeta(client, uid).catch(() => ({
+    updatedAt: null,
+    editedAtMs: 0,
+  }));
+
+  if (localEditedAtMs > remoteMeta.editedAtMs) {
+    await flushLocalPush(localSnap, uid);
+    store.setBuildFeedback('本机存档时间更新，已同步上传至云端');
+    return { ok: true, message: '本机存档时间更新，已同步上传至云端' };
+  }
+
+  if (remoteMeta.editedAtMs > localEditedAtMs) {
+    const worldChanged = await checkAndPullIfRemoteChanged(uid, '顶部刷新同步前自动备份', {
+      forceCheck: true,
+    });
+    const anyChanged = focusChanged || worldChanged;
+    store.setBuildFeedback(anyChanged ? '云端存档更新，已自动拉取同步' : '当前已是云端最新数据');
+    return {
+      ok: true,
+      message: anyChanged ? '云端存档更新，已自动拉取同步' : '当前已是云端最新数据',
+    };
+  }
+
   if (hasPendingLocalWorldEdits()) {
-    const snap = store.extractSnapshot();
-    await flushLocalPush(snap, uid);
+    await flushLocalPush(localSnap, uid);
     store.setBuildFeedback('已将本机最新修改同步至云端');
     return { ok: true, message: '已将本机最新修改同步至云端' };
   }
@@ -2602,7 +2732,7 @@ export async function syncNowWithCloud(): Promise<{
   return { ok: true, message: anyChanged ? '已从云端同步最新数据' : '当前已是云端最新数据' };
 }
 
-/** 手动将当前设备全部本地数据强制推送到云端（推送前自动备份旧云端版本） */
+/** 手动将当前设备全部本地数据强制推送到云端（推送前自动备份旧云端版本，并将本机存档时间戳推进至严格最新） */
 export async function forcePushCloudSync(
   userId: string,
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
@@ -2610,23 +2740,34 @@ export async function forcePushCloudSync(
   if (!client) {
     return { ok: false, message: 'Supabase 未配置' };
   }
-  const snap = useMockWorldStore.getState().extractSnapshot();
+  clearPendingWorldPushQueue();
+  const snapBeforeStamp = useMockWorldStore.getState().extractSnapshot();
   useMockWorldStore.getState().setSyncStatus({
     syncState: 'connecting',
     syncError: null,
   });
   try {
+    let prevCloudEditedAtMs = 0;
     try {
-      const prevCloud = await pullFromSupabaseDirect(client, userId, snap);
-      if (
-        prevCloud.snapshot &&
-        computeSnapshotContentHash(prevCloud.snapshot) !== computeSnapshotContentHash(snap)
-      ) {
-        saveSyncBackup('手动上传覆盖前的云端版本', prevCloud.snapshot);
+      const prevCloud = await pullFromSupabaseDirect(client, userId, snapBeforeStamp);
+      if (prevCloud.snapshot) {
+        prevCloudEditedAtMs = getSnapshotEditedAtMs(prevCloud.snapshot, prevCloud.updatedAt);
+        if (
+          computeSnapshotContentHash(prevCloud.snapshot) !==
+          computeSnapshotContentHash(snapBeforeStamp)
+        ) {
+          saveSyncBackup('手动上传覆盖前的云端版本', prevCloud.snapshot);
+        }
       }
     } catch {
       // 忽略读取旧云端异常
     }
+
+    // 手动强制上传：将本机必要改动时间戳推进至严格晚于当前时间与旧云端时间，确保跨端成为权威最新版
+    useMockWorldStore
+      .getState()
+      .stampWorldEditedAt(Math.max(Date.now(), prevCloudEditedAtMs + 1));
+    const snap = useMockWorldStore.getState().extractSnapshot();
 
     lastPushedTableHashes.clear();
     const res = await pushToSupabaseDirect(client, snap, userId, { incremental: false });
@@ -2690,6 +2831,8 @@ export async function forcePullCloudSync(
   if (!client) {
     return { ok: false, message: 'Supabase 未配置' };
   }
+  // 拉取前立即取消任何挂起的陈旧防抖推送，杜绝拉取与推送竞态
+  clearPendingWorldPushQueue();
   useMockWorldStore.getState().setSyncStatus({
     syncState: 'connecting',
     syncError: null,
@@ -2712,17 +2855,14 @@ export async function forcePullCloudSync(
       };
     }
 
+    const pulledEditedAtMs = getSnapshotEditedAtMs(pulled.snapshot, pulled.updatedAt);
     const remoteHash = computeSnapshotContentHash(pulled.snapshot);
     if (remoteHash !== computeSnapshotContentHash(localBefore)) {
       saveSyncBackup('手动拉取云端前的本机版本', localBefore);
     }
 
-    lastSyncedContentHash = remoteHash;
-    lastObservedWorldHash = remoteHash;
-    lastPushedWorldRevision = localWorldRevision;
     lastRemoteTimestamp = pulled.updatedAt ?? new Date().toISOString();
     lastRemoteWatermarkMs = parseWatermarkMs(lastRemoteTimestamp);
-    seedTableHashesFromSnapshot(pulled.snapshot);
     initialSyncReady = true;
     activeUserId = userId;
 
@@ -2730,10 +2870,20 @@ export async function forcePullCloudSync(
     try {
       useMockWorldStore
         .getState()
-        .hydrateFromSnapshot(pulled.snapshot, { preserveFocus: true });
+        .hydrateFromSnapshot(
+          { ...pulled.snapshot, worldEditedAtMs: pulledEditedAtMs },
+          { preserveFocus: true },
+        );
     } finally {
       isApplyingRemoteToStore = false;
     }
+
+    const postSnap = useMockWorldStore.getState().extractSnapshot();
+    const postHash = computeSnapshotContentHash(postSnap);
+    lastSyncedContentHash = postHash;
+    lastObservedWorldHash = postHash;
+    lastPushedWorldRevision = localWorldRevision;
+    seedTableHashesFromSnapshot(postSnap);
 
     const effectiveFocus = remoteFocus
       ? remoteFocus.session
@@ -2789,23 +2939,30 @@ export async function restoreSyncBackup(
   } finally {
     isApplyingRemoteToStore = false;
   }
+  // 版本回退是一次显式用户必要改动，将时间戳推进至最新以便跨端同步生效
+  const stampedTs = useMockWorldStore.getState().stampWorldEditedAt(Date.now());
+  const stampedSnapshot: WorldSnapshot = {
+    ...useMockWorldStore.getState().extractSnapshot(),
+    worldEditedAtMs: stampedTs,
+  };
 
   const uid = userId ?? activeUserId;
   if (uid) {
     const client = getSupabaseClient();
     if (client) {
       try {
+        clearPendingWorldPushQueue();
         lastPushedTableHashes.clear();
-        const res = await pushToSupabaseDirect(client, target.snapshot, uid, {
+        const res = await pushToSupabaseDirect(client, stampedSnapshot, uid, {
           incremental: false,
         });
-        const targetHash = computeSnapshotContentHash(target.snapshot);
+        const targetHash = computeSnapshotContentHash(stampedSnapshot);
         lastSyncedContentHash = targetHash;
         lastObservedWorldHash = targetHash;
         lastPushedWorldRevision = localWorldRevision;
         lastRemoteTimestamp = res.syncIso;
         lastRemoteWatermarkMs = parseWatermarkMs(res.syncIso);
-        seedTableHashesFromSnapshot(target.snapshot);
+        seedTableHashesFromSnapshot(stampedSnapshot);
         broadcastLiveMessage('world_updated', {
           deviceId: LOCAL_DEVICE_ID,
           updatedAtMs: lastRemoteWatermarkMs,
