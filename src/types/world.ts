@@ -818,7 +818,17 @@ export interface HomelandCitizen {
   readonly hungerProgress?: number;
   /** 最近一次进食的菜肴名称 */
   readonly lastMealName?: string;
+  /** 历史因幸福度归零离开主城的次数（再次请回后递增成本） */
+  readonly pastDepartureCount?: number;
   readonly createdAt: ISODateString;
+}
+
+/** 因幸福度归零离开主城的居民档案（保留完整经验、亲密值与职业，可在拓荒驿馆花费更多资源请回） */
+export interface DepartedCitizenRecord {
+  readonly citizen: HomelandCitizen;
+  readonly departedAt: ISODateString;
+  readonly reason: 'low_happiness';
+  readonly departureCount?: number;
 }
 
 /** 博物馆珍藏品来源：大陆遗迹宝箱 / 探索者帆船远航 / 用户拍摄照片 */
@@ -1053,6 +1063,8 @@ export interface HomelandGranaryState {
   readonly totalGrainHarvested: number;
   /** 历史因幸福度归零离开主城的居民计数（用于区分“老存档初次迁移”与“居民全部离开后的零人口态”） */
   readonly departedCitizensCount?: number;
+  /** 因幸福度归零离开主城、等待在「拓荒驿馆」花费更多资源请回的居民名录 */
+  readonly departedCitizens?: readonly DepartedCitizenRecord[];
 }
 
 /** 可完整持久化与同步的世界状态快照 */

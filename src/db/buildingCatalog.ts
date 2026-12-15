@@ -4,6 +4,7 @@ import type {
   CivilizationStyle,
   ClearedContinentRecord,
   HomelandBuilding,
+  HomelandCitizen,
   HomelandGranaryState,
   ResourceInventory,
   UnlockedBlueprint,
@@ -38,6 +39,26 @@ export const BASE_POPULATION_CAP = 3;
 export const CITIZEN_RECRUIT_COST: Readonly<Partial<ResourceInventory>> = {
   aether: 35,
 };
+
+/**
+ * 在「拓荒驿馆」请回因幸福度归零离开主城的昔日居民所需资源（显著高于普通招募）：
+ * 基础 85 以太 + 20 星尘；已转职/大师职业及多次离开会额外提高礼聘开销，请回后完整保留经验、亲密值与职业。
+ */
+export function computeCitizenReinviteCost(
+  citizen: Pick<HomelandCitizen, 'profession' | 'professionTier' | 'pastDepartureCount'>,
+  departureCount?: number,
+): Readonly<Partial<ResourceInventory>> {
+  const prof = citizen.profession ?? 'novice';
+  const tier = citizen.professionTier ?? 1;
+  const times = Math.max(1, departureCount ?? citizen.pastDepartureCount ?? 1);
+  const profAether = prof === 'novice' ? 0 : tier >= 2 ? 45 : 20;
+  const profStardust = prof === 'novice' ? 0 : tier >= 2 ? 25 : 10;
+  const repeatSurcharge = Math.max(0, times - 1);
+  return {
+    aether: 85 + profAether + repeatSurcharge * 25,
+    stardust: 20 + profStardust + repeatSurcharge * 10,
+  };
+}
 
 /** 道路/城墙连接段每单位长度像素（向上取整计费） */
 export const LINK_SEGMENT_UNIT_PX = 56;

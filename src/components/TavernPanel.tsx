@@ -46,7 +46,7 @@ export function TavernPanel() {
           <div>
             <h3 className="text-base font-bold text-white">暖灯小馆 · 居民餐馆与幸福度中心</h3>
             <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-              居民会优先享用餐台上幸福度最高的料理！长期吃不到食物幸福度会下降（归零将离开主城；专注潜行期间暂停饥饿）。
+              居民会优先享用餐台上幸福度最高的料理！长期吃不到食物幸福度会下降（归零将离开主城，后续可在「拓荒驿馆」花费更多资源请回；专注潜行期间暂停饥饿）。
             </p>
           </div>
         </div>

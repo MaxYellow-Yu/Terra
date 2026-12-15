@@ -513,7 +513,7 @@ export function ParchmentClipboard({
                           onChange={() => toggleFarmlandAutoReplant(selectedBuilding.id)}
                           className="h-3.5 w-3.5 accent-[#15803D]"
                         />
-                        <span>收割后自动消耗物产库同种种子续种</span>
+                        <span>收割后自动消耗同种种子续种（居民保持继续照料）</span>
                       </label>
                       {!granaryBuilt && (
                         <div className="rounded-lg bg-[#FEE2E2]/90 px-2 py-1 text-[10px] font-semibold text-[#991B1B]">

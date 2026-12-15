@@ -47,6 +47,7 @@ import {
   CITIZEN_OUTFIT_CATALOG,
   CITIZEN_RECRUIT_COST,
   CIVILIZATION_BLUEPRINTS,
+  computeCitizenReinviteCost,
   computeHomelandPopulationCap,
   CONTINENT_MONUMENT_BLUEPRINTS,
   formatResourceCostShort,
@@ -65,6 +66,7 @@ import { DEFAULT_MUSEUM_WINGS } from '@/db/relicCatalog';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
   BIOME_META,
+  CITIZEN_PROFESSION_META,
   CIVILIZATION_STYLE_META,
   type CitizenOutfit,
   type ExhibitRarity,
@@ -170,6 +172,7 @@ export function HomelandBuildingModal() {
   const unlockedBlueprints = useWorldStore((s) => s.unlockedBlueprints);
   const clearedContinents = useWorldStore((s) => s.clearedContinents ?? EMPTY_CLEARED_CONTINENTS);
   const citizens = useWorldStore((s) => s.citizens ?? EMPTY_CITIZENS);
+  const granaryState = useWorldStore((s) => s.granaryState);
   const studyCompanionId = useWorldStore((s) => s.studyCompanionId ?? null);
   const museumWings = useWorldStore((s) => s.museumWings ?? DEFAULT_MUSEUM_WINGS);
   const museumExhibits = useWorldStore((s) => s.museumExhibits ?? EMPTY_MUSEUM_EXHIBITS);
@@ -193,6 +196,7 @@ export function HomelandBuildingModal() {
   const openFleetBlindBox = useWorldStore((s) => s.openFleetBlindBox);
   const stackBuilding = useWorldStore((s) => s.stackBuilding);
   const recruitCitizen = useWorldStore((s) => s.recruitCitizen);
+  const reinviteDepartedCitizen = useWorldStore((s) => s.reinviteDepartedCitizen);
   const renameCitizen = useWorldStore((s) => s.renameCitizen);
   const dismissCitizen = useWorldStore((s) => s.dismissCitizen);
   const setStudyCompanion = useWorldStore((s) => s.setStudyCompanion);
@@ -2097,6 +2101,7 @@ export function HomelandBuildingModal() {
     const unlockedCivCount = CITIZEN_OUTFIT_CATALOG.filter(
       (m) => Boolean(m.requiredCivStyle) && unlockedOutfitSet.has(m.id),
     ).length;
+    const departedCitizens = granaryState?.departedCitizens ?? [];
 
     const effectiveOutfit: 'auto' | CitizenOutfit =
       selectedRecruitOutfit === 'auto' || unlockedOutfitSet.has(selectedRecruitOutfit)
@@ -2350,6 +2355,129 @@ export function HomelandBuildingModal() {
             </div>
           )}
         </form>
+
+        {/* 因幸福度过低离开的昔日居民（可花费更多资源重金请回，完整保留经验、亲密值与职业） */}
+        {departedCitizens.length > 0 && (
+          <div className="space-y-2.5 rounded-2xl border border-rose-400/35 bg-gradient-to-br from-[#231222]/90 via-[#181326]/90 to-[#0E1529]/95 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                <Mail className="h-4 w-4 text-rose-300" />
+                <span>昔日离岛居民名录（{departedCitizens.length} 位）</span>
+              </div>
+              <span className="text-[10.5px] text-rose-200/75">
+                因幸福度归零离开 · 花费更多资源可完整请回（保留职业、经验与亲密值）
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {departedCitizens.map((rec) => {
+                const dc = rec.citizen;
+                const dMeta = getCitizenOutfitMeta(dc.outfit);
+                const dLvl = getCitizenLevelInfo(dc.exp);
+                const dAff = getCitizenAffinityInfo(dc.affinity);
+                const dProf = dc.profession ?? 'novice';
+                const dProfMeta = CITIZEN_PROFESSION_META[dProf];
+                const reinviteCost = computeCitizenReinviteCost(dc, rec.departureCount);
+                const canAffordReinvite = canAffordCost(resources, reinviteCost);
+                const minsTogether = Math.floor((dc.focusSecondsTogether ?? 0) / 60);
+                const departedTimeLabel = (() => {
+                  const dt = new Date(rec.departedAt);
+                  if (Number.isNaN(dt.getTime())) return '';
+                  const m = dt.getMonth() + 1;
+                  const d = dt.getDate();
+                  const hh = String(dt.getHours()).padStart(2, '0');
+                  const mm = String(dt.getMinutes()).padStart(2, '0');
+                  return `${m}/${d} ${hh}:${mm}`;
+                })();
+
+                return (
+                  <div
+                    key={dc.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-400/25 bg-[#090F1E]/85 p-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-[#12162A]">
+                        <img
+                          src={dMeta.avatarPath}
+                          alt={dc.name}
+                          className="h-9 w-9 object-contain opacity-90"
+                        />
+                        <span className="absolute -bottom-1 -right-1 rounded-full bg-rose-500/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                          Lv.{dLvl.level}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-white">{dc.name}</span>
+                          <span
+                            className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${dProfMeta.accentClass}`}
+                          >
+                            {dProfMeta.icon}{' '}
+                            {(dc.professionTier ?? 1) >= 2 && dProf !== 'novice'
+                              ? dProfMeta.masterLabel
+                              : dProfMeta.label}
+                          </span>
+                          <span className="text-[10px] text-[#94A3B8]">{dMeta.label}</span>
+                          {(rec.departureCount ?? 1) > 1 && (
+                            <span className="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[9px] text-rose-200">
+                              第 {rec.departureCount} 次离开
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#CBD5E1]">
+                          <span>
+                            经验 <strong className="font-mono text-[#38BDF8]">{dLvl.exp}</strong>
+                          </span>
+                          <span className="text-rose-300">
+                            亲密 <strong className="font-mono">{dAff.affinity}</strong>
+                          </span>
+                          <span className="text-[#94A3B8]">
+                            同行 {minsTogether} 分钟
+                          </span>
+                          {departedTimeLabel && (
+                            <span className="text-rose-300/75">
+                              {departedTimeLabel} 离开
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="font-mono text-[10.5px] text-[#FDE68A]">
+                        厚礼：{formatResourceCostShort(reinviteCost)}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isFull || !canAffordReinvite}
+                        onClick={() => {
+                          const res = reinviteDepartedCitizen(dc.id);
+                          if (res.ok && res.citizen) {
+                            setCitizenFeedback(
+                              `💌 已重金请回昔日伙伴「${res.citizen.name}」，完整恢复职业、经验与亲密值！`,
+                            );
+                          } else if (res.reason) {
+                            setCitizenFeedback(res.reason);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-rose-400 to-amber-400 px-3 py-1.5 text-[11px] font-bold text-[#1E0A14] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>
+                          {isFull
+                            ? '人口已满'
+                            : !canAffordReinvite
+                              ? '资源不足'
+                              : '花费厚礼请回'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* 现有居民花名册 */}
         <div className="space-y-2">

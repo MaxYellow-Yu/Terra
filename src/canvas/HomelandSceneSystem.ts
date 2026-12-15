@@ -2724,27 +2724,59 @@ export class HomelandSceneSystem {
             rig.farmHarvestTimerSec = 0;
             const res = useWorldStore.getState().harvestFarmland(farm.id, rig.id);
             if (res.ok) {
+              this.farmGrowthAccum.delete(farm.id);
+              const refreshedFarm = useWorldStore
+                .getState()
+                .buildings.find((b) => b.id === farm.id && !b.isDeleted);
+              if (
+                refreshedFarm &&
+                (isFarmlandGrowing(refreshedFarm) || isFarmlandRipe(refreshedFarm))
+              ) {
+                allFarmsMap.set(farm.id, refreshedFarm);
+              } else {
+                allFarmsMap.delete(farm.id);
+              }
+
               if (res.noGranary) {
                 this.showCitizenBubble(rig, '⚠️ 没建物产库，作物散落了！', 3.4, 0xf87171);
               } else if (res.granaryFull) {
-                this.showCitizenBubble(rig, '⚠️ 丰饶物产库存满啦！', 3.2, TERRA_PALETTE.amberGold);
+                this.showCitizenBubble(
+                  rig,
+                  res.replanted ? '⚠️ 物产库存满，已续种继续照料' : '⚠️ 丰饶物产库存满啦！',
+                  3.2,
+                  TERRA_PALETTE.amberGold,
+                );
               } else {
                 this.spawnBurstMotes(farmPos.x, farmPos.y - 14, TERRA_PALETTE.amberGold, 14);
                 this.showCitizenBubble(
                   rig,
-                  `🌾 收获 +${res.stored} ${res.cropName ?? '作物'}入库！`,
+                  res.replanted
+                    ? `🌱 收获 +${res.stored} ${res.cropName ?? '作物'}并续种，继续照料！`
+                    : `🌾 收获 +${res.stored} ${res.cropName ?? '作物'}入库！`,
                   3.2,
                   TERRA_PALETTE.amberGold,
                 );
               }
             }
-            rig.mode = 'idle';
-            rig.taskKind = 'wander';
-            rig.targetBuildingId = null;
-            rig.idleRemainingSec = 1.4;
+
+            const latestFarm = allFarmsMap.get(farm.id);
+            if (latestFarm && latestFarm.autoReplant && isFarmlandGrowing(latestFarm)) {
+              // 开启自动续种且已成功续种：照料居民留在农田继续照料下一茬
+              rig.mode = 'farming';
+              rig.taskKind = 'farm';
+              rig.targetBuildingId = farm.id;
+              rig.farmHarvestTimerSec = 0;
+              rig.buildSparkCooldown = 0.25;
+            } else {
+              rig.mode = 'idle';
+              rig.taskKind = 'wander';
+              rig.targetBuildingId = null;
+              rig.idleRemainingSec = 1.4;
+            }
           }
         } else {
-          // 生长中星麦：浇水照料大幅加速催熟
+          // 生长中作物：浇水照料大幅加速催熟
+          rig.farmHarvestTimerSec = 0;
           rig.buildSparkCooldown -= clampedDt;
           if (rig.buildSparkCooldown <= 0) {
             rig.buildSparkCooldown = 0.55;

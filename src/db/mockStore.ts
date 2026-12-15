@@ -25,6 +25,7 @@ import {
   type DailyCompletedBountyEntry,
   type DailyCompletedHabitEntry,
   type DailyLitNodeEntry,
+  type DepartedCitizenRecord,
   type EntityId,
   type FocusSession,
   type HabitCategory,
@@ -85,6 +86,7 @@ import {
   canAffordCost,
   CITIZEN_RECRUIT_COST,
   CIVILIZATION_BLUEPRINTS,
+  computeCitizenReinviteCost,
   computeCompanionFocusGrowth,
   computeHomelandGrainCapacity,
   computeHomelandLinkCost,
@@ -638,6 +640,11 @@ export interface WorldActions {
     readonly citizen?: HomelandCitizen;
     readonly reason?: string;
   };
+  reinviteDepartedCitizen(citizenId: EntityId): {
+    readonly ok: boolean;
+    readonly citizen?: HomelandCitizen;
+    readonly reason?: string;
+  };
   renameCitizen(citizenId: EntityId, name: string): boolean;
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
@@ -688,6 +695,7 @@ export interface WorldActions {
     readonly noGranary: boolean;
     readonly granaryFull: boolean;
     readonly cropName?: string;
+    readonly replanted?: boolean;
   };
   buyMarketSeed(
     seedId: WarehouseItemId,
@@ -761,6 +769,7 @@ const DEFAULT_GRANARY_STATE: HomelandGranaryState = {
   lastTeaPartyDate: null,
   totalGrainHarvested: 0,
   departedCitizensCount: 0,
+  departedCitizens: [],
 };
 
 /** 规范化丰饶物产库状态（无缝迁移旧存档的 storedGrain 至 items.crop_star_wheat） */
@@ -786,6 +795,7 @@ function normalizeGranaryState(raw: HomelandGranaryState | undefined): HomelandG
     pastureAnimals: base.pastureAnimals ?? [],
     unlockedAgroIds: base.unlockedAgroIds ?? [],
     departedCitizensCount: base.departedCitizensCount ?? 0,
+    departedCitizens: base.departedCitizens ?? [],
   };
 }
 
@@ -4967,6 +4977,82 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         return { ok: true, citizen };
       },
 
+      reinviteDepartedCitizen: (citizenId) => {
+        const state = get();
+        const hall = state.buildings.find(
+          (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_citizen_hall',
+        );
+        if (!hall) {
+          const reason = '请先在主岛建造「拓荒驿馆」，方可重金请回昔日离开的居民！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+        if (!isBuildingCompleted(hall)) {
+          const reason = '「拓荒驿馆」仍在施工中，待居民建成后再来请回昔日伙伴！';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const currGranary = normalizeGranaryState(state.granaryState);
+        const departedList = currGranary.departedCitizens ?? [];
+        const record = departedList.find((r) => r.citizen.id === citizenId);
+        if (!record) {
+          const reason = '未在离岛名录中找到该居民记录';
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const currentCitizens = state.citizens ?? [];
+        const popCap = computeHomelandPopulationCap(state.buildings);
+        if (currentCitizens.length >= popCap.totalCap) {
+          const reason = `主岛人口已达上限（${currentCitizens.length}/${popCap.totalCap}），请先建造其他大陆城邦/文明建筑提升人口上限！`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const reinviteCost = computeCitizenReinviteCost(record.citizen, record.departureCount);
+        if (!canAffordCost(state.habitState.resources, reinviteCost)) {
+          const reason = `资源不足：请回「${record.citizen.name}」需备厚礼 ${formatResourceCostShort(reinviteCost)}`;
+          set({ lastBuildFeedback: reason });
+          return { ok: false, reason };
+        }
+
+        const nowIso = new Date().toISOString();
+        const hallPos = getBuildingWorldPosition(hall);
+        const restored: HomelandCitizen = {
+          ...record.citizen,
+          homeX: Math.round(hallPos.x),
+          homeY: Math.round(hallPos.y + 18),
+          happiness: 72,
+          hungerProgress: 0,
+          pastDepartureCount: record.departureCount ?? record.citizen.pastDepartureCount ?? 1,
+        };
+        const remainingDeparted = departedList.filter((r) => r.citizen.id !== citizenId);
+        const shouldAutoCompanion = !state.studyCompanionId && currentCitizens.length === 0;
+
+        set({
+          citizens: [...currentCitizens, restored],
+          studyCompanionId: shouldAutoCompanion ? restored.id : (state.studyCompanionId ?? null),
+          granaryState: {
+            ...currGranary,
+            departedCitizens: remainingDeparted,
+          },
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether - (reinviteCost.aether ?? 0),
+              stardust: state.habitState.resources.stardust - (reinviteCost.stardust ?? 0),
+              obsidian: state.habitState.resources.obsidian - (reinviteCost.obsidian ?? 0),
+            },
+            updatedAt: nowIso,
+          },
+          lastBuildFeedback: `💌 已花费 ${formatResourceCostShort(reinviteCost)} 请回昔日伙伴「${restored.name}」（保留全部经验、亲密值与职业）！记得尽快在「暖灯小馆」备好料理哦。`,
+        });
+
+        return { ok: true, citizen: restored };
+      },
+
       renameCitizen: (citizenId, name) => {
         const trimmed = name.trim();
         if (!trimmed) return false;
@@ -5366,7 +5452,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const state = get();
         const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
         if (!target || !isFarmlandRipe(target) || !target.plantedCropId) {
-          return { ok: false, stored: 0, wasted: 0, noGranary: false, granaryFull: false };
+          return { ok: false, stored: 0, wasted: 0, noGranary: false, granaryFull: false, replanted: false };
         }
         const cropId = target.plantedCropId;
         const cropDef = getWarehouseItemDef(cropId);
@@ -5394,7 +5480,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ),
             lastBuildFeedback: `⚠️ 收割了「${cropName}」但主岛尚未建成「丰饶物产库」，作物无处存放散落了！请先在建造栏「奇观」建造并完工物产库。`,
           });
-          return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false, cropName };
+          return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false, cropName, replanted: false };
         }
 
         const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(currGranary.items ?? {}) };
@@ -5447,7 +5533,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 ? `${cropDef?.icon ?? '🌾'} 收获 +${stored} ${cropName}入库，并自动续种 1 粒种子！`
                 : `${cropDef?.icon ?? '🌾'} 收获 +${stored} ${cropName}入库！（农田已休耕，可点击播种新种子）`,
         });
-        return { ok: true, stored, wasted, noGranary: false, granaryFull, cropName };
+        return {
+          ok: true,
+          stored,
+          wasted,
+          noGranary: false,
+          granaryFull,
+          cropName,
+          replanted: Boolean(replantedCropId),
+        };
       },
 
       buyMarketSeed: (seedId, qty = 1) => {
@@ -5925,7 +6019,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
         let citizensChanged = false;
         let departedNames: string[] = [];
+        const newlyDepartedRecords: DepartedCitizenRecord[] = [];
         let lowHappinessWarn: string | null = null;
+        const departedNowIso = new Date().toISOString();
 
         const survivingCitizens: HomelandCitizen[] = [];
         if (!isInFocus && citizens.length > 0) {
@@ -5974,6 +6070,18 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
             if (nextHappiness <= 0) {
               departedNames.push(c.name);
+              const nextDepCount = (c.pastDepartureCount ?? 0) + 1;
+              newlyDepartedRecords.push({
+                citizen: {
+                  ...c,
+                  happiness: 0,
+                  hungerProgress: 0,
+                  pastDepartureCount: nextDepCount,
+                },
+                departedAt: departedNowIso,
+                reason: 'low_happiness',
+                departureCount: nextDepCount,
+              });
               granaryChanged = true;
             } else {
               survivingCitizens.push({
@@ -6010,6 +6118,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                   pastureAnimals: nextAnimals,
                   departedCitizensCount:
                     (curr.departedCitizensCount ?? 0) + departedNames.length,
+                  departedCitizens:
+                    newlyDepartedRecords.length > 0
+                      ? [
+                          ...newlyDepartedRecords,
+                          ...(curr.departedCitizens ?? []).filter(
+                            (prev) =>
+                              !newlyDepartedRecords.some((n) => n.citizen.id === prev.citizen.id),
+                          ),
+                        ]
+                      : (curr.departedCitizens ?? []),
                 },
               }
             : {}),
@@ -6024,8 +6142,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ? {
                 lastBuildFeedback:
                   survivingCitizens.length === 0
-                    ? `💔 居民「${departedNames.join('、')}」因幸福度归零离开了主城！别担心，点击底部「点亮港灯免费召唤新拓荒者」即可重新迎回伙伴。`
-                    : `💔 居民「${departedNames.join('、')}」因长期吃不到食物、幸福度归零离开了主城！请尽快在「暖灯小馆」补充美食。`,
+                    ? `💔 居民「${departedNames.join('、')}」因幸福度归零离开了主城！可在「拓荒驿馆」花费更多资源请回昔日伙伴，或点击底部「点亮港灯免费召唤新拓荒者」。`
+                    : `💔 居民「${departedNames.join('、')}」因长期吃不到食物、幸福度归零离开了主城！可在「拓荒驿馆」花费更多资源请回，请尽快在「暖灯小馆」补充美食。`,
               }
             : lowHappinessWarn
               ? { lastBuildFeedback: lowHappinessWarn }
