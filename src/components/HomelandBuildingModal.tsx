@@ -8,9 +8,11 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  ChefHat,
   Clock,
   Compass,
   Crown,
+  Fence,
   Flame,
   FlaskConical,
   GraduationCap,
@@ -28,11 +30,13 @@ import {
   Ship,
   Sparkles,
   Star,
+  Store,
   Telescope,
   Trash2,
   Trophy,
   UserPlus,
   Users,
+  UtensilsCrossed,
   Wheat,
   X,
   ZoomIn,
@@ -70,8 +74,12 @@ import { BountyGuildPanel } from './BountyGuildPanel';
 import { BountyPlannerPanel } from './BountyPlannerPanel';
 import { GrandProjectPanel } from './GrandProjectPanel';
 import { GranaryPanel } from './GranaryPanel';
+import { KitchenPanel } from './KitchenPanel';
+import { MarketPanel } from './MarketPanel';
 import { MilestoneHallPanel } from './MilestoneHallPanel';
+import { PasturePanel } from './PasturePanel';
 import { PioneerAcademyPanel } from './PioneerAcademyPanel';
+import { TavernPanel } from './TavernPanel';
 
 const RARITY_STYLES: Readonly<
   Record<ExhibitRarity, { readonly label: string; readonly cls: string }>
@@ -2514,6 +2522,14 @@ export function HomelandBuildingModal() {
       <GraduationCap className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'granary' ? (
       <Wheat className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'pasture' ? (
+      <Fence className="h-4.5 w-4.5 text-emerald-400" />
+    ) : kind === 'market' ? (
+      <Store className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'kitchen' ? (
+      <ChefHat className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'tavern' ? (
+      <UtensilsCrossed className="h-4.5 w-4.5 text-rose-300" />
     ) : kind === 'grand_project' ? (
       <Clock className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'monument' ? (
@@ -2582,7 +2598,15 @@ export function HomelandBuildingModal() {
                           ? <PioneerAcademyPanel />
                           : kind === 'granary'
                             ? <GranaryPanel onCloseModal={closeModal} />
-                            : kind === 'grand_project'
+                            : kind === 'pasture'
+                              ? <PasturePanel />
+                              : kind === 'market'
+                                ? <MarketPanel />
+                                : kind === 'kitchen'
+                                  ? <KitchenPanel />
+                                  : kind === 'tavern'
+                                    ? <TavernPanel />
+                                    : kind === 'grand_project'
                             ? <GrandProjectPanel building={building} onCloseModal={closeModal} />
                             : kind === 'monument'
                               ? renderMonumentBody()

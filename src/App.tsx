@@ -3,10 +3,12 @@ import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
   AlertTriangle,
+  CalendarDays,
   ScrollText,
   Settings,
   X,
 } from 'lucide-react';
+import { getLocalDateString } from '@/db/mockStore';
 import { WorldCanvas } from '@/canvas';
 import {
   BountyOverviewModal,
@@ -59,6 +61,7 @@ export function App() {
   const activeBuildBrush = useWorldStore((s) => s.activeBuildBrush);
   const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
   const bounties = useWorldStore((s) => s.bounties);
+  const nodes = useWorldStore((s) => s.nodes);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
 
@@ -68,12 +71,28 @@ export function App() {
   const [bountyOverviewOpen, setBountyOverviewOpen] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
 
-  const bountyStats = useMemo(() => {
+  const scheduleStats = useMemo(() => {
+    const todayYmd = getLocalDateString();
     const evaluated = sortBountiesByUrgency(bounties);
-    const active = evaluated.filter((e) => e.bounty.status === 'active');
-    const urgent = active.filter((e) => e.isUrgent);
-    return { activeCount: active.length, urgentCount: urgent.length };
-  }, [bounties]);
+    const activeBounties = evaluated.filter((e) => e.bounty.status === 'active');
+    const urgent = activeBounties.filter((e) => e.isUrgent);
+    const todayBounties = activeBounties.filter((e) =>
+      e.bounty.scheduledDates?.includes(todayYmd),
+    );
+    const todayNodes = nodes.filter(
+      (n) => !n.isDeleted && n.status !== 'lit' && n.scheduledDates?.includes(todayYmd),
+    );
+    const rolledOverCount =
+      activeBounties.filter((e) => (e.bounty.rolledOverFromDates?.length ?? 0) > 0).length +
+      nodes.filter(
+        (n) => !n.isDeleted && n.status !== 'lit' && (n.rolledOverFromDates?.length ?? 0) > 0,
+      ).length;
+    return {
+      todayCount: todayBounties.length + todayNodes.length,
+      urgentCount: urgent.length,
+      rolledOverCount,
+    };
+  }, [bounties, nodes]);
 
   const viewKey =
     worldView.kind === 'continent'
@@ -279,26 +298,32 @@ export function App() {
             type="button"
             onClick={() => setBountyOverviewOpen(true)}
             className={`pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition ${
-              bountyStats.urgentCount > 0
+              scheduleStats.urgentCount > 0
                 ? 'border-red-400/50 bg-red-950/65 text-red-100 hover:border-red-400 hover:bg-red-900/75'
-                : 'border-[#F4EFE6]/16 bg-[#0F1729]/78 text-[#F4EFE6]/90 hover:border-[#F59E0B]/45 hover:bg-[#16233E]/90 hover:text-white'
+                : scheduleStats.rolledOverCount > 0
+                  ? 'border-fuchsia-400/55 bg-fuchsia-950/65 text-fuchsia-100 hover:border-fuchsia-300'
+                  : 'border-[#F4EFE6]/16 bg-[#0F1729]/78 text-[#F4EFE6]/90 hover:border-[#38BDF8]/45 hover:bg-[#16233E]/90 hover:text-white'
             }`}
-            title="总览全部赏金任务（按紧急日期排序）"
-            aria-label="打开赏金任务总览"
+            title="打开星历日程总览（查看今日排期、城邦/灯塔/奇观探索与赏金任务）"
+            aria-label="打开星历日程总览"
           >
-            {bountyStats.urgentCount > 0 ? (
+            {scheduleStats.urgentCount > 0 ? (
               <AlertTriangle className="h-4 w-4 text-red-400" />
             ) : (
-              <ScrollText className="h-4 w-4 text-[#F59E0B]" />
+              <CalendarDays className="h-4 w-4 text-[#38BDF8]" />
             )}
-            <span>赏金总览</span>
-            {bountyStats.urgentCount > 0 ? (
+            <span>日程总览</span>
+            {scheduleStats.urgentCount > 0 ? (
               <span className="rounded-full bg-red-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white shadow-[0_0_10px_rgba(239,68,68,0.8)]">
-                紧急 {bountyStats.urgentCount}
+                紧急 {scheduleStats.urgentCount}
               </span>
-            ) : bountyStats.activeCount > 0 ? (
-              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FEF3C7]">
-                {bountyStats.activeCount}
+            ) : scheduleStats.rolledOverCount > 0 ? (
+              <span className="rounded-full bg-fuchsia-500/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                顺延 {scheduleStats.rolledOverCount}
+              </span>
+            ) : scheduleStats.todayCount > 0 ? (
+              <span className="rounded-full bg-[#38BDF8]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
+                今日 {scheduleStats.todayCount}
               </span>
             ) : null}
           </button>
@@ -392,24 +417,30 @@ export function App() {
               setBountyOverviewOpen(true);
             }}
             className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
-              bountyStats.urgentCount > 0
+              scheduleStats.urgentCount > 0
                 ? 'border-red-400/60 bg-red-950/85 text-red-100'
-                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
+                : scheduleStats.rolledOverCount > 0
+                  ? 'border-fuchsia-400/60 bg-fuchsia-950/85 text-fuchsia-100'
+                  : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
             }`}
           >
-            {bountyStats.urgentCount > 0 ? (
+            {scheduleStats.urgentCount > 0 ? (
               <AlertTriangle className="h-3.5 w-3.5 text-red-400" />
             ) : (
-              <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+              <CalendarDays className="h-3.5 w-3.5 text-[#38BDF8]" />
             )}
-            <span>赏金</span>
-            {bountyStats.urgentCount > 0 ? (
+            <span>日程</span>
+            {scheduleStats.urgentCount > 0 ? (
               <span className="rounded-full bg-red-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
-                {bountyStats.urgentCount}
+                {scheduleStats.urgentCount}
               </span>
-            ) : bountyStats.activeCount > 0 ? (
-              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.2 font-mono text-[9.5px] text-[#FEF3C7]">
-                {bountyStats.activeCount}
+            ) : scheduleStats.rolledOverCount > 0 ? (
+              <span className="rounded-full bg-fuchsia-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
+                {scheduleStats.rolledOverCount}
+              </span>
+            ) : scheduleStats.todayCount > 0 ? (
+              <span className="rounded-full bg-[#38BDF8]/25 px-1.5 py-0.2 font-mono text-[9.5px] text-[#BAE6FD]">
+                {scheduleStats.todayCount}
               </span>
             ) : null}
           </button>

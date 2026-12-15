@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { getBuildingWorldPosition } from '@/canvas/autoTile';
+import { getWarehouseItemDef, WAREHOUSE_ITEMS } from '@/db/agroCatalog';
 import {
   getBlueprintDef,
   hasBuiltGranary,
@@ -207,8 +208,11 @@ export function ParchmentClipboard({
   const clearHomelandSelection = useWorldStore((s) => s.clearHomelandSelection);
   const openFunctionalBuilding = useWorldStore((s) => s.openFunctionalBuilding);
   const citizens = useWorldStore((s) => s.citizens);
+  const granaryState = useWorldStore((s) => s.granaryState);
   const selectCitizens = useWorldStore((s) => s.selectCitizens);
   const issueRtsCommand = useWorldStore((s) => s.issueRtsCommand);
+  const plantSeedOnFarmland = useWorldStore((s) => s.plantSeedOnFarmland);
+  const toggleFarmlandAutoReplant = useWorldStore((s) => s.toggleFarmlandAutoReplant);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const setInteractionMode = useWorldStore((s) => s.setInteractionMode);
 
@@ -440,60 +444,113 @@ export function ParchmentClipboard({
           const builders = allCitizens.filter((c) => c.profession === 'builder');
           const farmers = allCitizens.filter((c) => c.profession === 'farmer');
           const isFarm = isFarmlandBuilding(selectedBuilding) && completed;
+          const plantedId = selectedBuilding.plantedCropId ?? null;
+          const plantedDef = plantedId ? getWarehouseItemDef(plantedId) : undefined;
           const farmRipe = isFarmlandRipe(selectedBuilding);
           const farmPct = Math.round(selectedBuilding.cropGrowth ?? 0);
           const granaryBuilt = hasBuiltGranary(buildings);
+          const warehouseItems = granaryState?.items ?? {};
+          const ownedSeeds = WAREHOUSE_ITEMS.filter(
+            (i) => i.category === 'seed' && (warehouseItems[i.id] ?? 0) > 0,
+          );
           return (
             <div className="space-y-2.5 border-t border-[#9B7A4B]/25 pt-2.5 text-[11px]">
               {isFarm && (
-                <div className="space-y-1.5 rounded-xl border border-[#15803D]/35 bg-[#DCFCE7]/75 p-2.5 text-[#14532D]">
+                <div className="space-y-2 rounded-xl border border-[#15803D]/35 bg-[#DCFCE7]/75 p-2.5 text-[#14532D]">
                   <div className="flex items-center justify-between text-[11px] font-bold">
                     <span className="flex items-center gap-1">
                       <Wheat className="h-3.5 w-3.5 text-[#15803D]" />
-                      {farmRipe ? '星麦已成熟待收割' : '星麦田生长中'}
+                      {!plantedId
+                        ? '休耕农田（需播种）'
+                        : farmRipe
+                          ? `${plantedDef?.icon ?? '🌾'} ${plantedDef?.name ?? '作物'} 已成熟`
+                          : `${plantedDef?.icon ?? '🌱'} ${plantedDef?.name ?? '作物'} 生长中`}
                     </span>
-                    <span className="font-mono">{farmPct}%</span>
+                    {plantedId && <span className="font-mono">{farmPct}%</span>}
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#15803D]/20">
-                    <div
-                      className={`h-full rounded-full transition-all ${farmRipe ? 'bg-[#D97706]' : 'bg-[#16A34A]'}`}
-                      style={{ width: `${Math.max(4, farmPct)}%` }}
-                    />
-                  </div>
-                  {!granaryBuilt && (
-                    <div className="rounded-lg bg-[#FEE2E2]/90 px-2 py-1 text-[10px] font-semibold text-[#991B1B]">
-                      ⚠️ 尚未建成「星麦谷仓」，此刻收割的粮食无法储存！请先建造「星麦谷仓」。
+
+                  {!plantedId ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] text-[#166534]">
+                        未播种的农田不会生长，请从物产库选择种子播下：
+                      </div>
+                      {ownedSeeds.length === 0 ? (
+                        <div className="rounded-lg bg-[#FEF3C7]/90 px-2 py-1.5 text-[10px] font-medium text-[#92400E]">
+                          物产库暂无种子！请先建成「丰饶物产库」与「拓荒集市」购买种子。
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-1">
+                          {ownedSeeds.map((seed) => (
+                            <button
+                              key={seed.id}
+                              type="button"
+                              onClick={() => plantSeedOnFarmland(selectedBuilding.id, seed.id)}
+                              className="flex items-center justify-between rounded-lg bg-[#15803D] px-2.5 py-1.5 text-[10.5px] font-bold text-[#F0FDF4] transition hover:bg-[#166534]"
+                            >
+                              <span>
+                                {seed.icon} 播下「{seed.name}」
+                              </span>
+                              <span className="font-mono text-[#BBF7D0]">
+                                余 {warehouseItems[seed.id] ?? 0}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                  {allCitizens.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const crew = farmers.length > 0 ? farmers : allCitizens;
-                        const ids = crew.map((c) => c.id);
-                        const pos = getBuildingWorldPosition(selectedBuilding);
-                        selectCitizens(ids);
-                        issueRtsCommand({
-                          citizenIds: ids,
-                          kind: 'farm',
-                          x: pos.x,
-                          y: pos.y,
-                          targetBuildingId: selectedBuilding.id,
-                        });
-                      }}
-                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#15803D] py-1.5 text-[11px] font-bold text-[#F0FDF4] transition hover:bg-[#166534]"
-                    >
-                      <Wheat className="h-3 w-3" />
-                      <span>
-                        {farmRipe
-                          ? farmers.length > 0
-                            ? `派拓荒农夫前来收割（${farmers.length}人）`
-                            : '派居民前来收割'
-                          : farmers.length > 0
-                            ? `派拓荒农夫照料催熟（${farmers.length}人）`
-                            : '派居民前来照料'}
-                      </span>
-                    </button>
+                  ) : (
+                    <>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#15803D]/20">
+                        <div
+                          className={`h-full rounded-full transition-all ${farmRipe ? 'bg-[#D97706]' : 'bg-[#16A34A]'}`}
+                          style={{ width: `${Math.max(4, farmPct)}%` }}
+                        />
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[#166534]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedBuilding.autoReplant)}
+                          onChange={() => toggleFarmlandAutoReplant(selectedBuilding.id)}
+                          className="h-3.5 w-3.5 accent-[#15803D]"
+                        />
+                        <span>收割后自动消耗物产库同种种子续种</span>
+                      </label>
+                      {!granaryBuilt && (
+                        <div className="rounded-lg bg-[#FEE2E2]/90 px-2 py-1 text-[10px] font-semibold text-[#991B1B]">
+                          ⚠️ 尚未建成「丰饶物产库」，此刻收割的作物无法储存！请先建造物产库。
+                        </div>
+                      )}
+                      {allCitizens.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const crew = farmers.length > 0 ? farmers : allCitizens;
+                            const ids = crew.map((c) => c.id);
+                            const pos = getBuildingWorldPosition(selectedBuilding);
+                            selectCitizens(ids);
+                            issueRtsCommand({
+                              citizenIds: ids,
+                              kind: 'farm',
+                              x: pos.x,
+                              y: pos.y,
+                              targetBuildingId: selectedBuilding.id,
+                            });
+                          }}
+                          className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#15803D] py-1.5 text-[11px] font-bold text-[#F0FDF4] transition hover:bg-[#166534]"
+                        >
+                          <Wheat className="h-3 w-3" />
+                          <span>
+                            {farmRipe
+                              ? farmers.length > 0
+                                ? `派拓荒农夫前来收割（${farmers.length}人）`
+                                : '派居民前来收割'
+                              : farmers.length > 0
+                                ? `派拓荒农夫照料催熟（${farmers.length}人）`
+                                : '派居民前来照料'}
+                          </span>
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               )}

@@ -4,11 +4,15 @@ import {
   Calendar,
   CalendarCheck2,
   CalendarDays,
+  Castle,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Compass,
   Flame,
+  History,
+  MapPin,
   ScrollText,
   Sparkles,
   Trash2,
@@ -21,6 +25,7 @@ import {
   getEffectiveBountyKind,
   STUDY_PLAN_SUBKIND_META,
   type BountyDifficulty,
+  type WorldNodeType,
 } from '@/types/world';
 import {
   formatYmdFriendlyHeader,
@@ -46,9 +51,25 @@ const DARK_DIFF_BADGE: Readonly<Record<BountyDifficulty, string>> = {
   epic: 'border-purple-400/40 bg-purple-500/20 text-purple-200',
 };
 
+const NODE_TYPE_META: Readonly<
+  Record<WorldNodeType, { readonly label: string; readonly cls: string }>
+> = {
+  city: {
+    label: '城邦',
+    cls: 'border-amber-400/40 bg-amber-500/18 text-amber-200',
+  },
+  beacon: {
+    label: '灯塔',
+    cls: 'border-sky-400/40 bg-sky-500/18 text-sky-200',
+  },
+  wonder: {
+    label: '奇观',
+    cls: 'border-purple-400/45 bg-purple-500/20 text-purple-200',
+  },
+};
+
 function buildMonthGrid(year: number, monthIndex0: number): (string | null)[] {
   const firstDay = new Date(year, monthIndex0, 1);
-  // 周一为 0，周日为 6
   const startOffset = (firstDay.getDay() + 6) % 7;
   const daysInMonth = new Date(year, monthIndex0 + 1, 0).getDate();
   const cells: (string | null)[] = [];
@@ -89,9 +110,9 @@ function listDatesBetweenInclusive(startYmd: string, endYmd: string, maxCount = 
 
 /**
  * 「星历日程司」主城核心建筑面板：
- * - 初始建成、可移动、不可拆除；
- * - 将待办赏金任务多选安排至某些天完成（严格限制只能选择 今日 ～ 截止日期 含首尾）；
- * - 提供「按赏金排期」与「按日日程表」双视角。
+ * - 支持对「赏金任务」及任意「城邦 / 灯塔 / 奇观」进行多日排期；
+ * - 排期当日未完成时次日自动顺延，并以特殊紫红底色高亮提醒；
+ * - 完成城邦/灯塔/奇观排期任务可直接点亮对应建筑并领取点亮奖励。
  */
 export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
   const bounties = useWorldStore((s) => s.bounties);
@@ -101,15 +122,27 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
 
   const toggleBountyScheduledDate = useWorldStore((s) => s.toggleBountyScheduledDate);
   const setBountyScheduledDates = useWorldStore((s) => s.setBountyScheduledDates);
+  const toggleNodeScheduledDate = useWorldStore((s) => s.toggleNodeScheduledDate);
+  const setNodeScheduledDates = useWorldStore((s) => s.setNodeScheduledDates);
+  const completeScheduledNode = useWorldStore((s) => s.completeScheduledNode);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
+  const startFocusSession = useWorldStore((s) => s.startFocusSession);
+  const enterContinent = useWorldStore((s) => s.enterContinent);
+  const selectNode = useWorldStore((s) => s.selectNode);
+  const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
   const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
 
   const todayYmd = getLocalDateString();
   const initialYm = parseYearMonth(todayYmd);
 
   const [tab, setTab] = useState<'assign' | 'calendar'>('assign');
+  const [targetSource, setTargetSource] = useState<'bounty' | 'node'>('bounty');
   const [listFilter, setListFilter] = useState<'all' | 'unscheduled' | 'scheduled'>('all');
+  const [nodeTypeFilter, setNodeTypeFilter] = useState<'all' | WorldNodeType>('all');
+  const [nodeContinentFilter, setNodeContinentFilter] = useState<string>('all');
+  const [nodeLitFilter, setNodeLitFilter] = useState<'unlit' | 'all'>('unlit');
   const [selectedBountyId, setSelectedBountyId] = useState<string>('');
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('');
   const [calYear, setCalYear] = useState<number>(initialYm.year);
   const [calMonth, setCalMonth] = useState<number>(initialYm.month);
   const [inspectDateYmd, setInspectDateYmd] = useState<string>(todayYmd);
@@ -118,18 +151,21 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
     () => continents.filter((c) => !c.isDeleted),
     [continents],
   );
+  const continentNameMap = useMemo(
+    () => new Map(activeContinents.map((c) => [c.id, c.name])),
+    [activeContinents],
+  );
   const activeContinentIds = useMemo(
     () => new Set(activeContinents.map((c) => c.id)),
     [activeContinents],
   );
-  const activeNodeIds = useMemo(
-    () =>
-      new Set(
-        nodes
-          .filter((n) => !n.isDeleted && activeContinentIds.has(n.continentId))
-          .map((n) => n.id),
-      ),
+  const activeNodes = useMemo(
+    () => nodes.filter((n) => !n.isDeleted && activeContinentIds.has(n.continentId)),
     [nodes, activeContinentIds],
+  );
+  const activeNodeIds = useMemo(
+    () => new Set(activeNodes.map((n) => n.id)),
+    [activeNodes],
   );
   const activeChapterIds = useMemo(
     () =>
@@ -164,25 +200,59 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
     return activeEvaluated;
   }, [activeEvaluated, listFilter, todayYmd]);
 
-  const effectiveSelectedId = useMemo(() => {
+  const filteredNodes = useMemo(() => {
+    return activeNodes
+      .filter((n) => {
+        if (nodeLitFilter === 'unlit' && n.status === 'lit') return false;
+        if (nodeTypeFilter !== 'all' && n.nodeType !== nodeTypeFilter) return false;
+        if (nodeContinentFilter !== 'all' && n.continentId !== nodeContinentFilter) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aScheduled = (a.scheduledDates?.length ?? 0) > 0 ? 0 : 1;
+        const bScheduled = (b.scheduledDates?.length ?? 0) > 0 ? 0 : 1;
+        if (aScheduled !== bScheduled) return aScheduled - bScheduled;
+        if (a.status !== b.status) return a.status === 'lit' ? 1 : -1;
+        return a.title.localeCompare(b.title, 'zh-CN');
+      });
+  }, [activeNodes, nodeLitFilter, nodeTypeFilter, nodeContinentFilter]);
+
+  const effectiveSelectedBountyId = useMemo(() => {
     if (filteredBounties.some((e) => e.bounty.id === selectedBountyId)) {
       return selectedBountyId;
     }
     return filteredBounties[0]?.bounty.id ?? activeEvaluated[0]?.bounty.id ?? '';
   }, [filteredBounties, activeEvaluated, selectedBountyId]);
 
-  useEffect(() => {
-    if (effectiveSelectedId && effectiveSelectedId !== selectedBountyId) {
-      setSelectedBountyId(effectiveSelectedId);
+  const effectiveSelectedNodeId = useMemo(() => {
+    if (filteredNodes.some((n) => n.id === selectedNodeId)) {
+      return selectedNodeId;
     }
-  }, [effectiveSelectedId, selectedBountyId]);
+    return filteredNodes[0]?.id ?? activeNodes[0]?.id ?? '';
+  }, [filteredNodes, activeNodes, selectedNodeId]);
+
+  useEffect(() => {
+    if (effectiveSelectedBountyId && effectiveSelectedBountyId !== selectedBountyId) {
+      setSelectedBountyId(effectiveSelectedBountyId);
+    }
+  }, [effectiveSelectedBountyId, selectedBountyId]);
+
+  useEffect(() => {
+    if (effectiveSelectedNodeId && effectiveSelectedNodeId !== selectedNodeId) {
+      setSelectedNodeId(effectiveSelectedNodeId);
+    }
+  }, [effectiveSelectedNodeId, selectedNodeId]);
 
   const selectedEntry = useMemo(
-    () => activeEvaluated.find((e) => e.bounty.id === effectiveSelectedId) ?? null,
-    [activeEvaluated, effectiveSelectedId],
+    () => activeEvaluated.find((e) => e.bounty.id === effectiveSelectedBountyId) ?? null,
+    [activeEvaluated, effectiveSelectedBountyId],
+  );
+  const selectedNode = useMemo(
+    () => activeNodes.find((n) => n.id === effectiveSelectedNodeId) ?? null,
+    [activeNodes, effectiveSelectedNodeId],
   );
 
-  // 统计每天安排了多少个活跃赏金（含已完成用于日历参考）
+  // 统计每天安排了多少个活跃赏金 + 节点探索任务
   const scheduledCountByDate = useMemo(() => {
     const counts = new Map<string, number>();
     for (const entry of activeEvaluated) {
@@ -190,16 +260,29 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
         counts.set(d, (counts.get(d) ?? 0) + 1);
       }
     }
+    for (const node of activeNodes) {
+      if (node.status === 'lit') continue;
+      for (const d of node.scheduledDates ?? []) {
+        counts.set(d, (counts.get(d) ?? 0) + 1);
+      }
+    }
     return counts;
-  }, [activeEvaluated]);
+  }, [activeEvaluated, activeNodes]);
 
   const todayScheduledCount = scheduledCountByDate.get(todayYmd) ?? 0;
-  const unscheduledCount = useMemo(
+  const unscheduledBountyCount = useMemo(
     () =>
       activeEvaluated.filter(
         (e) => !(e.bounty.scheduledDates && e.bounty.scheduledDates.some((d) => d >= todayYmd)),
       ).length,
     [activeEvaluated, todayYmd],
+  );
+  const scheduledUnlitNodeCount = useMemo(
+    () =>
+      activeNodes.filter(
+        (n) => n.status !== 'lit' && Boolean(n.scheduledDates && n.scheduledDates.length > 0),
+      ).length,
+    [activeNodes],
   );
 
   const monthCells = useMemo(() => buildMonthGrid(calYear, calMonth), [calYear, calMonth]);
@@ -217,9 +300,12 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
   };
 
   const inspectDayBounties = useMemo(
-    () =>
-      activeEvaluated.filter((e) => e.bounty.scheduledDates?.includes(inspectDateYmd)),
+    () => activeEvaluated.filter((e) => e.bounty.scheduledDates?.includes(inspectDateYmd)),
     [activeEvaluated, inspectDateYmd],
+  );
+  const inspectDayNodes = useMemo(
+    () => activeNodes.filter((n) => n.scheduledDates?.includes(inspectDateYmd)),
+    [activeNodes, inspectDateYmd],
   );
 
   return (
@@ -230,11 +316,11 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#38BDF8]/30 bg-[#38BDF8]/12 px-2.5 py-1 text-[11px] font-semibold text-[#BAE6FD]">
               <CalendarCheck2 className="h-3.5 w-3.5 text-[#38BDF8]" />
-              今日已安排 {todayScheduledCount} 项
+              今日待办 {todayScheduledCount} 项
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/12 px-2.5 py-1 text-[11px] font-semibold text-[#FDE68A]">
               <Clock className="h-3.5 w-3.5 text-[#F59E0B]" />
-              待排期 {unscheduledCount} / {activeEvaluated.length}
+              赏金待排 {unscheduledBountyCount} · 节点已排 {scheduledUnlitNodeCount}
             </span>
           </div>
 
@@ -250,7 +336,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 }`}
               >
                 <Calendar className="h-3 w-3" />
-                按赏金排期
+                按任务排期
               </button>
               <button
                 type="button"
@@ -278,151 +364,324 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
       </div>
 
       {/* 主内容区 */}
-      {activeEvaluated.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B]">
-            <CalendarDays className="h-6 w-6" />
-          </div>
-          <div className="text-sm font-semibold text-white">当前没有待办赏金任务</div>
-          <p className="max-w-sm text-[11.5px] leading-relaxed text-[#94A3B8]">
-            先前往「悬赏公会」发布作业或学习计划，再回到星历日程司把它们分配到合适的日期吧。
-          </p>
-          <button
-            type="button"
-            onClick={() => openBountyGuild()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#070B16] transition hover:bg-[#FBBF24]"
-          >
-            <ScrollText className="h-3.5 w-3.5" />
-            前往悬赏公会
-          </button>
-        </div>
-      ) : tab === 'assign' ? (
+      {tab === 'assign' ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#F4EFE6]/10 overflow-y-auto md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] md:divide-x md:divide-y-0 md:overflow-hidden">
-          {/* 左侧：待办赏金列表 */}
+          {/* 左侧：赏金任务 / 城邦·灯塔·奇观 列表 */}
           <div className="flex min-h-0 flex-col md:overflow-hidden">
-            <div className="flex items-center gap-1.5 border-b border-[#F4EFE6]/8 px-3.5 py-2.5 sm:px-4">
-              {(
-                [
-                  { id: 'all', label: `全部 (${activeEvaluated.length})` },
-                  { id: 'unscheduled', label: `未排期 (${unscheduledCount})` },
-                  {
-                    id: 'scheduled',
-                    label: `已排期 (${activeEvaluated.length - unscheduledCount})`,
-                  },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setListFilter(f.id)}
-                  className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
-                    listFilter === f.id
-                      ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/40'
-                      : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
+            {/* 排期对象大类切换 */}
+            <div className="flex items-center gap-1.5 border-b border-[#F4EFE6]/10 bg-[#0A1020]/70 px-3.5 py-2 sm:px-4">
+              <button
+                type="button"
+                onClick={() => setTargetSource('bounty')}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-bold transition ${
+                  targetSource === 'bounty'
+                    ? 'bg-[#F59E0B]/22 text-[#FEF3C7] ring-1 ring-[#F59E0B]/50'
+                    : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+                赏金任务 ({activeEvaluated.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetSource('node')}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-bold transition ${
+                  targetSource === 'node'
+                    ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/50'
+                    : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <Castle className="h-3.5 w-3.5 text-[#38BDF8]" />
+                城邦·灯塔·奇观 ({activeNodes.filter((n) => n.status !== 'lit').length})
+              </button>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5 sm:p-4">
-              {filteredBounties.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#F4EFE6]/14 bg-[#0D1528]/60 px-3 py-6 text-center text-[11px] text-[#94A3B8]">
-                  该筛选下暂无赏金任务
-                </div>
-              ) : (
-                filteredBounties.map((entry) => {
-                  const { bounty, difficulty, isUrgent } = entry;
-                  const isSelected = bounty.id === effectiveSelectedId;
-                  const scheduled = bounty.scheduledDates ?? [];
-                  const kind = getEffectiveBountyKind(bounty);
-                  const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
-
-                  return (
+            {targetSource === 'bounty' ? (
+              <>
+                <div className="flex items-center gap-1.5 border-b border-[#F4EFE6]/8 px-3.5 py-2 sm:px-4">
+                  {(
+                    [
+                      { id: 'all', label: `全部 (${activeEvaluated.length})` },
+                      { id: 'unscheduled', label: `未排期 (${unscheduledBountyCount})` },
+                      {
+                        id: 'scheduled',
+                        label: `已排期 (${activeEvaluated.length - unscheduledBountyCount})`,
+                      },
+                    ] as const
+                  ).map((f) => (
                     <button
-                      key={bounty.id}
+                      key={f.id}
                       type="button"
-                      onClick={() => {
-                        setSelectedBountyId(bounty.id);
-                        const firstTarget =
-                          scheduled.find((d) => d >= todayYmd) ?? todayYmd;
-                        const ym = parseYearMonth(firstTarget);
-                        setCalYear(ym.year);
-                        setCalMonth(ym.month);
-                      }}
-                      className={`w-full rounded-2xl border p-3 text-left transition ${
-                        isSelected
-                          ? 'border-[#F59E0B]/70 bg-[#17213B] shadow-[0_0_20px_rgba(245,158,11,0.16)]'
-                          : 'border-[#F4EFE6]/12 bg-[#0E1629]/85 hover:border-[#F4EFE6]/28'
+                      onClick={() => setListFilter(f.id)}
+                      className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
+                        listFilter === f.id
+                          ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/40'
+                          : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1">
-                            {isUrgent && (
-                              <span className="rounded-full bg-red-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-red-200">
-                                紧急
-                              </span>
-                            )}
-                            <span
-                              className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${DARK_DIFF_BADGE[difficulty]}`}
-                            >
-                              {diffMeta.label}
-                            </span>
-                            <span className="text-[10px] text-[#94A3B8]">
-                              {kind === 'study_plan'
-                                ? `${STUDY_PLAN_SUBKIND_META[bounty.studySubKind ?? 'study'].label}计划`
-                                : kind === 'general_homework'
-                                  ? '通用作业'
-                                  : '章节作业'}
-                            </span>
-                          </div>
-                          <div className="mt-1 truncate text-xs font-bold text-white">
-                            {bounty.title}
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-mono text-[10px] text-[#94A3B8]">
-                          截 {entry.deadlineDateText}
-                        </span>
-                      </div>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-1">
-                        {scheduled.length === 0 ? (
-                          <span className="text-[10px] text-[#64748B]">尚未安排执行日期</span>
-                        ) : (
-                          <>
-                            {scheduled.slice(0, 5).map((d) => (
-                              <span
-                                key={d}
-                                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                                  d === todayYmd
-                                    ? 'bg-[#38BDF8]/25 text-[#BAE6FD]'
-                                    : d < todayYmd
-                                      ? 'bg-[#F4EFE6]/8 text-[#64748B]'
-                                      : 'bg-[#F59E0B]/20 text-[#FDE68A]'
-                                }`}
-                              >
-                                {formatYmdShortLabel(d, todayYmd)}
-                              </span>
-                            ))}
-                            {scheduled.length > 5 && (
-                              <span className="text-[10px] text-[#94A3B8]">
-                                +{scheduled.length - 5}天
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
+                      {f.label}
                     </button>
-                  );
-                })
-              )}
-            </div>
+                  ))}
+                </div>
+
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5 sm:p-4">
+                  {filteredBounties.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#F4EFE6]/14 bg-[#0D1528]/60 px-3 py-6 text-center text-[11px] text-[#94A3B8]">
+                      该筛选下暂无待办赏金任务
+                    </div>
+                  ) : (
+                    filteredBounties.map((entry) => {
+                      const { bounty, difficulty, isUrgent } = entry;
+                      const isSelected = bounty.id === effectiveSelectedBountyId;
+                      const scheduled = bounty.scheduledDates ?? [];
+                      const isRolledOver = (bounty.rolledOverFromDates?.length ?? 0) > 0;
+                      const kind = getEffectiveBountyKind(bounty);
+                      const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
+
+                      return (
+                        <button
+                          key={bounty.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedBountyId(bounty.id);
+                            const firstTarget =
+                              scheduled.find((d) => d >= todayYmd) ?? todayYmd;
+                            const ym = parseYearMonth(firstTarget);
+                            setCalYear(ym.year);
+                            setCalMonth(ym.month);
+                          }}
+                          className={`w-full rounded-2xl border p-3 text-left transition ${
+                            isSelected
+                              ? 'border-[#F59E0B]/70 bg-[#17213B] shadow-[0_0_20px_rgba(245,158,11,0.16)]'
+                              : isRolledOver
+                                ? 'border-fuchsia-400/50 bg-gradient-to-r from-fuchsia-950/55 via-[#261233]/90 to-[#14142b]/90 hover:border-fuchsia-300/75'
+                                : 'border-[#F4EFE6]/12 bg-[#0E1629]/85 hover:border-[#F4EFE6]/28'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {isRolledOver && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                                    <History className="h-2.5 w-2.5" />
+                                    顺延
+                                  </span>
+                                )}
+                                {isUrgent && (
+                                  <span className="rounded-full bg-red-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-red-200">
+                                    紧急
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${DARK_DIFF_BADGE[difficulty]}`}
+                                >
+                                  {diffMeta.label}
+                                </span>
+                                <span className="text-[10px] text-[#94A3B8]">
+                                  {kind === 'study_plan'
+                                    ? `${STUDY_PLAN_SUBKIND_META[bounty.studySubKind ?? 'study'].label}计划`
+                                    : kind === 'general_homework'
+                                      ? '通用作业'
+                                      : '章节作业'}
+                                </span>
+                              </div>
+                              <div className="mt-1 truncate text-xs font-bold text-white">
+                                {bounty.title}
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-mono text-[10px] text-[#94A3B8]">
+                              截 {entry.deadlineDateText}
+                            </span>
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1">
+                            {scheduled.length === 0 ? (
+                              <span className="text-[10px] text-[#64748B]">尚未安排执行日期</span>
+                            ) : (
+                              <>
+                                {scheduled.slice(0, 5).map((d) => (
+                                  <span
+                                    key={d}
+                                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                                      d === todayYmd
+                                        ? 'bg-[#38BDF8]/25 text-[#BAE6FD]'
+                                        : d < todayYmd
+                                          ? 'bg-[#F4EFE6]/8 text-[#64748B]'
+                                          : 'bg-[#F59E0B]/20 text-[#FDE68A]'
+                                    }`}
+                                  >
+                                    {formatYmdShortLabel(d, todayYmd)}
+                                  </span>
+                                ))}
+                                {scheduled.length > 5 && (
+                                  <span className="text-[10px] text-[#94A3B8]">
+                                    +{scheduled.length - 5}天
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                {/* 城邦 / 灯塔 / 奇观筛选栏 */}
+                <div className="space-y-1.5 border-b border-[#F4EFE6]/8 px-3.5 py-2 sm:px-4">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'all', label: '全部类型' },
+                        { id: 'city', label: '城邦' },
+                        { id: 'beacon', label: '灯塔' },
+                        { id: 'wonder', label: '奇观' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setNodeTypeFilter(f.id)}
+                        className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
+                          nodeTypeFilter === f.id
+                            ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/40'
+                            : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNodeLitFilter((prev) => (prev === 'unlit' ? 'all' : 'unlit'))
+                      }
+                      className={`ml-auto rounded-lg px-2 py-1 text-[10px] font-medium transition ${
+                        nodeLitFilter === 'unlit'
+                          ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/35'
+                          : 'bg-[#10182B] text-[#94A3B8] hover:text-white'
+                      }`}
+                    >
+                      {nodeLitFilter === 'unlit' ? '仅未点亮' : '含已点亮'}
+                    </button>
+                  </div>
+                  {activeContinents.length > 1 && (
+                    <select
+                      value={nodeContinentFilter}
+                      onChange={(e) => setNodeContinentFilter(e.target.value)}
+                      className="w-full rounded-lg border border-[#F4EFE6]/14 bg-[#0D1528] px-2.5 py-1 text-[10.5px] text-[#E2E8F0] outline-none"
+                    >
+                      <option value="all">全部大陆（{activeContinents.length}）</option>
+                      {activeContinents.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5 sm:p-4">
+                  {filteredNodes.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#F4EFE6]/14 bg-[#0D1528]/60 px-3 py-6 text-center text-[11px] text-[#94A3B8]">
+                      当前筛选下暂无城邦、灯塔或奇观节点
+                    </div>
+                  ) : (
+                    filteredNodes.map((node) => {
+                      const isSelected = node.id === effectiveSelectedNodeId;
+                      const scheduled = node.scheduledDates ?? [];
+                      const isRolledOver =
+                        node.status !== 'lit' && (node.rolledOverFromDates?.length ?? 0) > 0;
+                      const typeMeta = NODE_TYPE_META[node.nodeType];
+                      const cName = continentNameMap.get(node.continentId) ?? '未知大陆';
+
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedNodeId(node.id);
+                            const firstTarget =
+                              scheduled.find((d) => d >= todayYmd) ?? todayYmd;
+                            const ym = parseYearMonth(firstTarget);
+                            setCalYear(ym.year);
+                            setCalMonth(ym.month);
+                          }}
+                          className={`w-full rounded-2xl border p-3 text-left transition ${
+                            isSelected
+                              ? 'border-[#38BDF8]/75 bg-[#12223C] shadow-[0_0_20px_rgba(56,189,248,0.18)]'
+                              : isRolledOver
+                                ? 'border-fuchsia-400/50 bg-gradient-to-r from-fuchsia-950/55 via-[#261233]/90 to-[#14142b]/90 hover:border-fuchsia-300/75'
+                                : 'border-[#F4EFE6]/12 bg-[#0E1629]/85 hover:border-[#F4EFE6]/28'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {isRolledOver && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                                    <History className="h-2.5 w-2.5" />
+                                    顺延
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${typeMeta.cls}`}
+                                >
+                                  {typeMeta.label}
+                                </span>
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-[#94A3B8]">
+                                  <Compass className="h-2.5 w-2.5 text-[#38BDF8]" />
+                                  {cName}
+                                </span>
+                              </div>
+                              <div className="mt-1 truncate text-xs font-bold text-white">
+                                {node.title}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                node.status === 'lit'
+                                  ? 'bg-emerald-500/18 text-emerald-200'
+                                  : 'bg-[#F59E0B]/16 text-[#FDE68A]'
+                              }`}
+                            >
+                              {node.status === 'lit'
+                                ? '已点亮'
+                                : `+${node.nodeType === 'wonder' ? 32 : 18}星尘`}
+                            </span>
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1">
+                            {scheduled.length === 0 ? (
+                              <span className="text-[10px] text-[#64748B]">尚未安排探索日期</span>
+                            ) : (
+                              scheduled.slice(0, 5).map((d) => (
+                                <span
+                                  key={d}
+                                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                                    d === todayYmd
+                                      ? 'bg-[#38BDF8]/25 text-[#BAE6FD]'
+                                      : 'bg-[#F59E0B]/20 text-[#FDE68A]'
+                                  }`}
+                                >
+                                  {formatYmdShortLabel(d, todayYmd)}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
-          {/* 右侧：当前选中赏金的多选日历排期器 */}
-          {selectedEntry && (() => {
+          {/* 右侧：多选日历排期器（同时支持赏金 & 城邦/灯塔/奇观） */}
+          {targetSource === 'bounty' && selectedEntry ? (() => {
             const { bounty } = selectedEntry;
             const bounds = getBountySchedulableBounds(bounty, todayYmd);
             const deadlineYmd = getBountyDeadlineYmd(bounty.deadline);
@@ -433,14 +692,17 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 ? listDatesBetweenInclusive(bounds.minDate, bounds.maxDate, 15)
                 : [];
             const canSelectAllSpan =
-              bounds.canSchedule && bounds.maxDate !== null && spanDates.length > 0 && spanDates.length <= 14;
+              bounds.canSchedule &&
+              bounds.maxDate !== null &&
+              spanDates.length > 0 &&
+              spanDates.length <= 14;
 
             return (
               <div className="flex min-h-0 flex-col overflow-y-auto bg-[#090F1E]/75 p-4 sm:p-5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[10.5px] font-medium text-[#38BDF8]">
-                      正在排期（支持多选日期）
+                    <div className="text-[10.5px] font-medium text-[#F59E0B]">
+                      正在排期赏金（未完成次日自动顺延）
                     </div>
                     <h3 className="mt-0.5 text-sm font-bold text-white">{bounty.title}</h3>
                   </div>
@@ -457,7 +719,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   </button>
                 </div>
 
-                {/* 可选范围提示条 */}
                 <div
                   className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] ${
                     bounds.canSchedule
@@ -484,7 +745,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   )}
                 </div>
 
-                {/* 月历导航 */}
                 <div className="mt-3.5 flex items-center justify-between">
                   <button
                     type="button"
@@ -516,7 +776,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   </button>
                 </div>
 
-                {/* 星期标题 */}
                 <div className="mt-2.5 grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#64748B]">
                   {WEEKDAYS_MON_FIRST.map((w) => (
                     <div key={w} className="py-1">
@@ -525,7 +784,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   ))}
                 </div>
 
-                {/* 日历多选网格 */}
                 <div className="grid grid-cols-7 gap-1.5">
                   {monthCells.map((cellYmd, idx) => {
                     if (!cellYmd) {
@@ -545,15 +803,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                         type="button"
                         disabled={!clickable}
                         onClick={() => toggleBountyScheduledDate(bounty.id, cellYmd)}
-                        title={
-                          allowed
-                            ? isSelected
-                              ? `取消 ${cellYmd} 排期`
-                              : `安排至 ${cellYmd}`
-                            : isSelected
-                              ? `取消历史排期 ${cellYmd}`
-                              : '超出今日至截止日范围，不可选择'
-                        }
                         className={`relative flex h-10 flex-col items-center justify-center rounded-xl border text-xs transition ${
                           isSelected
                             ? 'border-[#F59E0B] bg-[#F59E0B] font-bold text-[#070B16] shadow-[0_0_12px_rgba(245,158,11,0.4)]'
@@ -600,7 +849,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   })}
                 </div>
 
-                {/* 快捷排期按钮 */}
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   {bounds.canSchedule && !selectedSet.has(todayYmd) && (
                     <button
@@ -634,7 +882,6 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   )}
                 </div>
 
-                {/* 已选日期胶囊清单 */}
                 <div className="mt-3 rounded-xl border border-[#F4EFE6]/10 bg-[#0D1528]/80 p-3">
                   <div className="flex items-center justify-between text-[10.5px] text-[#94A3B8]">
                     <span>已安排日期（{selectedDates.length} 天）</span>
@@ -664,7 +911,216 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 </div>
               </div>
             );
-          })()}
+          })() : targetSource === 'node' && selectedNode ? (() => {
+            const typeMeta = NODE_TYPE_META[selectedNode.nodeType];
+            const selectedDates = selectedNode.scheduledDates ?? [];
+            const selectedSet = new Set(selectedDates);
+            const cName = continentNameMap.get(selectedNode.continentId) ?? '未知大陆';
+            const rewardStardust = selectedNode.nodeType === 'wonder' ? 32 : 18;
+
+            return (
+              <div className="flex min-h-0 flex-col overflow-y-auto bg-[#090F1E]/75 p-4 sm:p-5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#38BDF8]">
+                      <span>正在排期{typeMeta.label}（{cName}）</span>
+                    </div>
+                    <h3 className="mt-0.5 text-sm font-bold text-white">{selectedNode.title}</h3>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {selectedNode.status !== 'lit' && (
+                      <button
+                        type="button"
+                        onClick={() => completeScheduledNode(selectedNode.id)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-400 px-2.5 py-1.5 text-[11px] font-bold text-[#070B16] transition hover:bg-emerald-300"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        完成点亮 (+{rewardStardust}星尘)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCloseModal();
+                        startFocusSession(selectedNode.id);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#F59E0B] px-2.5 py-1.5 text-[11px] font-semibold text-[#070B16] transition hover:bg-[#FBBF24]"
+                    >
+                      <Flame className="h-3 w-3" />
+                      专注探索
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 rounded-xl border border-[#38BDF8]/25 bg-[#38BDF8]/10 px-3 py-2 text-[11px] text-[#BAE6FD]">
+                  完成该{typeMeta.label}排期后将自动<strong>点亮该建筑</strong>并领取{' '}
+                  <strong className="text-[#FDE68A]">+{rewardStardust} 灵感星尘</strong> 奖励；当日未点亮将在次日自动顺延并高亮提醒。
+                </div>
+
+                <div className="mt-3.5 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => stepMonth(-1)}
+                    aria-label="上个月"
+                    className="rounded-lg border border-[#F4EFE6]/14 bg-[#10182B] p-1.5 text-[#CBD5E1] transition hover:bg-[#1A2540] hover:text-white"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-white">
+                      {calYear} 年 {calMonth + 1} 月
+                    </span>
+                    <button
+                      type="button"
+                      onClick={jumpToTodayMonth}
+                      className="rounded-md bg-[#F4EFE6]/8 px-2 py-0.5 text-[10px] text-[#7DD3FC] transition hover:bg-[#38BDF8]/20"
+                    >
+                      本月
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => stepMonth(1)}
+                    aria-label="下个月"
+                    className="rounded-lg border border-[#F4EFE6]/14 bg-[#10182B] p-1.5 text-[#CBD5E1] transition hover:bg-[#1A2540] hover:text-white"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#64748B]">
+                  {WEEKDAYS_MON_FIRST.map((w) => (
+                    <div key={w} className="py-1">
+                      周{w}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {monthCells.map((cellYmd, idx) => {
+                    if (!cellYmd) {
+                      return <div key={`n-empty-${idx}`} className="h-10" />;
+                    }
+                    const dayNum = Number(cellYmd.slice(8, 10));
+                    const isSelected = selectedSet.has(cellYmd);
+                    const allowed = cellYmd >= todayYmd;
+                    const isToday = cellYmd === todayYmd;
+                    const totalThatDay = scheduledCountByDate.get(cellYmd) ?? 0;
+                    const clickable = allowed || isSelected;
+
+                    return (
+                      <button
+                        key={cellYmd}
+                        type="button"
+                        disabled={!clickable}
+                        onClick={() => toggleNodeScheduledDate(selectedNode.id, cellYmd)}
+                        className={`relative flex h-10 flex-col items-center justify-center rounded-xl border text-xs transition ${
+                          isSelected
+                            ? 'border-[#38BDF8] bg-[#38BDF8] font-bold text-[#070B16] shadow-[0_0_12px_rgba(56,189,248,0.4)]'
+                            : allowed
+                              ? isToday
+                                ? 'border-[#38BDF8]/65 bg-[#38BDF8]/16 font-semibold text-white hover:bg-[#38BDF8]/28'
+                                : 'border-[#F4EFE6]/14 bg-[#10182B] text-[#E2E8F0] hover:border-[#38BDF8]/55 hover:bg-[#192440]'
+                              : 'cursor-not-allowed border-transparent bg-[#0A101E]/60 text-[#334155]'
+                        }`}
+                      >
+                        <span className="leading-none">{dayNum}</span>
+                        <div className="mt-0.5 flex items-center gap-0.5">
+                          {isToday && (
+                            <span
+                              className={`text-[8.5px] font-bold leading-none ${
+                                isSelected ? 'text-[#070B16]' : 'text-[#38BDF8]'
+                              }`}
+                            >
+                              今
+                            </span>
+                          )}
+                          {!isToday && totalThatDay > 0 && (
+                            <span
+                              className={`h-1 w-1 rounded-full ${
+                                isSelected ? 'bg-[#070B16]' : 'bg-[#38BDF8]/70'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        {isSelected && (
+                          <Check className="absolute right-1 top-1 h-2.5 w-2.5 stroke-[3] text-[#070B16]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {!selectedSet.has(todayYmd) && (
+                    <button
+                      type="button"
+                      onClick={() => toggleNodeScheduledDate(selectedNode.id, todayYmd)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8]/20 px-2.5 py-1.5 text-[11px] font-semibold text-[#BAE6FD] ring-1 ring-[#38BDF8]/40 transition hover:bg-[#38BDF8]/30"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      安排今天
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCloseModal();
+                      enterContinent(selectedNode.continentId);
+                      selectNode(selectedNode.id);
+                      requestCameraFlyTo(selectedNode.x, selectedNode.y, { zoom: 1.05 });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-2.5 py-1.5 text-[11px] text-[#E2E8F0] transition hover:bg-[#F4EFE6]/14"
+                  >
+                    <MapPin className="h-3 w-3 text-[#38BDF8]" />
+                    定位建筑
+                  </button>
+                  {selectedDates.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNodeScheduledDates(selectedNode.id, [])}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#F4EFE6]/14 bg-[#F4EFE6]/6 px-2.5 py-1.5 text-[11px] text-[#94A3B8] transition hover:bg-red-500/18 hover:text-red-200"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      清空排期
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3 rounded-xl border border-[#F4EFE6]/10 bg-[#0D1528]/80 p-3">
+                  <div className="flex items-center justify-between text-[10.5px] text-[#94A3B8]">
+                    <span>已安排日期（{selectedDates.length} 天）</span>
+                    <span>点击胶囊可快速移除</span>
+                  </div>
+                  {selectedDates.length === 0 ? (
+                    <p className="mt-1.5 text-[11px] text-[#64748B]">
+                      点击上方日期即可为该{typeMeta.label}安排探索排期（可多选）。
+                    </p>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {selectedDates.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => toggleNodeScheduledDate(selectedNode.id, d)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/16 px-2 py-1 font-mono text-[10.5px] font-semibold text-[#E0F2FE] transition hover:bg-red-500/20 hover:text-red-200"
+                        >
+                          <span>
+                            {formatYmdShortLabel(d, todayYmd)} ({d.slice(5)})
+                          </span>
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })() : (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-[#94A3B8]">
+              请选择左侧的赏金任务或城邦/灯塔/奇观以安排日期
+            </div>
+          )}
         </div>
       ) : (
         /* ==================== 按日日程表视图 ==================== */
@@ -756,7 +1212,8 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                   {formatYmdFriendlyHeader(inspectDateYmd, todayYmd)}
                 </div>
                 <div className="text-[10.5px] text-[#94A3B8]">
-                  共安排 {inspectDayBounties.length} 项待办赏金任务
+                  共安排 {inspectDayBounties.length + inspectDayNodes.length} 项任务（赏金{' '}
+                  {inspectDayBounties.length} · 节点 {inspectDayNodes.length}）
                 </div>
               </div>
               <button
@@ -768,22 +1225,106 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
               </button>
             </div>
 
-            {inspectDayBounties.length === 0 ? (
+            {inspectDayBounties.length === 0 && inspectDayNodes.length === 0 ? (
               <div className="mt-4 rounded-2xl border border-dashed border-[#F4EFE6]/14 bg-[#0D1528]/60 px-4 py-8 text-center text-[11px] text-[#94A3B8]">
-                这一天还没有安排赏金任务，可切换到「按赏金排期」勾选此日期。
+                这一天还没有安排任务，可切换到「按任务排期」为赏金或城邦/灯塔/奇观勾选此日期。
               </div>
             ) : (
               <div className="mt-3 space-y-2">
-                {inspectDayBounties.map((entry) => {
-                  const { bounty, difficulty, isUrgent } = entry;
-                  const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
+                {/* 当日城邦 / 灯塔 / 奇观排期 */}
+                {inspectDayNodes.map((node) => {
+                  const typeMeta = NODE_TYPE_META[node.nodeType];
+                  const isLit = node.status === 'lit';
+                  const isRolledOver =
+                    !isLit &&
+                    inspectDateYmd === todayYmd &&
+                    (node.rolledOverFromDates?.length ?? 0) > 0;
+                  const cName = continentNameMap.get(node.continentId) ?? '未知大陆';
                   return (
                     <div
-                      key={bounty.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-[#F4EFE6]/12 bg-[#10182B] p-3"
+                      key={node.id}
+                      className={`flex items-center justify-between gap-2 rounded-2xl border p-3 ${
+                        isRolledOver
+                          ? 'border-fuchsia-400/60 bg-gradient-to-r from-fuchsia-950/65 via-[#2a1236]/92 to-[#17122b]/92'
+                          : isLit
+                            ? 'border-emerald-400/25 bg-[#0F1A2B]/65 opacity-80'
+                            : 'border-[#38BDF8]/25 bg-[#101A2F]'
+                      }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1">
+                          {isRolledOver && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                              <History className="h-2.5 w-2.5" />
+                              顺延自 {formatYmdShortLabel(node.rolledOverFromDates![0]!, todayYmd)}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold ${typeMeta.cls}`}
+                          >
+                            {typeMeta.label}
+                          </span>
+                          <span className="text-[10px] text-[#94A3B8]">{cName}</span>
+                        </div>
+                        <div
+                          className={`mt-1 truncate text-xs font-bold ${
+                            isLit ? 'text-[#94A3B8] line-through' : 'text-white'
+                          }`}
+                        >
+                          {node.title}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!isLit && (
+                          <button
+                            type="button"
+                            onClick={() => completeScheduledNode(node.id)}
+                            className="inline-flex items-center gap-0.5 rounded-lg bg-emerald-400 px-2 py-1 text-[10.5px] font-bold text-[#070B16] hover:bg-emerald-300"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            点亮
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCloseModal();
+                            startFocusSession(node.id);
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-lg bg-[#F59E0B] px-2 py-1 text-[10.5px] font-semibold text-[#070B16] hover:bg-[#FBBF24]"
+                        >
+                          <Flame className="h-3 w-3" />
+                          专注
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* 当日赏金排期 */}
+                {inspectDayBounties.map((entry) => {
+                  const { bounty, difficulty, isUrgent } = entry;
+                  const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
+                  const isRolledOver =
+                    inspectDateYmd === todayYmd &&
+                    (bounty.rolledOverFromDates?.length ?? 0) > 0;
+                  return (
+                    <div
+                      key={bounty.id}
+                      className={`flex items-center justify-between gap-2 rounded-2xl border p-3 ${
+                        isRolledOver
+                          ? 'border-fuchsia-400/60 bg-gradient-to-r from-fuchsia-950/65 via-[#2a1236]/92 to-[#17122b]/92'
+                          : 'border-[#F4EFE6]/12 bg-[#10182B]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {isRolledOver && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                              <History className="h-2.5 w-2.5" />
+                              顺延自 {formatYmdShortLabel(bounty.rolledOverFromDates![0]!, todayYmd)}
+                            </span>
+                          )}
                           {isUrgent && (
                             <span className="rounded-full bg-red-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-red-200">
                               紧急
@@ -802,27 +1343,17 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                           {bounty.title}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => toggleBountyScheduledDate(bounty.id, inspectDateYmd)}
-                          title="从当日移除"
-                          className="rounded-lg border border-[#F4EFE6]/14 px-2 py-1 text-[10.5px] text-[#94A3B8] hover:border-red-400/40 hover:bg-red-500/18 hover:text-red-200"
-                        >
-                          移出
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onCloseModal();
-                            startBountyFocusSession(bounty.id);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#F59E0B] px-2.5 py-1 text-[10.5px] font-semibold text-[#070B16] hover:bg-[#FBBF24]"
-                        >
-                          <Flame className="h-3 w-3" />
-                          专注
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCloseModal();
+                          startBountyFocusSession(bounty.id);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#F59E0B] px-2.5 py-1.5 text-[10.5px] font-semibold text-[#070B16] hover:bg-[#FBBF24]"
+                      >
+                        <Flame className="h-3 w-3" />
+                        专注
+                      </button>
                     </div>
                   );
                 })}

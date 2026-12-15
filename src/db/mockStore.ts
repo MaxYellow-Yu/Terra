@@ -35,21 +35,34 @@ import {
   type HomelandGranaryState,
   type HomelandLink,
   type HomelandSpirit,
+  type LivestockSpeciesId,
   type MilestoneCategory,
   type MilestoneMoment,
   type MuseumExhibit,
   type MuseumWing,
+  type PastureAnimal,
   type ResourceInventory,
   type StudyPlanSubKind,
   type TeleportObelisk,
   type TimeCapsuleLetter,
+  type WarehouseItemId,
   type WorldNode,
   type WorldSnapshot,
 } from '@/types/world';
 import {
+  ALL_RARE_AGRO_UNLOCKS,
+  computeWarehouseUsedSlots,
+  getCropIdForSeed,
+  getCulinaryRecipeDef,
+  getLivestockSpeciesDef,
+  getWarehouseItemDef,
+  isAgroItemUnlocked,
+} from './agroCatalog';
+import {
   getBountyDeadlineYmd,
   isDateSchedulableForBounty,
   isStudyPlanSubtaskDone,
+  isValidYmdString,
 } from '@/utils/bountyUrgency';
 import type {
   CreateBountyInput,
@@ -75,6 +88,7 @@ import {
   computeCompanionFocusGrowth,
   computeHomelandGrainCapacity,
   computeHomelandLinkCost,
+  computeHomelandPastureCapacity,
   computeHomelandPopulationCap,
   formatResourceCostShort,
   getBlueprintDef,
@@ -88,10 +102,12 @@ import {
   getPavilionUnlockTier,
   getUnlockedCitizenOutfits,
   hasBuiltGranary,
+  hasBuiltTavern,
   isBlueprintUnlocked,
   isBuildingCompleted,
   isFarmlandBuilding,
   isFarmlandRipe,
+  isTeaBuffActive,
   mergeResourceCosts,
 } from './buildingCatalog';
 import {
@@ -523,6 +539,9 @@ export interface WorldActions {
   toggleCustomBountySubtask(bountyId: EntityId, subtaskId: EntityId): void;
   toggleBountyScheduledDate(bountyId: EntityId, dateYmd: string): void;
   setBountyScheduledDates(bountyId: EntityId, dates: readonly string[]): void;
+  toggleNodeScheduledDate(nodeId: EntityId, dateYmd: string): void;
+  setNodeScheduledDates(nodeId: EntityId, dates: readonly string[]): void;
+  completeScheduledNode(nodeId: EntityId): LightNodeResult | null;
   completeBounty(bountyId: EntityId): CityBounty | null;
   completeAndClaimBounty(bountyId: EntityId): {
     readonly ok: boolean;
@@ -652,7 +671,12 @@ export interface WorldActions {
   setRtsBoxSelectMode(enabled: boolean): void;
   issueRtsCommand(command: Omit<HomelandRtsCommand, 'seq'>): void;
 
-  // 二期：星麦农田耕作收割 & 星麦谷仓存粮/加工系统
+  // 二期 & 二期半：农田播种收割、丰饶物产库、星辉牧场、拓荒集市、星火厨房、暖灯小馆与幸福度生态
+  plantSeedOnFarmland(
+    buildingId: EntityId,
+    seedId: WarehouseItemId,
+  ): { readonly ok: boolean; readonly reason?: string };
+  toggleFarmlandAutoReplant(buildingId: EntityId): void;
   advanceFarmlandGrowth(deltasByBuildingId: Readonly<Record<EntityId, number>>): void;
   harvestFarmland(
     buildingId: EntityId,
@@ -663,7 +687,40 @@ export interface WorldActions {
     readonly wasted: number;
     readonly noGranary: boolean;
     readonly granaryFull: boolean;
+    readonly cropName?: string;
   };
+  buyMarketSeed(
+    seedId: WarehouseItemId,
+    qty?: number,
+  ): { readonly ok: boolean; readonly reason?: string };
+  buyMarketLivestock(
+    speciesId: LivestockSpeciesId,
+  ): { readonly ok: boolean; readonly reason?: string };
+  sellWarehouseItem(
+    itemId: WarehouseItemId,
+    qty: number,
+  ): { readonly ok: boolean; readonly earnedAether?: number; readonly reason?: string };
+  collectPastureProduce(
+    animalId: EntityId,
+  ): { readonly ok: boolean; readonly stored?: number; readonly reason?: string };
+  collectAllPastureProduce(): { readonly ok: boolean; readonly totalStored: number; readonly reason?: string };
+  breedPastureSpecies(
+    speciesId: LivestockSpeciesId,
+  ): { readonly ok: boolean; readonly reason?: string };
+  cookDish(
+    recipeId: WarehouseItemId,
+    times?: number,
+  ): { readonly ok: boolean; readonly reason?: string };
+  stockTavernFood(
+    itemId: WarehouseItemId,
+    qty: number,
+  ): { readonly ok: boolean; readonly reason?: string };
+  removeTavernFood(
+    itemId: WarehouseItemId,
+    qty: number,
+  ): { readonly ok: boolean; readonly reason?: string };
+  tickHomelandLivingEconomy(deltaSeconds: number): void;
+  recallPioneerAtHarbor(): { readonly ok: boolean; readonly reason?: string };
   packFleetRations(): { readonly ok: boolean; readonly reason?: string };
   brewArtisanTea(): { readonly ok: boolean; readonly reason?: string };
   craftBattleRations(): { readonly ok: boolean; readonly reason?: string };
@@ -694,12 +751,175 @@ export type MockWorldStoreState = WorldSnapshot & WorldUIState & WorldActions;
 
 const DEFAULT_GRANARY_STATE: HomelandGranaryState = {
   storedGrain: 0,
+  items: {},
+  tavernMenu: {},
+  pastureAnimals: [],
+  unlockedAgroIds: [],
   fleetRationStacks: 0,
   teaBuffExpiresAt: null,
   battleRations: 0,
   lastTeaPartyDate: null,
   totalGrainHarvested: 0,
+  departedCitizensCount: 0,
 };
+
+/** 规范化丰饶物产库状态（无缝迁移旧存档的 storedGrain 至 items.crop_star_wheat） */
+function normalizeGranaryState(raw: HomelandGranaryState | undefined): HomelandGranaryState {
+  const base = raw ?? DEFAULT_GRANARY_STATE;
+  const items: Partial<Record<WarehouseItemId, number>> = { ...(base.items ?? {}) };
+  if (
+    !base.items &&
+    typeof base.storedGrain === 'number' &&
+    base.storedGrain > 0 &&
+    !items.crop_star_wheat
+  ) {
+    // 旧版单次收割 ~32 粮，按 1:5 折算为星麦束平滑迁移
+    items.crop_star_wheat = Math.max(1, Math.round(base.storedGrain / 5));
+  }
+  const usedTotal = computeWarehouseUsedSlots(items);
+  return {
+    ...DEFAULT_GRANARY_STATE,
+    ...base,
+    storedGrain: usedTotal,
+    items,
+    tavernMenu: { ...(base.tavernMenu ?? {}) },
+    pastureAnimals: base.pastureAnimals ?? [],
+    unlockedAgroIds: base.unlockedAgroIds ?? [],
+    departedCitizensCount: base.departedCitizensCount ?? 0,
+  };
+}
+
+/**
+ * 排期自动顺延：将未完成赏金任务 & 未点亮大陆节点（城邦/灯塔/奇观）中
+ * 早于 todayYmd 的未完成排期自动顺延至 todayYmd，并记录原顺延来源日期用于特殊颜色背景标注。
+ */
+function rolloverUnfinishedSchedules(
+  bounties: readonly CityBounty[],
+  nodes: readonly WorldNode[],
+  todayYmd: string,
+): {
+  readonly bounties: readonly CityBounty[];
+  readonly nodes: readonly WorldNode[];
+  readonly changed: boolean;
+} {
+  let changed = false;
+  const nowIso = new Date().toISOString();
+
+  const nextBounties = bounties.map((b) => {
+    if (b.isDeleted || b.status !== 'active' || !b.scheduledDates || b.scheduledDates.length === 0) {
+      return b;
+    }
+    const missed = b.scheduledDates.filter((d) => d < todayYmd);
+    if (missed.length === 0) {
+      return b;
+    }
+    changed = true;
+    const upcoming = b.scheduledDates.filter((d) => d >= todayYmd);
+    const nextDates = Array.from(new Set([todayYmd, ...upcoming])).sort();
+    const nextRolled = Array.from(new Set([...(b.rolledOverFromDates ?? []), ...missed])).sort();
+    return {
+      ...b,
+      scheduledDates: nextDates,
+      rolledOverFromDates: nextRolled,
+      updatedAt: nowIso,
+    };
+  });
+
+  const nextNodes = nodes.map((n) => {
+    if (n.isDeleted || n.status === 'lit' || !n.scheduledDates || n.scheduledDates.length === 0) {
+      return n;
+    }
+    const missed = n.scheduledDates.filter((d) => d < todayYmd);
+    if (missed.length === 0) {
+      return n;
+    }
+    changed = true;
+    const upcoming = n.scheduledDates.filter((d) => d >= todayYmd);
+    const nextDates = Array.from(new Set([todayYmd, ...upcoming])).sort();
+    const nextRolled = Array.from(new Set([...(n.rolledOverFromDates ?? []), ...missed])).sort();
+    return {
+      ...n,
+      scheduledDates: nextDates,
+      rolledOverFromDates: nextRolled,
+      updatedAt: nowIso,
+    };
+  });
+
+  return {
+    bounties: changed ? nextBounties : bounties,
+    nodes: changed ? nextNodes : nodes,
+    changed,
+  };
+}
+
+/** 远航帆船或大陆宝箱概率解锁 1 项未拥有的稀有种子 / 稀有牲畜 / 高级料理配方 */
+function rollRareAgroDiscovery(
+  granaryRaw: HomelandGranaryState | undefined,
+  buildings: readonly HomelandBuilding[],
+  chance: number,
+  nowIso: string,
+): {
+  readonly nextGranary: HomelandGranaryState;
+  readonly discoveryLabel: string | null;
+} {
+  const curr = normalizeGranaryState(granaryRaw);
+  const owned = new Set(curr.unlockedAgroIds ?? []);
+  const candidates = ALL_RARE_AGRO_UNLOCKS.filter((entry) => !owned.has(entry.id));
+  if (candidates.length === 0 || Math.random() >= chance) {
+    return { nextGranary: curr, discoveryLabel: null };
+  }
+  const picked = candidates[Math.floor(Math.random() * candidates.length)]!;
+  const nextUnlocked = [...(curr.unlockedAgroIds ?? []), picked.id];
+  const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+  let nextAnimals = [...(curr.pastureAnimals ?? [])];
+  let bonusNote = '';
+
+  if (picked.category === 'seed') {
+    const cap = computeHomelandGrainCapacity(buildings);
+    const room = Math.max(0, cap - computeWarehouseUsedSlots(nextItems));
+    const gift = Math.min(2, room);
+    if (gift > 0) {
+      const itemId = picked.id as WarehouseItemId;
+      nextItems[itemId] = (nextItems[itemId] ?? 0) + gift;
+      bonusNote = `（附赠 ${gift} 份存入物产库，集市已开放购买）`;
+    } else {
+      bonusNote = '（集市已开放购买该稀有种子）';
+    }
+  } else if (picked.category === 'livestock') {
+    const pCap = computeHomelandPastureCapacity(buildings);
+    const spDef = getLivestockSpeciesDef(picked.id as LivestockSpeciesId);
+    if (spDef && nextAnimals.length < pCap) {
+      nextAnimals = [
+        ...nextAnimals,
+        {
+          id: generateUUID(),
+          speciesId: spDef.id,
+          name: `${spDef.babyName} #${nextAnimals.length + 1}`,
+          stage: 'juvenile',
+          growthProgress: 0,
+          produceProgress: 0,
+          createdAt: nowIso,
+        },
+      ];
+      bonusNote = `（已赠送 1 只幼崽直接送入星辉牧场，集市同步开放购买）`;
+    } else {
+      bonusNote = '（集市已开放购买该稀有牲畜幼崽）';
+    }
+  } else {
+    bonusNote = '（已收录进「星火厨房」高级食谱）';
+  }
+
+  return {
+    nextGranary: {
+      ...curr,
+      items: nextItems,
+      storedGrain: computeWarehouseUsedSlots(nextItems),
+      pastureAnimals: nextAnimals,
+      unlockedAgroIds: nextUnlocked,
+    },
+    discoveryLabel: `${picked.icon} ${picked.label}${bonusNote}`,
+  };
+}
 
 const INITIAL_FOCUS_SESSION: FocusSession = {
   nodeId: null,
@@ -2170,6 +2390,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         const unlockedBlueprintName = unlockedBpEntry ? unlockedBpEntry.name : null;
 
+        // 2.5 大陆遗迹宝箱 55% 概率额外发现稀有农牧种子 / 稀有牲畜 / 高级料理配方
+        const agroRoll = rollRareAgroDiscovery(state.granaryState, state.buildings, 0.55, nowIso);
+
         const reward: RuinTreasureReward = {
           ruinId: ruin.id,
           ruinTitle: ruin.title,
@@ -2177,7 +2400,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           earnedStardust,
           earnedObsidian,
           relicName: `${newExhibit.iconSymbol} ${newExhibit.title}`,
-          relicLore: `${newExhibit.lore}（已自动入藏母港「拓荒博物院 · 大陆遗迹厅」）`,
+          relicLore: agroRoll.discoveryLabel
+            ? `${newExhibit.lore}（已入藏博物院）｜🎁 额外发现农牧珍品：${agroRoll.discoveryLabel}`
+            : `${newExhibit.lore}（已自动入藏母港「拓荒博物院 · 大陆遗迹厅」）`,
           unlockedBlueprintName,
         };
 
@@ -2185,6 +2410,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           ruins: state.ruins.map((r) =>
             r.id === ruinId ? { ...r, opened: true, openedAt: nowIso } : r,
           ),
+          granaryState: agroRoll.nextGranary,
           habitState: {
             ...state.habitState,
             resources: {
@@ -2305,6 +2531,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             ? {
                 ...node,
                 status: 'lit' as const,
+                rolledOverFromDates: undefined,
                 lastVisitedAt: nowIso,
                 updatedAt: nowIso,
               }
@@ -2913,6 +3140,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           projectTotalStages: isGrandProject ? grandStageTotal : undefined,
           projectStageFunded: isGrandProject ? true : undefined,
           cropGrowth: def?.isFarmland ? 0 : undefined,
+          plantedCropId: def?.isFarmland ? null : undefined,
+          autoReplant: def?.isFarmland ? false : undefined,
           totalHarvests: def?.isFarmland ? 0 : undefined,
           customInscription: monumentInscription,
           monumentContinentId,
@@ -3419,6 +3648,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...b,
                   scheduledDates: nextDates.length > 0 ? nextDates : undefined,
+                  rolledOverFromDates:
+                    nextDates.includes(todayYmd) ? b.rolledOverFromDates : undefined,
                   updatedAt: nowIso,
                 }
               : b,
@@ -3450,11 +3681,97 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...b,
                   scheduledDates: valid.length > 0 ? valid : undefined,
+                  rolledOverFromDates: valid.includes(todayYmd) ? b.rolledOverFromDates : undefined,
                   updatedAt: nowIso,
                 }
               : b,
           ),
         });
+      },
+
+      toggleNodeScheduledDate: (nodeId, dateYmd) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target || !isValidYmdString(dateYmd)) {
+          return;
+        }
+        const todayYmd = getLocalDateString();
+        const current = target.scheduledDates ?? [];
+        const already = current.includes(dateYmd);
+        if (!already && dateYmd < todayYmd) {
+          return;
+        }
+        const nextDates = already
+          ? current.filter((d) => d !== dateYmd)
+          : Array.from(new Set([...current, dateYmd])).sort();
+        const nowIso = new Date().toISOString();
+        set({
+          nodes: state.nodes.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  scheduledDates: nextDates.length > 0 ? nextDates : undefined,
+                  rolledOverFromDates:
+                    nextDates.includes(todayYmd) ? n.rolledOverFromDates : undefined,
+                  updatedAt: nowIso,
+                }
+              : n,
+          ),
+        });
+      },
+
+      setNodeScheduledDates: (nodeId, dates) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target) {
+          return;
+        }
+        const todayYmd = getLocalDateString();
+        const existingSet = new Set(target.scheduledDates ?? []);
+        const valid = Array.from(
+          new Set(
+            dates.filter(
+              (d) => isValidYmdString(d) && (d >= todayYmd || existingSet.has(d)),
+            ),
+          ),
+        ).sort();
+        const nowIso = new Date().toISOString();
+        set({
+          nodes: state.nodes.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  scheduledDates: valid.length > 0 ? valid : undefined,
+                  rolledOverFromDates: valid.includes(todayYmd) ? n.rolledOverFromDates : undefined,
+                  updatedAt: nowIso,
+                }
+              : n,
+          ),
+        });
+      },
+
+      completeScheduledNode: (nodeId) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target) {
+          return null;
+        }
+        const wasLit = target.status === 'lit';
+        const res = get().lightNode(nodeId);
+        if (res) {
+          const typeLabel =
+            target.nodeType === 'wonder'
+              ? '奇观'
+              : target.nodeType === 'city'
+                ? '城邦'
+                : '灯塔';
+          set({
+            lastBuildFeedback: wasLit
+              ? `✨ 已完成${typeLabel}「${target.title}」的排期复习！`
+              : `✨ 已完成排期并点亮${typeLabel}「${target.title}」，获得 +${res.earnedStardust} 灵感星尘！`,
+          });
+        }
+        return res;
       },
 
       completeBounty: (bountyId) => {
@@ -3554,6 +3871,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                   ...b,
                   status: 'completed',
                   lootClaimed: true,
+                  rolledOverFromDates: undefined,
                   completedSubtaskNodeIds:
                     getEffectiveBountyKind(b) === 'study_plan' && b.targetNodeIds
                       ? [...b.targetNodeIds]
@@ -3975,15 +4293,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           changed = true;
         }
 
+        // 4.5 自动顺延昨日及之前未完成的排期（赏金任务 + 城邦/灯塔/奇观）至今日
+        const rollover = rolloverUnfinishedSchedules(state.bounties, state.nodes, todayStr);
+        if (rollover.changed) {
+          changed = true;
+        }
+
         if (changed) {
           set({
             habitState: nextHabitState,
             activeSpirits: nextSpirits,
             lastActiveDate: nextLastActiveDate,
             pendingDailySummaryDate: nextPendingDailySummaryDate,
+            ...(rollover.changed ? { bounties: rollover.bounties, nodes: rollover.nodes } : {}),
             ...(feedback ? { lastBuildFeedback: feedback } : {}),
           });
         }
+
+        // 5. 推进在线农牧成长与餐馆就餐幸福度循环（仅在应用活跃时温和推进，专注潜行期间暂停饥饿扣减）
+        get().tickHomelandLivingEconomy(20);
       },
 
       logPhysicalHabit: (habitName) => {
@@ -4142,6 +4470,19 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             : null;
         const giveBlueprint = Boolean(unownedBp);
 
+        // 探索者帆船远航 50% 概率额外带回稀有种子 / 稀有牲畜 / 高级食谱
+        const fleetAgroRoll = rollRareAgroDiscovery(
+          rationStacks > 0
+            ? { ...currentGranary, fleetRationStacks: 0 }
+            : currentGranary,
+          state.buildings,
+          0.5,
+          nowIso,
+        );
+        const agroSuffix = fleetAgroRoll.discoveryLabel
+          ? `｜🎁 远航商队带回：${fleetAgroRoll.discoveryLabel}`
+          : '';
+
         let reward: FleetBlindBoxReward;
         let nextBlueprints = state.unlockedBlueprints;
         const focusMinsRounded = Math.round(voyage.focusMinutes);
@@ -4165,7 +4506,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             earnedObsidian,
             rewardKind: 'blueprint',
             headline: `带回星海奇物「${fleetCurio.title}」与蓝图「${unownedBp.name}」`,
-            detail: `${fleetCurio.lore}（奇物已入藏母港「拓荒博物院 · 星海远航厅」）`,
+            detail: `${fleetCurio.lore}（奇物已入藏母港「拓荒博物院 · 星海远航厅」）${agroSuffix}`,
             unlockedBlueprintName: unownedBp.name,
             exhibitTitle: fleetCurio.title,
             exhibitSymbol: fleetCurio.iconSymbol,
@@ -4183,10 +4524,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             earnedStardust,
             earnedObsidian,
             rewardKind: 'treasure_clue',
-            headline: `远航珍藏：${fleetCurio.iconSymbol} ${fleetCurio.title}`,
+            headline: fleetAgroRoll.discoveryLabel
+              ? `远航发现：${fleetAgroRoll.discoveryLabel.split('（')[0]}`
+              : `远航珍藏：${fleetCurio.iconSymbol} ${fleetCurio.title}`,
             detail: clueTarget && clueContinent
-              ? `${fleetCurio.lore}（已入藏博物院·星海远航厅）同时附带一张指向「${clueContinent.name}」城邦「${clueTarget.title}」的星图线索。`
-              : `${fleetCurio.lore}（已自动入藏母港「拓荒博物院 · 星海远航厅」）`,
+              ? `${fleetCurio.lore}（已入藏博物院·星海远航厅）同时附带指向「${clueContinent.name}」城邦「${clueTarget.title}」的星图线索。${agroSuffix}`
+              : `${fleetCurio.lore}（已自动入藏母港「拓荒博物院 · 星海远航厅」）${agroSuffix}`,
             treasureContinentId: clueContinent?.id,
             exhibitTitle: fleetCurio.title,
             exhibitSymbol: fleetCurio.iconSymbol,
@@ -4219,14 +4562,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }),
           museumExhibits: [fleetCurio, ...currentExhibits],
           unlockedBlueprints: nextBlueprints,
-          ...(rationStacks > 0
-            ? {
-                granaryState: {
-                  ...currentGranary,
-                  fleetRationStacks: 0,
-                },
-              }
-            : {}),
+          granaryState: fleetAgroRoll.nextGranary,
           latestFleetLoot: reward,
         });
 
@@ -4603,6 +4939,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           affinity: 0,
           focusSecondsTogether: 0,
           focusSessionsTogether: 0,
+          happiness: 82,
+          hungerProgress: 0,
           createdAt: nowIso,
         };
 
@@ -4939,6 +5277,58 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
       },
 
+      plantSeedOnFarmland: (buildingId, seedId) => {
+        const state = get();
+        const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
+        if (!target || !isFarmlandBuilding(target) || !isBuildingCompleted(target)) {
+          return { ok: false, reason: '请先等待农田施工竣工后再播种！' };
+        }
+        if (target.plantedCropId) {
+          return { ok: false, reason: '这块农田已有正在生长的作物，收获后再播新种吧！' };
+        }
+        const seedDef = getWarehouseItemDef(seedId);
+        const cropId = getCropIdForSeed(seedId);
+        if (!seedDef || seedDef.category !== 'seed' || !cropId) {
+          return { ok: false, reason: '无效的作物种子' };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const ownedQty = curr.items?.[seedId] ?? 0;
+        if (ownedQty < 1) {
+          return { ok: false, reason: `物产库中暂无「${seedDef.name}」，请前往「拓荒集市」购买！` };
+        }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (ownedQty <= 1) {
+          delete nextItems[seedId];
+        } else {
+          nextItems[seedId] = ownedQty - 1;
+        }
+        const nowIso = new Date().toISOString();
+        const cropDef = getWarehouseItemDef(cropId);
+        set({
+          buildings: state.buildings.map((b) =>
+            b.id === buildingId
+              ? { ...b, plantedCropId: cropId, cropGrowth: 0, updatedAt: nowIso }
+              : b,
+          ),
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+          lastBuildFeedback: `🌱 已播下「${seedDef.name}」，待「${cropDef?.name ?? '作物'}」成熟后即可收割！`,
+        });
+        return { ok: true };
+      },
+
+      toggleFarmlandAutoReplant: (buildingId) => {
+        const state = get();
+        set({
+          buildings: state.buildings.map((b) =>
+            b.id === buildingId ? { ...b, autoReplant: !b.autoReplant } : b,
+          ),
+        });
+      },
+
       advanceFarmlandGrowth: (deltasByBuildingId) => {
         const entries = Object.entries(deltasByBuildingId).filter(([, d]) => d > 0);
         if (entries.length === 0) return;
@@ -4947,13 +5337,21 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         let changed = false;
         const nextBuildings = state.buildings.map((b) => {
           const delta = deltaMap.get(b.id);
-          if (!delta || b.isDeleted || !isFarmlandBuilding(b) || !isBuildingCompleted(b)) {
+          // 严格遵守：未播种（!b.plantedCropId）的农田不会生长！
+          if (
+            !delta ||
+            b.isDeleted ||
+            !isFarmlandBuilding(b) ||
+            !isBuildingCompleted(b) ||
+            !b.plantedCropId
+          ) {
             return b;
           }
           const prev = b.cropGrowth ?? 0;
           if (prev >= 100) return b;
+          const rateMult = getWarehouseItemDef(b.plantedCropId)?.growthRateMult ?? 1;
           changed = true;
-          const next = Math.min(100, Number((prev + delta).toFixed(2)));
+          const next = Math.min(100, Number((prev + delta * rateMult).toFixed(2)));
           return {
             ...b,
             cropGrowth: next,
@@ -4967,43 +5365,68 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       harvestFarmland: (buildingId, harvesterCitizenId) => {
         const state = get();
         const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
-        if (!target || !isFarmlandRipe(target)) {
+        if (!target || !isFarmlandRipe(target) || !target.plantedCropId) {
           return { ok: false, stored: 0, wasted: 0, noGranary: false, granaryFull: false };
         }
+        const cropId = target.plantedCropId;
+        const cropDef = getWarehouseItemDef(cropId);
+        const cropName = cropDef?.name ?? '星麦';
         const harvester = harvesterCitizenId
           ? (state.citizens ?? []).find((c) => c.id === harvesterCitizenId)
           : undefined;
         const isFarmer = harvester?.profession === 'farmer';
+        const yields = cropDef?.harvestYield ?? [3, 5, 7];
         const rawYield = isFarmer
           ? (harvester?.professionTier ?? 1) >= 2
-            ? 45
-            : 32
-          : 18;
+            ? yields[2]
+            : yields[1]
+          : yields[0];
         const nowIso = new Date().toISOString();
         const capacity = computeHomelandGrainCapacity(state.buildings);
-        const currGranary = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const currGranary = normalizeGranaryState(state.granaryState);
 
         if (capacity <= 0) {
           set({
             buildings: state.buildings.map((b) =>
-              b.id === buildingId ? { ...b, cropGrowth: 0, updatedAt: nowIso } : b,
+              b.id === buildingId
+                ? { ...b, plantedCropId: null, cropGrowth: 0, updatedAt: nowIso }
+                : b,
             ),
-            lastBuildFeedback:
-              '⚠️ 收割了星麦但主岛尚未建成「星麦谷仓」，粮食无处存放散落了！请先在建造栏「奇观」建造并完工「星麦谷仓」。',
+            lastBuildFeedback: `⚠️ 收割了「${cropName}」但主岛尚未建成「丰饶物产库」，作物无处存放散落了！请先在建造栏「奇观」建造并完工物产库。`,
           });
-          return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false };
+          return { ok: true, stored: 0, wasted: rawYield, noGranary: true, granaryFull: false, cropName };
         }
 
-        const room = Math.max(0, capacity - currGranary.storedGrain);
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(currGranary.items ?? {}) };
+        const used = computeWarehouseUsedSlots(nextItems);
+        const room = Math.max(0, capacity - used);
         const stored = Math.min(rawYield, room);
         const wasted = rawYield - stored;
         const granaryFull = room <= 0;
 
+        if (stored > 0) {
+          nextItems[cropId] = (nextItems[cropId] ?? 0) + stored;
+        }
+
+        // 若开启自动续种且仓库有对应种子，自动消耗 1 粒续种；否则恢复休耕等待手动播种
+        let replantedCropId: WarehouseItemId | null = null;
+        if (target.autoReplant && cropDef?.seedId && (nextItems[cropDef.seedId] ?? 0) >= 1) {
+          const leftSeed = (nextItems[cropDef.seedId] ?? 0) - 1;
+          if (leftSeed <= 0) {
+            delete nextItems[cropDef.seedId];
+          } else {
+            nextItems[cropDef.seedId] = leftSeed;
+          }
+          replantedCropId = cropId;
+        }
+
+        const nextUsed = computeWarehouseUsedSlots(nextItems);
         set({
           buildings: state.buildings.map((b) =>
             b.id === buildingId
               ? {
                   ...b,
+                  plantedCropId: replantedCropId,
                   cropGrowth: 0,
                   totalHarvests: (b.totalHarvests ?? 0) + 1,
                   updatedAt: nowIso,
@@ -5012,39 +5435,662 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           ),
           granaryState: {
             ...currGranary,
-            storedGrain: currGranary.storedGrain + stored,
+            items: nextItems,
+            storedGrain: nextUsed,
             totalGrainHarvested: currGranary.totalGrainHarvested + stored,
           },
           lastBuildFeedback: granaryFull
-            ? `⚠️ 「星麦谷仓」已存满（${currGranary.storedGrain}/${capacity} 粮），请先消耗存粮或叠建谷仓扩容！`
+            ? `⚠️ 「丰饶物产库」已存满（${used}/${capacity}），请出售、烹调或叠建扩容！`
             : wasted > 0
-              ? `🌾 收获 +${stored} 星麦入仓（谷仓已满，溢出 ${wasted} 粮；点击谷仓消耗或叠建扩容）`
-              : `🌾 收获 +${stored} 星麦入仓！当前谷仓存粮 ${currGranary.storedGrain + stored}/${capacity}`,
+              ? `${cropDef?.icon ?? '🌾'} 收获 +${stored} ${cropName}入库（库满溢出 ${wasted}）`
+              : replantedCropId
+                ? `${cropDef?.icon ?? '🌾'} 收获 +${stored} ${cropName}入库，并自动续种 1 粒种子！`
+                : `${cropDef?.icon ?? '🌾'} 收获 +${stored} ${cropName}入库！（农田已休耕，可点击播种新种子）`,
         });
-        return { ok: true, stored, wasted, noGranary: false, granaryFull };
+        return { ok: true, stored, wasted, noGranary: false, granaryFull, cropName };
+      },
+
+      buyMarketSeed: (seedId, qty = 1) => {
+        const state = get();
+        const marketBuilt = state.buildings.some(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_market' &&
+            isBuildingCompleted(b),
+        );
+        if (!marketBuilt) {
+          return { ok: false, reason: '请先在主岛建成「拓荒集市」再购买种子！' };
+        }
+        const seedDef = getWarehouseItemDef(seedId);
+        if (!seedDef || seedDef.category !== 'seed' || !seedDef.buyPriceAether) {
+          return { ok: false, reason: '该商品不可购买' };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        if (!isAgroItemUnlocked(seedId, curr.unlockedAgroIds)) {
+          return { ok: false, reason: `「${seedDef.name}」为稀有种子，需通过探索者帆船远航或开启大陆遗迹宝箱解锁！` };
+        }
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        if (capacity <= 0) {
+          return { ok: false, reason: '请先在主岛建成「丰饶物产库」，购买的种子需存入物产库！' };
+        }
+        const count = Math.max(1, Math.floor(qty));
+        const used = computeWarehouseUsedSlots(curr.items);
+        if (used + count > capacity) {
+          return { ok: false, reason: `物产库空间不足（剩余 ${Math.max(0, capacity - used)} 格，需 ${count} 格）` };
+        }
+        const totalCost = seedDef.buyPriceAether * count;
+        if (state.habitState.resources.aether < totalCost) {
+          return { ok: false, reason: `以太结晶不足（需 ${totalCost} 以太）` };
+        }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        nextItems[seedId] = (nextItems[seedId] ?? 0) + count;
+        const nowIso = new Date().toISOString();
+        set({
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether - totalCost,
+            },
+            updatedAt: nowIso,
+          },
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+          lastBuildFeedback: `${seedDef.icon} 已购入 ${count} 份「${seedDef.name}」并存入丰饶物产库（-${totalCost} 以太）`,
+        });
+        return { ok: true };
+      },
+
+      buyMarketLivestock: (speciesId) => {
+        const state = get();
+        const marketBuilt = state.buildings.some(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_market' &&
+            isBuildingCompleted(b),
+        );
+        if (!marketBuilt) {
+          return { ok: false, reason: '请先建成「拓荒集市」再购买幼年牲畜！' };
+        }
+        const spDef = getLivestockSpeciesDef(speciesId);
+        if (!spDef) return { ok: false, reason: '未知牲畜品种' };
+        const curr = normalizeGranaryState(state.granaryState);
+        if (!isAgroItemUnlocked(speciesId, curr.unlockedAgroIds)) {
+          return { ok: false, reason: `「${spDef.name}」为稀有品种，需通过探索者帆船远航或大陆宝箱解锁！` };
+        }
+        const pastureCap = computeHomelandPastureCapacity(state.buildings);
+        if (pastureCap <= 0) {
+          return { ok: false, reason: '请先在主岛建成「星辉牧场」，购入的幼年牲畜将直接送入牧场！' };
+        }
+        const animals = curr.pastureAnimals ?? [];
+        if (animals.length >= pastureCap) {
+          return { ok: false, reason: `牧场已满（${animals.length}/${pastureCap}），增建「星辉牧场」可扩大畜栏容量！` };
+        }
+        if (state.habitState.resources.aether < spDef.buyPriceAether) {
+          return { ok: false, reason: `以太结晶不足（需 ${spDef.buyPriceAether} 以太）` };
+        }
+        const nowIso = new Date().toISOString();
+        const sameSpeciesCount = animals.filter((a) => a.speciesId === speciesId).length;
+        const newAnimal: PastureAnimal = {
+          id: generateUUID(),
+          speciesId,
+          name: `${spDef.babyName} #${sameSpeciesCount + 1}`,
+          stage: 'juvenile',
+          growthProgress: 0,
+          produceProgress: 0,
+          createdAt: nowIso,
+        };
+        set({
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether - spDef.buyPriceAether,
+            },
+            updatedAt: nowIso,
+          },
+          granaryState: {
+            ...curr,
+            pastureAnimals: [...animals, newAnimal],
+          },
+          lastBuildFeedback: `${spDef.icon} 已购入「${newAnimal.name}」并直接送入星辉牧场（-${spDef.buyPriceAether} 以太）！`,
+        });
+        return { ok: true };
+      },
+
+      sellWarehouseItem: (itemId, qty) => {
+        const state = get();
+        const marketBuilt = state.buildings.some(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_market' &&
+            isBuildingCompleted(b),
+        );
+        if (!marketBuilt) {
+          return { ok: false, reason: '请先建成「拓荒集市」再出售物产！' };
+        }
+        const itemDef = getWarehouseItemDef(itemId);
+        if (!itemDef || !itemDef.sellPriceAether) {
+          return { ok: false, reason: '该物品暂不可出售' };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const owned = curr.items?.[itemId] ?? 0;
+        const count = Math.min(owned, Math.max(1, Math.floor(qty)));
+        if (count <= 0) {
+          return { ok: false, reason: '物产库中暂无该物品可售' };
+        }
+        const earnedAether = itemDef.sellPriceAether * count;
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (owned - count <= 0) {
+          delete nextItems[itemId];
+        } else {
+          nextItems[itemId] = owned - count;
+        }
+        const nowIso = new Date().toISOString();
+        set({
+          habitState: {
+            ...state.habitState,
+            resources: {
+              ...state.habitState.resources,
+              aether: state.habitState.resources.aether + earnedAether,
+            },
+            updatedAt: nowIso,
+          },
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+          lastBuildFeedback: `💰 出售 ${count} 份「${itemDef.name}」，获得 +${earnedAether} 以太结晶！`,
+        });
+        return { ok: true, earnedAether };
+      },
+
+      collectPastureProduce: (animalId) => {
+        const state = get();
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        if (capacity <= 0) {
+          return {
+            ok: false,
+            reason: '⚠️ 主岛尚未建成「丰饶物产库」，收集的畜牧产物无法存放！请先建成物产库。',
+          };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const animals = curr.pastureAnimals ?? [];
+        const target = animals.find((a) => a.id === animalId);
+        if (!target || target.stage !== 'adult' || target.produceProgress < 100) {
+          return { ok: false, reason: '该牲畜尚未产出可收集物产' };
+        }
+        const spDef = getLivestockSpeciesDef(target.speciesId);
+        if (!spDef) return { ok: false, reason: '未知品种' };
+        const prodDef = getWarehouseItemDef(spDef.productItemId);
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        const room = Math.max(0, capacity - computeWarehouseUsedSlots(nextItems));
+        if (room <= 0) {
+          return { ok: false, reason: '「丰饶物产库」已存满，请先出售、烹调或叠建扩容！' };
+        }
+        const stored = Math.min(spDef.productYield, room);
+        nextItems[spDef.productItemId] = (nextItems[spDef.productItemId] ?? 0) + stored;
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+            totalGrainHarvested: curr.totalGrainHarvested + stored,
+            pastureAnimals: animals.map((a) =>
+              a.id === animalId ? { ...a, produceProgress: 0 } : a,
+            ),
+          },
+          lastBuildFeedback: `${prodDef?.icon ?? '🥛'} 收集 +${stored}「${prodDef?.name ?? '畜产'}」存入丰饶物产库！`,
+        });
+        return { ok: true, stored };
+      },
+
+      collectAllPastureProduce: () => {
+        const state = get();
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        if (capacity <= 0) {
+          return {
+            ok: false,
+            totalStored: 0,
+            reason: '⚠️ 尚未建成「丰饶物产库」，畜牧产物无处存放！请先建成物产库。',
+          };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const animals = curr.pastureAnimals ?? [];
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        let used = computeWarehouseUsedSlots(nextItems);
+        let totalStored = 0;
+        const nextAnimals = animals.map((a) => {
+          if (a.stage !== 'adult' || a.produceProgress < 100) return a;
+          const spDef = getLivestockSpeciesDef(a.speciesId);
+          if (!spDef) return a;
+          const room = Math.max(0, capacity - used);
+          if (room <= 0) return a;
+          const stored = Math.min(spDef.productYield, room);
+          nextItems[spDef.productItemId] = (nextItems[spDef.productItemId] ?? 0) + stored;
+          used += stored;
+          totalStored += stored;
+          return { ...a, produceProgress: 0 };
+        });
+        if (totalStored <= 0) {
+          return { ok: false, totalStored: 0, reason: '暂无可收集的成熟畜产或物产库已满' };
+        }
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: used,
+            totalGrainHarvested: curr.totalGrainHarvested + totalStored,
+            pastureAnimals: nextAnimals,
+          },
+          lastBuildFeedback: `🥛 已一键收集 ${totalStored} 份畜牧产物存入丰饶物产库！`,
+        });
+        return { ok: true, totalStored };
+      },
+
+      breedPastureSpecies: (speciesId) => {
+        const state = get();
+        const pastureCap = computeHomelandPastureCapacity(state.buildings);
+        const curr = normalizeGranaryState(state.granaryState);
+        const animals = curr.pastureAnimals ?? [];
+        if (animals.length >= pastureCap) {
+          return { ok: false, reason: `牧场畜栏已满（${animals.length}/${pastureCap}），增建星辉牧场后即可继续繁殖！` };
+        }
+        const spDef = getLivestockSpeciesDef(speciesId);
+        if (!spDef) return { ok: false, reason: '未知品种' };
+        const nowMs = Date.now();
+        const readyParents = animals.filter(
+          (a) =>
+            a.speciesId === speciesId &&
+            a.stage === 'adult' &&
+            nowMs - (a.lastBredAtMs ?? 0) >= 60_000,
+        );
+        if (readyParents.length < 2) {
+          return {
+            ok: false,
+            reason: `需要至少 2 只成年且不在繁育冷却中的「${spDef.name}」才可繁殖新幼崽！`,
+          };
+        }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        for (const [feedId, reqQty] of Object.entries(spDef.breedFeedCost)) {
+          const need = reqQty ?? 0;
+          if ((nextItems[feedId as WarehouseItemId] ?? 0) < need) {
+            const fDef = getWarehouseItemDef(feedId as WarehouseItemId);
+            return {
+              ok: false,
+              reason: `繁殖饲料不足：需要 ${need} 份「${fDef?.name ?? feedId}」`,
+            };
+          }
+        }
+        for (const [feedId, reqQty] of Object.entries(spDef.breedFeedCost)) {
+          const need = reqQty ?? 0;
+          const k = feedId as WarehouseItemId;
+          const rem = (nextItems[k] ?? 0) - need;
+          if (rem <= 0) delete nextItems[k];
+          else nextItems[k] = rem;
+        }
+        const parentIds = new Set([readyParents[0]!.id, readyParents[1]!.id]);
+        const sameSpeciesCount = animals.filter((a) => a.speciesId === speciesId).length;
+        const baby: PastureAnimal = {
+          id: generateUUID(),
+          speciesId,
+          name: `${spDef.babyName} #${sameSpeciesCount + 1}`,
+          stage: 'juvenile',
+          growthProgress: 0,
+          produceProgress: 0,
+          createdAt: new Date(nowMs).toISOString(),
+        };
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+            pastureAnimals: [
+              ...animals.map((a) =>
+                parentIds.has(a.id) ? { ...a, lastBredAtMs: nowMs } : a,
+              ),
+              baby,
+            ],
+          },
+          lastBuildFeedback: `💕 「${spDef.name}」喜添新丁！幼崽「${baby.name}」已在星辉牧场诞生！`,
+        });
+        return { ok: true };
+      },
+
+      cookDish: (recipeId, times = 1) => {
+        const state = get();
+        const kitchenBuilt = state.buildings.some(
+          (b) =>
+            !b.isDeleted &&
+            b.locationId === 'homeland' &&
+            b.moduleCode === 'wonder_kitchen' &&
+            isBuildingCompleted(b),
+        );
+        if (!kitchenBuilt) {
+          return { ok: false, reason: '请先建成「星火厨房」再烹调料理！' };
+        }
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        if (capacity <= 0) {
+          return { ok: false, reason: '请先建成「丰饶物产库」，烹制好的料理需存放在物产库中！' };
+        }
+        const recipe = getCulinaryRecipeDef(recipeId);
+        if (!recipe) return { ok: false, reason: '未知料理配方' };
+        const curr = normalizeGranaryState(state.granaryState);
+        if (!isAgroItemUnlocked(recipeId, curr.unlockedAgroIds)) {
+          return { ok: false, reason: `「${recipe.name}」为稀有食谱，需通过远航或宝箱解锁！` };
+        }
+        const batch = Math.max(1, Math.floor(times));
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        let totalConsumed = 0;
+        for (const [ingId, reqQty] of Object.entries(recipe.ingredients)) {
+          const need = (reqQty ?? 0) * batch;
+          if ((nextItems[ingId as WarehouseItemId] ?? 0) < need) {
+            const ingDef = getWarehouseItemDef(ingId as WarehouseItemId);
+            return { ok: false, reason: `食材不足：需要 ${need} 份「${ingDef?.name ?? ingId}」` };
+          }
+          totalConsumed += need;
+        }
+        const totalOut = recipe.outputQty * batch;
+        const usedNow = computeWarehouseUsedSlots(nextItems);
+        if (usedNow - totalConsumed + totalOut > capacity) {
+          return { ok: false, reason: '「丰饶物产库」剩余空间不足，无法存放烹制出的料理！' };
+        }
+        for (const [ingId, reqQty] of Object.entries(recipe.ingredients)) {
+          const k = ingId as WarehouseItemId;
+          const rem = (nextItems[k] ?? 0) - (reqQty ?? 0) * batch;
+          if (rem <= 0) delete nextItems[k];
+          else nextItems[k] = rem;
+        }
+        nextItems[recipeId] = (nextItems[recipeId] ?? 0) + totalOut;
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+          lastBuildFeedback: `${recipe.icon} 烹调出 ${totalOut} 份「${recipe.name}」并存入物产库（食用可 +${recipe.happinessBoost} 幸福度）！`,
+        });
+        return { ok: true };
+      },
+
+      stockTavernFood: (itemId, qty) => {
+        const state = get();
+        if (!hasBuiltTavern(state.buildings)) {
+          return { ok: false, reason: '请先建成「暖灯小馆」再上架食物！' };
+        }
+        const itemDef = getWarehouseItemDef(itemId);
+        if (!itemDef || !itemDef.happinessBoost) {
+          return { ok: false, reason: '该物品不可作为餐馆食物提供给居民' };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const owned = curr.items?.[itemId] ?? 0;
+        const count = Math.min(owned, Math.max(1, Math.floor(qty)));
+        if (count <= 0) {
+          return { ok: false, reason: '物产库中暂无该食物可上架' };
+        }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (owned - count <= 0) delete nextItems[itemId];
+        else nextItems[itemId] = owned - count;
+        const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
+        nextMenu[itemId] = (nextMenu[itemId] ?? 0) + count;
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            tavernMenu: nextMenu,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+          lastBuildFeedback: `🍽️ 已将 ${count} 份「${itemDef.name}」摆上暖灯小馆餐台！`,
+        });
+        return { ok: true };
+      },
+
+      removeTavernFood: (itemId, qty) => {
+        const state = get();
+        const curr = normalizeGranaryState(state.granaryState);
+        const onMenu = curr.tavernMenu?.[itemId] ?? 0;
+        const count = Math.min(onMenu, Math.max(1, Math.floor(qty)));
+        if (count <= 0) return { ok: false, reason: '餐台上无此食物' };
+        const cap = computeHomelandGrainCapacity(state.buildings);
+        const used = computeWarehouseUsedSlots(curr.items);
+        if (used + count > cap) {
+          return { ok: false, reason: '丰饶物产库空间不足，无法收回餐台食物' };
+        }
+        const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
+        if (onMenu - count <= 0) delete nextMenu[itemId];
+        else nextMenu[itemId] = onMenu - count;
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        nextItems[itemId] = (nextItems[itemId] ?? 0) + count;
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            tavernMenu: nextMenu,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
+          },
+        });
+        return { ok: true };
+      },
+
+      tickHomelandLivingEconomy: (deltaSeconds) => {
+        const state = get();
+        if (!state.hasHydrated || deltaSeconds <= 0) return;
+        const curr = normalizeGranaryState(state.granaryState);
+        const teaMult = isTeaBuffActive(curr) ? 1.5 : 1.0;
+        let granaryChanged = false;
+
+        // 1. 牧场动物生长与畜产积累
+        const pastureCap = computeHomelandPastureCapacity(state.buildings);
+        let nextAnimals = curr.pastureAnimals ?? [];
+        if (pastureCap > 0 && nextAnimals.length > 0) {
+          nextAnimals = nextAnimals.map((a) => {
+            const spDef = getLivestockSpeciesDef(a.speciesId);
+            if (!spDef) return a;
+            if (a.stage === 'juvenile') {
+              const inc = (deltaSeconds / Math.max(30, spDef.matureDurationSec)) * 100 * teaMult;
+              const nextG = Math.min(100, Number((a.growthProgress + inc).toFixed(2)));
+              granaryChanged = true;
+              if (nextG >= 100) {
+                return {
+                  ...a,
+                  name: a.name.replace(spDef.babyName, spDef.name),
+                  stage: 'adult' as const,
+                  growthProgress: 100,
+                };
+              }
+              return { ...a, growthProgress: nextG };
+            }
+            if (a.produceProgress < 100) {
+              const inc = (deltaSeconds / Math.max(30, spDef.produceDurationSec)) * 100 * teaMult;
+              const nextP = Math.min(100, Number((a.produceProgress + inc).toFixed(2)));
+              granaryChanged = true;
+              return { ...a, produceProgress: nextP };
+            }
+            return a;
+          });
+        }
+
+        // 2. 居民缓慢消耗餐馆食物与幸福度演化（专注潜行中绝不惩罚居民饥饿！）
+        const isInFocus =
+          state.focusSession.phase === 'takeoff' || state.focusSession.phase === 'cruise';
+        const citizens = state.citizens ?? [];
+        const tavernBuilt = hasBuiltTavern(state.buildings);
+        const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
+        let citizensChanged = false;
+        let departedNames: string[] = [];
+        let lowHappinessWarn: string | null = null;
+
+        const survivingCitizens: HomelandCitizen[] = [];
+        if (!isInFocus && citizens.length > 0) {
+          // 约每 90 秒在线时间触发 1 次进食周期（温和低压力，且永不离线清空）
+          const hungerDelta = (deltaSeconds / 90) * 100;
+          for (const c of citizens) {
+            let nextHunger = (c.hungerProgress ?? 0) + hungerDelta;
+            let nextHappiness = c.happiness ?? 80;
+            let nextLastMeal = c.lastMealName;
+
+            if (nextHunger >= 100) {
+              nextHunger -= 100;
+              // 挑选餐台上幸福度加成最高的食物享用 1 份
+              let bestDishId: WarehouseItemId | null = null;
+              let bestBoost = -1;
+              if (tavernBuilt) {
+                for (const [k, qty] of Object.entries(nextMenu)) {
+                  if ((qty ?? 0) <= 0) continue;
+                  const def = getWarehouseItemDef(k as WarehouseItemId);
+                  const boost = def?.happinessBoost ?? 0;
+                  if (boost > bestBoost) {
+                    bestBoost = boost;
+                    bestDishId = k as WarehouseItemId;
+                  }
+                }
+              }
+
+              if (bestDishId && bestBoost > 0) {
+                const rem = (nextMenu[bestDishId] ?? 0) - 1;
+                if (rem <= 0) delete nextMenu[bestDishId];
+                else nextMenu[bestDishId] = rem;
+                nextHappiness = Math.min(100, nextHappiness + bestBoost);
+                nextLastMeal = getWarehouseItemDef(bestDishId)?.name;
+                granaryChanged = true;
+              } else {
+                // 吃不到食物时缓慢降低幸福度（-4 / 周期）
+                nextHappiness = Math.max(0, nextHappiness - 4);
+                if (nextHappiness > 0 && nextHappiness <= 28 && !lowHappinessWarn) {
+                  lowHappinessWarn = `⚠️ 居民「${c.name}」很久没吃到美食，幸福度仅剩 ${nextHappiness}！请尽快在「暖灯小馆」补充食物。`;
+                }
+              }
+              citizensChanged = true;
+            } else {
+              citizensChanged = true;
+            }
+
+            if (nextHappiness <= 0) {
+              departedNames.push(c.name);
+              granaryChanged = true;
+            } else {
+              survivingCitizens.push({
+                ...c,
+                happiness: nextHappiness,
+                hungerProgress: Number(nextHunger.toFixed(1)),
+                lastMealName: nextLastMeal,
+              });
+            }
+          }
+        }
+
+        if (!granaryChanged && !citizensChanged) return;
+
+        const nextCompanionId =
+          citizensChanged &&
+          state.studyCompanionId &&
+          !survivingCitizens.some((c) => c.id === state.studyCompanionId)
+            ? (survivingCitizens[0]?.id ?? null)
+            : (state.studyCompanionId ?? null);
+
+        const nextSelectedIds = citizensChanged
+          ? state.selectedCitizenIds.filter((id) =>
+              survivingCitizens.some((c) => c.id === id),
+            )
+          : state.selectedCitizenIds;
+
+        set({
+          ...(granaryChanged
+            ? {
+                granaryState: {
+                  ...curr,
+                  tavernMenu: nextMenu,
+                  pastureAnimals: nextAnimals,
+                  departedCitizensCount:
+                    (curr.departedCitizensCount ?? 0) + departedNames.length,
+                },
+              }
+            : {}),
+          ...(citizensChanged
+            ? {
+                citizens: survivingCitizens,
+                studyCompanionId: nextCompanionId,
+                selectedCitizenIds: nextSelectedIds,
+              }
+            : {}),
+          ...(departedNames.length > 0
+            ? {
+                lastBuildFeedback:
+                  survivingCitizens.length === 0
+                    ? `💔 居民「${departedNames.join('、')}」因幸福度归零离开了主城！别担心，点击底部「点亮港灯免费召唤新拓荒者」即可重新迎回伙伴。`
+                    : `💔 居民「${departedNames.join('、')}」因长期吃不到食物、幸福度归零离开了主城！请尽快在「暖灯小馆」补充美食。`,
+              }
+            : lowHappinessWarn
+              ? { lastBuildFeedback: lowHappinessWarn }
+              : {}),
+        });
+      },
+
+      recallPioneerAtHarbor: () => {
+        const state = get();
+        if ((state.citizens ?? []).length > 0) {
+          return { ok: false, reason: '主岛已有居民，如需招募更多伙伴请建造「拓荒驿馆」！' };
+        }
+        const nowIso = new Date().toISOString();
+        const newcomer: HomelandCitizen = {
+          id: generateUUID(),
+          name: 'Pammy',
+          role: '见习新民',
+          outfit: 'scholar',
+          profession: 'novice',
+          professionTier: 1,
+          homeX: -48,
+          homeY: -44,
+          exp: 0,
+          affinity: 0,
+          focusSecondsTogether: 0,
+          focusSessionsTogether: 0,
+          happiness: 78,
+          hungerProgress: 0,
+          createdAt: nowIso,
+        };
+        set({
+          citizens: [newcomer],
+          studyCompanionId: newcomer.id,
+          lastBuildFeedback:
+            '🔔 港湾灯塔重新亮起！拓荒伙伴「Pammy」听见呼唤免费归来，记得尽快建造「暖灯小馆」并备好热腾腾的料理哦！',
+        });
+        return { ok: true };
       },
 
       packFleetRations: () => {
         const state = get();
         if (!hasBuiltGranary(state.buildings)) {
-          return { ok: false, reason: '请先在主岛建成「星麦谷仓」再制作远航干粮！' };
+          return { ok: false, reason: '请先在主岛建成「丰饶物产库」再制作远航干粮！' };
         }
-        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const curr = normalizeGranaryState(state.granaryState);
         if (curr.fleetRationStacks >= 2) {
           return { ok: false, reason: '本次航程的远航干粮已备齐上限（2 份 / +50% 星尘收益）！' };
         }
-        const cost = 30;
-        if (curr.storedGrain < cost) {
-          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        const cost = 6;
+        const wheatOwned = curr.items?.crop_star_wheat ?? 0;
+        if (wheatOwned < cost) {
+          return { ok: false, reason: `金黄星麦不足（需 ${cost} 束，当前 ${wheatOwned} 束）` };
         }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (wheatOwned - cost <= 0) delete nextItems.crop_star_wheat;
+        else nextItems.crop_star_wheat = wheatOwned - cost;
         const nextStacks = curr.fleetRationStacks + 1;
         set({
           granaryState: {
             ...curr,
-            storedGrain: curr.storedGrain - cost,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
             fleetRationStacks: nextStacks,
           },
-          lastBuildFeedback: `⛵ 已为探索者帆船备好第 ${nextStacks}/2 份远航干粮（返航灵感星尘 +${nextStacks * 25}%）！`,
+          lastBuildFeedback: `⛵ 已消耗 ${cost} 束星麦为帆船备好第 ${nextStacks}/2 份远航干粮（返航星尘 +${nextStacks * 25}%）！`,
         });
         return { ok: true };
       },
@@ -5052,13 +6098,17 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       brewArtisanTea: () => {
         const state = get();
         if (!hasBuiltGranary(state.buildings)) {
-          return { ok: false, reason: '请先建成「星麦谷仓」再冲泡工匠热茶！' };
+          return { ok: false, reason: '请先建成「丰饶物产库」再冲泡工匠热茶！' };
         }
-        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
-        const cost = 20;
-        if (curr.storedGrain < cost) {
-          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        const curr = normalizeGranaryState(state.granaryState);
+        const cost = 4;
+        const wheatOwned = curr.items?.crop_star_wheat ?? 0;
+        if (wheatOwned < cost) {
+          return { ok: false, reason: `金黄星麦不足（需 ${cost} 束，当前 ${wheatOwned} 束）` };
         }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (wheatOwned - cost <= 0) delete nextItems.crop_star_wheat;
+        else nextItems.crop_star_wheat = wheatOwned - cost;
         const baseMs = Math.max(
           Date.now(),
           curr.teaBuffExpiresAt ? new Date(curr.teaBuffExpiresAt).getTime() : 0,
@@ -5067,10 +6117,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         set({
           granaryState: {
             ...curr,
-            storedGrain: curr.storedGrain - cost,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
             teaBuffExpiresAt: expiresIso,
           },
-          lastBuildFeedback: '🍵 全岛飘起星麦热茶香！接下来 10 分钟所有居民建造与农田照料效率 +50%！',
+          lastBuildFeedback: '🍵 全岛飘起星麦热茶香！接下来 10 分钟建造、农田生长与牧场产出效率 +50%！',
         });
         return { ok: true };
       },
@@ -5078,17 +6129,22 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       craftBattleRations: () => {
         const state = get();
         if (!hasBuiltGranary(state.buildings)) {
-          return { ok: false, reason: '请先建成「星麦谷仓」再储备战备军粮！' };
+          return { ok: false, reason: '请先建成「丰饶物产库」再储备战备军粮！' };
         }
-        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
-        const cost = 40;
-        if (curr.storedGrain < cost) {
-          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        const curr = normalizeGranaryState(state.granaryState);
+        const cost = 8;
+        const wheatOwned = curr.items?.crop_star_wheat ?? 0;
+        if (wheatOwned < cost) {
+          return { ok: false, reason: `金黄星麦不足（需 ${cost} 束，当前 ${wheatOwned} 束）` };
         }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (wheatOwned - cost <= 0) delete nextItems.crop_star_wheat;
+        else nextItems.crop_star_wheat = wheatOwned - cost;
         set({
           granaryState: {
             ...curr,
-            storedGrain: curr.storedGrain - cost,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
             battleRations: curr.battleRations + 1,
           },
           lastBuildFeedback: `🛡️ 已烘焙储备 1 份战备军粮（现有 ${curr.battleRations + 1} 份，将在三期黑曜守城战中支援卫士与学者）！`,
@@ -5099,30 +6155,36 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       hostHarvestTeaParty: () => {
         const state = get();
         if (!hasBuiltGranary(state.buildings)) {
-          return { ok: false, reason: '请先建成「星麦谷仓」再举办丰收茶会！' };
+          return { ok: false, reason: '请先建成「丰饶物产库」再举办丰收茶会！' };
         }
-        const curr = state.granaryState ?? DEFAULT_GRANARY_STATE;
+        const curr = normalizeGranaryState(state.granaryState);
         const todayStr = getLocalDateString();
         if (curr.lastTeaPartyDate === todayStr) {
           return { ok: false, reason: '今天已经举办过主岛丰收茶会啦，明天再来共享星麦点心吧！' };
         }
-        const cost = 60;
-        if (curr.storedGrain < cost) {
-          return { ok: false, reason: `谷仓存粮不足（需 ${cost} 粮，当前 ${curr.storedGrain} 粮）` };
+        const cost = 10;
+        const wheatOwned = curr.items?.crop_star_wheat ?? 0;
+        if (wheatOwned < cost) {
+          return { ok: false, reason: `金黄星麦不足（需 ${cost} 束，当前 ${wheatOwned} 束）` };
         }
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        if (wheatOwned - cost <= 0) delete nextItems.crop_star_wheat;
+        else nextItems.crop_star_wheat = wheatOwned - cost;
         const citizens = state.citizens ?? [];
         set({
           granaryState: {
             ...curr,
-            storedGrain: curr.storedGrain - cost,
+            items: nextItems,
+            storedGrain: computeWarehouseUsedSlots(nextItems),
             lastTeaPartyDate: todayStr,
           },
           citizens: citizens.map((c) => ({
             ...c,
             exp: (c.exp ?? 0) + 15,
             affinity: (c.affinity ?? 0) + 8,
+            happiness: Math.min(100, (c.happiness ?? 80) + 25),
           })),
-          lastBuildFeedback: `🎉 主岛丰收茶会圆满举行！全部 ${citizens.length} 位居民获得 +15 EXP 与 +8 亲密值！`,
+          lastBuildFeedback: `🎉 主岛丰收茶会圆满举行！全部 ${citizens.length} 位居民获得 +15 EXP · +8 亲密 · +25 幸福度！`,
         });
         return { ok: true };
       },
@@ -5449,7 +6511,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           let changed = false;
           const nextBuildings = latest.buildings.map((b) => {
             if (b.isDeleted || b.locationId !== 'homeland') return b;
-            if (!isFarmlandBuilding(b) || !isBuildingCompleted(b)) return b;
+            // 仅对已播种的农田进行专注催熟（未播种不会生长）
+            if (!isFarmlandBuilding(b) || !isBuildingCompleted(b) || !b.plantedCropId) return b;
             const prev = b.cropGrowth ?? 0;
             if (prev >= 100) return b;
             const next = Math.min(100, prev + growthGain);
@@ -5459,8 +6522,39 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             changed = true;
             return { ...b, cropGrowth: next, updatedAt: nowIso };
           });
-          if (changed) {
-            set({ buildings: nextBuildings });
+
+          // 同步推进星辉牧场动物成长与畜产积累
+          const currGranary = normalizeGranaryState(latest.granaryState);
+          let pastureChanged = false;
+          const nextAnimals = (currGranary.pastureAnimals ?? []).map((a) => {
+            const spDef = getLivestockSpeciesDef(a.speciesId);
+            if (!spDef) return a;
+            if (a.stage === 'juvenile') {
+              pastureChanged = true;
+              const nextG = Math.min(100, a.growthProgress + growthGain);
+              return nextG >= 100
+                ? {
+                    ...a,
+                    name: a.name.replace(spDef.babyName, spDef.name),
+                    stage: 'adult' as const,
+                    growthProgress: 100,
+                  }
+                : { ...a, growthProgress: nextG };
+            }
+            if (a.produceProgress < 100) {
+              pastureChanged = true;
+              return { ...a, produceProgress: Math.min(100, a.produceProgress + growthGain) };
+            }
+            return a;
+          });
+
+          if (changed || pastureChanged) {
+            set({
+              ...(changed ? { buildings: nextBuildings } : {}),
+              ...(pastureChanged
+                ? { granaryState: { ...currGranary, pastureAnimals: nextAnimals } }
+                : {}),
+            });
           }
           return ripenedNow;
         };
@@ -6307,14 +7401,18 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           snapshot.buildings,
           snapshot.userId,
         );
+        const normalizedGranary = normalizeGranaryState(snapshot.granaryState);
         const rawCitizens = snapshot.citizens ?? [];
+        const hasDepartedHistory = (normalizedGranary.departedCitizensCount ?? 0) > 0;
         const ensuredCitizens =
-          rawCitizens.length > 0 ? rawCitizens : [createStarterCitizenPammy()];
+          rawCitizens.length > 0 || hasDepartedHistory
+            ? rawCitizens
+            : [createStarterCitizenPammy()];
         const ensuredCompanionId =
           snapshot.studyCompanionId &&
           ensuredCitizens.some((c) => c.id === snapshot.studyCompanionId)
             ? snapshot.studyCompanionId
-            : rawCitizens.length === 0
+            : rawCitizens.length === 0 && ensuredCitizens.length > 0
               ? ensuredCitizens[0]!.id
               : null;
 
@@ -6326,7 +7424,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           clearedContinents: snapshot.clearedContinents ?? [],
           citizens: ensuredCitizens,
           studyCompanionId: ensuredCompanionId,
-          granaryState: snapshot.granaryState ?? DEFAULT_GRANARY_STATE,
+          granaryState: normalizedGranary,
           museumWings: snapshot.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits:
             snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
@@ -6401,7 +7499,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             persisted.studyCompanionId !== undefined
               ? persisted.studyCompanionId
               : (currentState.studyCompanionId ?? null),
-          granaryState: persisted.granaryState ?? currentState.granaryState ?? DEFAULT_GRANARY_STATE,
+          granaryState: normalizeGranaryState(
+            persisted.granaryState ?? currentState.granaryState,
+          ),
           museumWings: persisted.museumWings ?? currentState.museumWings ?? DEFAULT_MUSEUM_WINGS,
           museumExhibits: persisted.museumExhibits ?? currentState.museumExhibits ?? [],
           timeCapsules: persisted.timeCapsules ?? currentState.timeCapsules ?? [],
@@ -6427,15 +7527,18 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         state?.setHasHydrated(true);
         state?.tickHabitLifecycle();
         if (state) {
-          // 为既有存档自动补齐预生成的「星海船坞」与「悬赏公会」核心建筑，并检查已通关大陆纪念碑
+          // 为既有存档自动补齐预生成核心建筑，并在从未有居民离开的历史存档中补齐初始伴读 Pammy
           const patchedBuildings = ensurePrebuiltCoreBuildings(state.buildings, state.userId);
           const currentCitizens = state.citizens ?? [];
-          if (patchedBuildings !== state.buildings || currentCitizens.length === 0) {
-            const ensuredCitizens =
-              currentCitizens.length > 0 ? currentCitizens : [createStarterCitizenPammy()];
+          const hasDepartedHistory = (state.granaryState?.departedCitizensCount ?? 0) > 0;
+          const shouldInjectPammy = currentCitizens.length === 0 && !hasDepartedHistory;
+          if (patchedBuildings !== state.buildings || shouldInjectPammy) {
+            const ensuredCitizens = shouldInjectPammy
+              ? [createStarterCitizenPammy()]
+              : currentCitizens;
             useMockWorldStore.setState({
               ...(patchedBuildings !== state.buildings ? { buildings: patchedBuildings } : {}),
-              ...(currentCitizens.length === 0
+              ...(shouldInjectPammy
                 ? {
                     citizens: ensuredCitizens,
                     studyCompanionId: state.studyCompanionId ?? ensuredCitizens[0]!.id,

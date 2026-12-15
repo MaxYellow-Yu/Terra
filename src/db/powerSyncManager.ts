@@ -34,6 +34,7 @@ import type {
   TimeCapsuleLetter,
   UnlockedBlueprint,
   VitalityStatus,
+  WarehouseItemId,
   WorldNode,
   WorldNodeType,
   WorldSnapshot,
@@ -239,6 +240,8 @@ interface ExtraSyncEnvelope {
         readonly projectTotalStages?: number;
         readonly projectStageFunded?: boolean;
         readonly cropGrowth?: number;
+        readonly plantedCropId?: WarehouseItemId | null;
+        readonly autoReplant?: boolean;
         readonly totalHarvests?: number;
         readonly customInscription?: string;
         readonly monumentContinentId?: string;
@@ -265,6 +268,16 @@ interface ExtraSyncEnvelope {
         readonly completedSubtaskNodeIds?: readonly string[];
         readonly customSubtasks?: readonly BountyCustomSubtask[];
         readonly scheduledDates?: readonly string[];
+        readonly rolledOverFromDates?: readonly string[];
+      }
+    >
+  >;
+  readonly nodeScheduleExtras?: Readonly<
+    Record<
+      string,
+      {
+        readonly scheduledDates?: readonly string[];
+        readonly rolledOverFromDates?: readonly string[];
       }
     >
   >;
@@ -280,6 +293,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       readonly projectTotalStages?: number;
       readonly projectStageFunded?: boolean;
       readonly cropGrowth?: number;
+      readonly plantedCropId?: WarehouseItemId | null;
+      readonly autoReplant?: boolean;
       readonly totalHarvests?: number;
       readonly customInscription?: string;
       readonly monumentContinentId?: string;
@@ -293,6 +308,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       typeof b.projectTotalStages === 'number' ||
       typeof b.projectStageFunded === 'boolean' ||
       typeof b.cropGrowth === 'number' ||
+      b.plantedCropId !== undefined ||
+      typeof b.autoReplant === 'boolean' ||
       typeof b.totalHarvests === 'number' ||
       b.customInscription ||
       b.monumentContinentId
@@ -304,6 +321,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
         projectTotalStages: b.projectTotalStages,
         projectStageFunded: b.projectStageFunded,
         cropGrowth: b.cropGrowth,
+        plantedCropId: b.plantedCropId,
+        autoReplant: b.autoReplant,
         totalHarvests: b.totalHarvests,
         customInscription: b.customInscription,
         monumentContinentId: b.monumentContinentId,
@@ -335,6 +354,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       readonly completedSubtaskNodeIds?: readonly string[];
       readonly customSubtasks?: readonly BountyCustomSubtask[];
       readonly scheduledDates?: readonly string[];
+      readonly rolledOverFromDates?: readonly string[];
     }
   > = {};
   for (const bo of snapshot.bounties) {
@@ -345,7 +365,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       (bo.targetNodeIds && bo.targetNodeIds.length > 0) ||
       (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0) ||
       (bo.customSubtasks && bo.customSubtasks.length > 0) ||
-      (bo.scheduledDates && bo.scheduledDates.length > 0)
+      (bo.scheduledDates && bo.scheduledDates.length > 0) ||
+      (bo.rolledOverFromDates && bo.rolledOverFromDates.length > 0)
     ) {
       bountyExtras[bo.id] = {
         bountyKind: bo.bountyKind,
@@ -355,6 +376,25 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
         completedSubtaskNodeIds: bo.completedSubtaskNodeIds,
         customSubtasks: bo.customSubtasks,
         scheduledDates: bo.scheduledDates,
+        rolledOverFromDates: bo.rolledOverFromDates,
+      };
+    }
+  }
+  const nodeScheduleExtras: Record<
+    string,
+    {
+      readonly scheduledDates?: readonly string[];
+      readonly rolledOverFromDates?: readonly string[];
+    }
+  > = {};
+  for (const nd of snapshot.nodes) {
+    if (
+      (nd.scheduledDates && nd.scheduledDates.length > 0) ||
+      (nd.rolledOverFromDates && nd.rolledOverFromDates.length > 0)
+    ) {
+      nodeScheduleExtras[nd.id] = {
+        scheduledDates: nd.scheduledDates,
+        rolledOverFromDates: nd.rolledOverFromDates,
       };
     }
   }
@@ -381,6 +421,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     buildingExtras,
     linkExtras,
     bountyExtras,
+    nodeScheduleExtras,
   };
 }
 
@@ -920,7 +961,16 @@ function assembleSnapshotFromTables(
     continents: continents.length > 0 ? continents : fallback.continents,
     chapters,
     ruins,
-    nodes,
+    nodes: nodes.map((nd) => {
+      const extra = extraEnvelope?.nodeScheduleExtras?.[nd.id];
+      return extra
+        ? {
+            ...nd,
+            scheduledDates: extra.scheduledDates,
+            rolledOverFromDates: extra.rolledOverFromDates,
+          }
+        : nd;
+    }),
     obelisks,
     buildings: buildings.map((b) => {
       const extra = extraEnvelope?.buildingExtras?.[b.id];
@@ -933,6 +983,8 @@ function assembleSnapshotFromTables(
             projectTotalStages: extra.projectTotalStages,
             projectStageFunded: extra.projectStageFunded,
             cropGrowth: extra.cropGrowth,
+            plantedCropId: extra.plantedCropId,
+            autoReplant: extra.autoReplant,
             totalHarvests: extra.totalHarvests,
             customInscription: extra.customInscription,
             monumentContinentId: extra.monumentContinentId,
@@ -957,6 +1009,7 @@ function assembleSnapshotFromTables(
             completedSubtaskNodeIds: extra.completedSubtaskNodeIds,
             customSubtasks: extra.customSubtasks,
             scheduledDates: extra.scheduledDates,
+            rolledOverFromDates: extra.rolledOverFromDates,
           }
         : bo;
     }),

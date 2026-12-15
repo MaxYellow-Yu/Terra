@@ -14,12 +14,14 @@ import {
   FileText,
   Flame,
   Gift,
+  History,
   Layers,
   MapPin,
   ScrollText,
   Sparkles,
   X,
 } from 'lucide-react';
+import { formatResourceCostShort } from '@/db/buildingCatalog';
 import { getLocalDateString } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
@@ -81,6 +83,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
   const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
   const completeAndClaimBounty = useWorldStore((s) => s.completeAndClaimBounty);
+  const completeScheduledNode = useWorldStore((s) => s.completeScheduledNode);
   const claimBountyLoot = useWorldStore((s) => s.claimBountyLoot);
   const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
   const openBountyPlanner = useWorldStore((s) => s.openBountyPlanner);
@@ -89,7 +92,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const [scopeMode, setScopeMode] = useState<'day' | 'all'>('day');
   const [selectedDateYmd, setSelectedDateYmd] = useState<string>(todayYmd);
   const [filter, setFilter] = useState<'active' | 'urgent' | 'completed'>('active');
-  const [kindFilter, setKindFilter] = useState<'all' | BountyKind>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'world_node' | BountyKind>('all');
 
   // 每次打开赏金界面默认切回「当日安排的赏金任务」
   useEffect(() => {
@@ -132,7 +135,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
     return sortBountiesByUrgency(validBounties);
   }, [bounties, activeContinentIds, activeNodeIds, activeChapterIds]);
 
-  // 汇总每个日期的待办赏金数量（用于快速日期胶囊展示）
+  // 汇总每个日期的待办赏金 + 待点亮排期节点数量（用于快速日期胶囊展示）
   const scheduledActiveCountByDate = useMemo(() => {
     const map = new Map<string, number>();
     for (const item of sorted) {
@@ -141,8 +144,19 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
         map.set(d, (map.get(d) ?? 0) + 1);
       }
     }
+    for (const node of activeNodes) {
+      if (node.status === 'lit') continue;
+      for (const d of node.scheduledDates ?? []) {
+        map.set(d, (map.get(d) ?? 0) + 1);
+      }
+    }
     return map;
-  }, [sorted]);
+  }, [sorted, activeNodes]);
+
+  const scheduledNodesAll = useMemo(
+    () => activeNodes.filter((n) => Boolean(n.scheduledDates && n.scheduledDates.length > 0)),
+    [activeNodes],
+  );
 
   // 快捷日期胶囊：今日、明日、后天 + 后续已有排期的最近 5 个日期
   const quickDateChips = useMemo(() => {
@@ -163,22 +177,44 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
       ? sorted.filter((item) => item.bounty.scheduledDates?.includes(selectedDateYmd))
       : sorted;
 
+  const scopedNodes =
+    scopeMode === 'day'
+      ? scheduledNodesAll.filter((n) => n.scheduledDates?.includes(selectedDateYmd))
+      : scheduledNodesAll;
+
   const activeList = scopedSorted.filter((item) => item.bounty.status === 'active');
   const urgentList = activeList.filter((item) => item.isUrgent);
   const completedList = scopedSorted.filter((item) => item.bounty.status === 'completed');
 
-  const todayActiveCount = scheduledActiveCountByDate.get(todayYmd) ?? 0;
-  const allActiveCount = sorted.filter((item) => item.bounty.status === 'active').length;
+  const activeNodeTasks = scopedNodes.filter((n) => n.status !== 'lit');
+  const completedNodeTasks = scopedNodes.filter((n) => n.status === 'lit');
 
-  const visibleItems = (
-    filter === 'urgent'
-      ? urgentList
-      : filter === 'completed'
-        ? completedList
-        : activeList
-  ).filter(
-    (item) => kindFilter === 'all' || getEffectiveBountyKind(item.bounty) === kindFilter,
-  );
+  const todayActiveCount = scheduledActiveCountByDate.get(todayYmd) ?? 0;
+  const allActiveCount =
+    sorted.filter((item) => item.bounty.status === 'active').length +
+    scheduledNodesAll.filter((n) => n.status !== 'lit').length;
+
+  const visibleItems =
+    kindFilter === 'world_node'
+      ? []
+      : (
+          filter === 'urgent'
+            ? urgentList
+            : filter === 'completed'
+              ? completedList
+              : activeList
+        ).filter(
+          (item) => kindFilter === 'all' || getEffectiveBountyKind(item.bounty) === kindFilter,
+        );
+
+  const visibleNodes =
+    kindFilter !== 'all' && kindFilter !== 'world_node'
+      ? []
+      : filter === 'urgent'
+        ? activeNodeTasks.filter((n) => (n.rolledOverFromDates?.length ?? 0) > 0)
+        : filter === 'completed'
+          ? completedNodeTasks
+          : activeNodeTasks;
 
   const resolveContext = (bountyId: string) => {
     const bounty = bounties.find((b) => b.id === bountyId);
@@ -219,15 +255,15 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
         {/* 顶栏 */}
         <header className="flex items-center justify-between gap-2 border-b border-[#F4EFE6]/12 px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]">
-              <ScrollText className="h-4.5 w-4.5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#38BDF8]">
+              <CalendarDays className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold tracking-wide text-white">
-                赏金任务总览
+                星历日程总览
               </h2>
               <p className="truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
-                聚合章节作业、通用作业与复习/学习/预习计划 · 严格按紧急日期升序排列
+                聚合每日排期、城邦/灯塔/奇观与赏金任务 · 当日未完成次日自动顺延并高亮
               </p>
             </div>
           </div>
@@ -291,7 +327,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 >
                   {selectedDateYmd === todayYmd
                     ? `今日 ${todayActiveCount}`
-                    : activeList.length}
+                    : activeList.length + activeNodeTasks.length}
                 </span>
               </button>
               <button
@@ -304,7 +340,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 }`}
               >
                 <ScrollText className="h-3.5 w-3.5" />
-                <span>全部赏金任务</span>
+                <span>全部任务</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
                     scopeMode === 'all'
@@ -410,10 +446,11 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
             >
               <span className="flex items-center gap-1 text-[10.5px] font-medium text-red-200/85">
                 <AlertTriangle className="h-3 w-3 text-red-400" />
-                紧急任务
+                紧急 / 顺延
               </span>
               <span className="mt-0.5 font-mono text-lg font-bold text-red-300">
-                {urgentList.length}
+                {urgentList.length +
+                  activeNodeTasks.filter((n) => (n.rolledOverFromDates?.length ?? 0) > 0).length}
               </span>
             </button>
 
@@ -431,7 +468,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 {scopeMode === 'day' ? '当日待办' : '全部待办'}
               </span>
               <span className="mt-0.5 font-mono text-lg font-bold text-[#FEF3C7]">
-                {activeList.length}
+                {activeList.length + activeNodeTasks.length}
               </span>
             </button>
 
@@ -449,7 +486,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 已完成
               </span>
               <span className="mt-0.5 font-mono text-lg font-bold text-emerald-300">
-                {completedList.length}
+                {completedList.length + completedNodeTasks.length}
               </span>
             </button>
           </div>
@@ -458,6 +495,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
             {(
               [
                 { id: 'all', label: '全部类型' },
+                { id: 'world_node', label: '城邦 · 灯塔 · 奇观' },
                 { id: 'chapter_homework', label: '章节作业' },
                 { id: 'general_homework', label: '通用作业' },
                 { id: 'study_plan', label: '复习 / 学习 / 预习' },
@@ -479,20 +517,20 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
           </div>
         </div>
 
-        {/* 赏金列表（严格按紧急日期升序） */}
+        {/* 日程任务列表（城邦/灯塔/奇观 + 赏金，自动顺延项采用特殊紫红高亮底色） */}
         <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-5">
-          {visibleItems.length === 0 ? (
+          {visibleItems.length === 0 && visibleNodes.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[#F4EFE6]/16 bg-[#0F1729]/60 px-4 py-10 text-center text-xs text-[#94A3B8]">
               {scopeMode === 'day' ? (
                 <div className="space-y-3">
                   <div>
                     {formatYmdFriendlyHeader(selectedDateYmd, todayYmd)} 暂未安排
                     {filter === 'urgent'
-                      ? '紧急'
+                      ? '紧急或顺延'
                       : filter === 'completed'
                         ? '已完成'
                         : '待办'}
-                    赏金任务。
+                    日程任务。
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
@@ -512,25 +550,155 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                       className="inline-flex items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/16 px-3 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/28"
                     >
                       <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
-                      查看全部赏金任务 ({allActiveCount})
+                      查看全部任务 ({allActiveCount})
                     </button>
                   </div>
                 </div>
               ) : filter === 'urgent' ? (
-                '太棒了！当前没有任何已过紧急日期的紧急赏金任务。'
+                '太棒了！当前没有任何紧急或顺延待办任务。'
               ) : filter === 'completed' ? (
-                '暂无已完成的赏金任务。'
+                '暂无已完成的日程任务。'
               ) : (
-                '暂无待办赏金任务，可点击右上角「悬赏公会」发布新任务。'
+                '暂无待办任务，可前往「星历日程司」排期城邦/灯塔/奇观，或去「悬赏公会」发布新赏金。'
               )}
             </div>
           ) : (
-            visibleItems.map((entry) => {
+            <>
+              {/* 1. 排期中的城邦 / 灯塔 / 奇观节点卡片 */}
+              {visibleNodes.map((node) => {
+                const isLit = node.status === 'lit';
+                const isRolledOver = !isLit && (node.rolledOverFromDates?.length ?? 0) > 0;
+                const continent = activeContinents.find((c) => c.id === node.continentId) ?? null;
+                const rewardStardust = node.nodeType === 'wonder' ? 32 : 18;
+                return (
+                  <article
+                    key={`node-${node.id}`}
+                    className={`rounded-2xl border p-3.5 transition ${
+                      isRolledOver
+                        ? 'border-fuchsia-400/60 bg-gradient-to-r from-fuchsia-950/65 via-[#2a1236]/94 to-[#16122c]/92 shadow-[0_0_24px_rgba(217,70,239,0.2)]'
+                        : isLit
+                          ? 'border-[#F4EFE6]/10 bg-[#0F1729]/60 opacity-80'
+                          : 'border-[#38BDF8]/30 bg-[#0E1A30]/90 hover:border-[#38BDF8]/55'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isRolledOver && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/60 bg-fuchsia-500/28 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100">
+                              <History className="h-2.5 w-2.5" />
+                              顺延自 {formatYmdShortLabel(node.rolledOverFromDates![0]!, todayYmd)}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/18 px-2 py-0.5 text-[10px] font-semibold text-[#BAE6FD]">
+                            <Castle className="h-2.5 w-2.5" />
+                            {NODE_TYPE_LABELS[node.nodeType]}探索
+                          </span>
+                          {continent && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] text-[#94A3B8]">
+                              <Compass className="h-3 w-3 text-[#38BDF8]" />
+                              {continent.name}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3
+                          className={`mt-1.5 text-sm font-bold leading-snug ${
+                            isLit ? 'text-[#94A3B8] line-through' : 'text-white'
+                          }`}
+                        >
+                          {node.title}
+                        </h3>
+                        {node.description && (
+                          <p className="mt-0.5 text-[11px] text-[#94A3B8]">{node.description}</p>
+                        )}
+                      </div>
+
+                      <div
+                        className={`shrink-0 rounded-xl border px-2.5 py-1 text-[10.5px] font-semibold ${
+                          isLit
+                            ? 'border-emerald-400/35 bg-emerald-500/14 text-emerald-300'
+                            : 'border-[#F59E0B]/35 bg-[#F59E0B]/14 text-[#FDE68A]'
+                        }`}
+                      >
+                        {isLit ? '已点亮' : `点亮奖励 +${rewardStardust} 星尘`}
+                      </div>
+                    </div>
+
+                    {node.scheduledDates && node.scheduledDates.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
+                        <span className="inline-flex items-center gap-1 text-[#7DD3FC]">
+                          <CalendarDays className="h-3 w-3" />
+                          排期：
+                        </span>
+                        {node.scheduledDates.map((d) => (
+                          <span
+                            key={d}
+                            className={`rounded-md px-1.5 py-0.5 font-mono font-medium ${
+                              d === todayYmd
+                                ? 'bg-[#38BDF8]/25 text-[#E0F2FE]'
+                                : 'bg-[#F59E0B]/16 text-[#FDE68A]'
+                            }`}
+                          >
+                            {formatYmdShortLabel(d, todayYmd)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F4EFE6]/10 pt-2.5 text-[11px]">
+                      <span className="text-[10.5px] text-[#94A3B8]">
+                        完成后将点亮该{NODE_TYPE_LABELS[node.nodeType]}并领取点亮奖励
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            enterContinent(node.continentId);
+                            selectNode(node.id);
+                            requestCameraFlyTo(node.x, node.y, { zoom: 1.05 });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-2.5 py-1 text-[11px] font-medium text-[#E2E8F0] transition hover:bg-[#F4EFE6]/14 hover:text-white"
+                        >
+                          <MapPin className="h-3 w-3 text-[#38BDF8]" />
+                          定位
+                        </button>
+                        {!isLit && (
+                          <button
+                            type="button"
+                            onClick={() => completeScheduledNode(node.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-[#070B16] transition hover:bg-emerald-300"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            完成并点亮
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            startFocusSession(node.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#F59E0B] px-2.5 py-1 text-[11px] font-semibold text-[#070B16] transition hover:bg-[#FBBF24]"
+                        >
+                          <Flame className="h-3 w-3" />
+                          专注探索
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+
+              {/* 2. 赏金任务卡片 */}
+              {visibleItems.map((entry) => {
               const { bounty, difficulty, isUrgent, isOverdue } = entry;
               const kind = getEffectiveBountyKind(bounty);
               const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
               const { continent, chapter, cityNode } = resolveContext(bounty.id);
               const isCompleted = bounty.status === 'completed';
+              const isRolledOver = !isCompleted && (bounty.rolledOverFromDates?.length ?? 0) > 0;
               const planProgress = getStudyPlanProgress(bounty, activeNodes);
               const allSubtasksDone =
                 planProgress.total > 0 && planProgress.done >= planProgress.total;
@@ -539,16 +707,24 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 <article
                   key={bounty.id}
                   className={`rounded-2xl border p-3.5 transition ${
-                    isUrgent
-                      ? 'border-red-400/45 bg-gradient-to-r from-red-950/48 via-[#181223]/92 to-[#101729]/90 shadow-[0_0_24px_rgba(239,68,68,0.16)]'
-                      : isCompleted
-                        ? 'border-[#F4EFE6]/10 bg-[#0F1729]/60 opacity-80'
-                        : 'border-[#F4EFE6]/14 bg-[#10182B]/85 hover:border-[#F59E0B]/35'
+                    isRolledOver
+                      ? 'border-fuchsia-400/60 bg-gradient-to-r from-fuchsia-950/65 via-[#2a1236]/94 to-[#16122c]/92 shadow-[0_0_24px_rgba(217,70,239,0.2)]'
+                      : isUrgent
+                        ? 'border-red-400/45 bg-gradient-to-r from-red-950/48 via-[#181223]/92 to-[#101729]/90 shadow-[0_0_24px_rgba(239,68,68,0.16)]'
+                        : isCompleted
+                          ? 'border-[#F4EFE6]/10 bg-[#0F1729]/60 opacity-80'
+                          : 'border-[#F4EFE6]/14 bg-[#10182B]/85 hover:border-[#F59E0B]/35'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {isRolledOver && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/60 bg-fuchsia-500/28 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100">
+                            <History className="h-2.5 w-2.5" />
+                            顺延自 {formatYmdShortLabel(bounty.rolledOverFromDates![0]!, todayYmd)}
+                          </span>
+                        )}
                         {isUrgent && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-red-400/55 bg-red-500/25 px-2 py-0.5 text-[10px] font-bold text-red-100">
                             <AlertTriangle className="h-2.5 w-2.5 text-red-300" />
@@ -786,8 +962,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                         <span className="font-mono">{entry.deadlineDateText}</span>
                       </span>
                       <span className="text-[10.5px] text-[#94A3B8]">
-                        奖励 +{bounty.rewardPreview?.aether ?? diffMeta.reward.aether} 以太 · +
-                        {bounty.rewardPreview?.stardust ?? diffMeta.reward.stardust} 星尘
+                        奖励 {formatResourceCostShort(bounty.rewardPreview ?? diffMeta.reward)}
                       </span>
                     </div>
 
@@ -867,7 +1042,8 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                   </div>
                 </article>
               );
-            })
+            })}
+            </>
           )}
         </div>
       </div>

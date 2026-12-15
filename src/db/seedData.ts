@@ -81,6 +81,8 @@ export function createStarterCitizenPammy(
     affinity: 0,
     focusSecondsTogether: 0,
     focusSessionsTogether: 0,
+    happiness: 82,
+    hungerProgress: 0,
     createdAt,
   };
 }
@@ -1068,11 +1070,16 @@ export function createSeedWorldSnapshot(): WorldSnapshot {
     studyCompanionId: DEMO_IDS.CITIZEN_PAMMY,
     granaryState: {
       storedGrain: 0,
+      items: {},
+      tavernMenu: {},
+      pastureAnimals: [],
+      unlockedAgroIds: [],
       fleetRationStacks: 0,
       teaBuffExpiresAt: null,
       battleRations: 0,
       lastTeaPartyDate: null,
       totalGrainHarvested: 0,
+      departedCitizensCount: 0,
     },
     museumWings: [...DEFAULT_MUSEUM_WINGS],
     museumExhibits: [...createSeedMuseumExhibits(nowIso)],

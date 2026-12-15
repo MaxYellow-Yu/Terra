@@ -16,3 +16,7 @@ export * from './HomelandRtsBar';
 export * from './PioneerAcademyPanel';
 export * from './GrandProjectPanel';
 export * from './GranaryPanel';
+export * from './MarketPanel';
+export * from './PasturePanel';
+export * from './KitchenPanel';
+export * from './TavernPanel';

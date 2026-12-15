@@ -22,6 +22,10 @@ export type BuildingFunctionKind =
   | 'citizen_hall'
   | 'pioneer_academy'
   | 'granary'
+  | 'pasture'
+  | 'market'
+  | 'kitchen'
+  | 'tavern'
   | 'grand_project'
   | 'monument';
 
@@ -87,8 +91,10 @@ export interface BuildingBlueprintDef {
   readonly grandProjectStages?: readonly GrandProjectStageDef[];
   /** 是否为可种植与收割的农田地块 */
   readonly isFarmland?: boolean;
-  /** 建成仓库后提供的初始存粮容量（每额外堆叠一层 +100 容量） */
+  /** 建成仓库后提供的初始物产总容量（每额外堆叠一层 +100 容量） */
   readonly granaryStorageBonus?: number;
+  /** 建成牧场后提供的牲畜驯养容量 */
+  readonly pastureCapacityBonus?: number;
 }
 
 const CIV_BEACON_BLUEPRINTS: readonly BuildingBlueprintDef[] = [
@@ -637,18 +643,75 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
   {
     moduleCode: 'wonder_granary',
     moduleType: 'wonder',
-    label: '星麦谷仓',
-    shortLabel: '星麦谷仓',
-    description: '【存粮仓库】农田收割的星麦必须建成星麦谷仓才可储存（谷仓建成前收割的粮食无法入仓）！可堆叠 1~4 层扩容，点击消耗存粮制作远航干粮、工匠热茶、战备军粮或举办丰收茶会。',
+    label: '丰饶物产库',
+    shortLabel: '物产库',
+    description: '【分类物产仓库】分类储存种子、作物、畜牧产物与高级料理！未建成物产库前，收割作物与收集畜产均无法入仓。可垂直堆叠至 4 层扩容，并支持制作干粮、热茶与军粮。',
     previewPath: '/assets/sprites/build-granary.png',
     cost: { aether: 28 },
     stackable: true,
     emitsLight: 'warm',
     visualScale: 1.32,
     functionalKind: 'granary',
-    functionBadge: '存粮仓库 · 干粮/热茶/军粮',
+    functionBadge: '物产仓库 · 种子/作物/畜产/料理',
     constructionDurationSec: 18,
     granaryStorageBonus: 120,
+  },
+  {
+    moduleCode: 'wonder_market',
+    moduleType: 'wonder',
+    label: '拓荒集市',
+    shortLabel: '拓荒集市',
+    description: '【农牧交易市场】用以太结晶购买各类作物种子（存入物产库）与幼年牲畜（直接送入牧场），亦可出售多余作物、畜牧产物与料理换取以太！',
+    previewPath: '/assets/sprites/build-market.png',
+    cost: { aether: 26 },
+    emitsLight: 'warm',
+    visualScale: 1.34,
+    functionalKind: 'market',
+    functionBadge: '种子与幼畜交易 · 出售物产',
+    constructionDurationSec: 16,
+  },
+  {
+    moduleCode: 'wonder_pasture',
+    moduleType: 'wonder',
+    label: '星辉牧场',
+    shortLabel: '星辉牧场',
+    description: '【畜牧驯养与繁殖】安置集市购入的幼年牲畜（每座可容纳 6 只），随时间与专注长大后定期产出蛋、奶、云绒、星露蜜与黑松露，成年同种成对还可繁殖新幼崽！',
+    previewPath: '/assets/sprites/build-pasture.png',
+    cost: { aether: 32 },
+    emitsLight: 'warm',
+    visualScale: 1.38,
+    functionalKind: 'pasture',
+    functionBadge: '驯养牲畜 · 收获畜产与繁殖',
+    constructionDurationSec: 18,
+    pastureCapacityBonus: 6,
+  },
+  {
+    moduleCode: 'wonder_kitchen',
+    moduleType: 'wonder',
+    label: '星火厨房',
+    shortLabel: '星火厨房',
+    description: '【高级料理工坊】将初级农田作物与畜牧产物烹调为金穗软包、蛋奶卷、蜂蜜松饼、松露盛宴等高阶美食并存入物产库，高级配方可经由远航或宝箱解锁！',
+    previewPath: '/assets/sprites/build-kitchen.png',
+    cost: { aether: 30, stardust: 10 },
+    emitsLight: 'warm',
+    visualScale: 1.32,
+    functionalKind: 'kitchen',
+    functionBadge: '料理合成 · 高阶食谱工坊',
+    constructionDurationSec: 18,
+  },
+  {
+    moduleCode: 'wonder_tavern',
+    moduleType: 'wonder',
+    label: '暖灯小馆',
+    shortLabel: '暖灯小馆',
+    description: '【居民餐馆与幸福中心】将物产库中的料理摆上餐台供居民享用！品尝高阶美食大幅提升居民幸福度；若长期吃不到食物幸福度将缓慢下降，归零后居民会离开主城。',
+    previewPath: '/assets/sprites/build-tavern.png',
+    cost: { aether: 34, stardust: 12 },
+    emitsLight: 'warm',
+    visualScale: 1.36,
+    functionalKind: 'tavern',
+    functionBadge: '居民餐馆 · 供餐与幸福度管理',
+    constructionDurationSec: 18,
   },
   {
     moduleCode: 'wonder_grand_clocktower',
@@ -745,13 +808,13 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     moduleType: 'wonder',
     label: '星历日程司',
     shortLabel: '日程司',
-    description: '【赏金多日排期中心】预生成核心建筑，可自由移动（不可拆除），用于将待办赏金任务多选安排至今日到截止日期之间的任意几天！',
+    description: '【全任务多日排期中心】预生成核心建筑，可自由移动（不可拆除），支持对赏金任务及任意城邦、灯塔、奇观进行多日排期；当日未完成自动顺延至次日！',
     previewPath: '/assets/sprites/build-bounty-planner.png',
     cost: {},
     emitsLight: 'warm',
     visualScale: 1.35,
     functionalKind: 'bounty_planner',
-    functionBadge: '赏金多日排期 · 日程总览',
+    functionBadge: '全任务多日排期 · 顺延总览',
     isPrebuiltCore: true,
   },
   {
@@ -840,9 +903,9 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
   {
     moduleCode: 'structure_star_wheat_field',
     moduleType: 'structure',
-    label: '星麦农田',
-    shortLabel: '星麦农田',
-    description: '【可耕作农田】建成后星麦随时间生长，每次专注结算更会以星光大幅催熟！拓荒农夫会自动前来照料与收割（需先建成「星麦谷仓」才可将收获粮食入仓保存）。',
+    label: '拓荒农田',
+    shortLabel: '拓荒农田',
+    description: '【可播种耕地】竣工后需从「拓荒集市」购买种子并点击农田播种（不播种不会生长）！播种后随时间与专注星光成熟，由居民或农夫收割存入「丰饶物产库」。',
     previewPath: '/assets/sprites/build-star-wheat-field.png',
     cost: { aether: 18 },
     emitsLight: 'warm',
@@ -1027,16 +1090,57 @@ export function isFarmlandBuilding(b: HomelandBuilding): boolean {
   return Boolean(getBlueprintDef(b.moduleCode)?.isFarmland);
 }
 
-/** 判断某块农田是否已竣工且星麦成熟待收割 */
+/** 判断某块农田是否已竣工且已播种、成熟待收割 */
 export function isFarmlandRipe(b: HomelandBuilding): boolean {
   if (b.isDeleted || b.locationId !== 'homeland') return false;
-  return isFarmlandBuilding(b) && isBuildingCompleted(b) && (b.cropGrowth ?? 0) >= 100;
+  return (
+    isFarmlandBuilding(b) &&
+    isBuildingCompleted(b) &&
+    Boolean(b.plantedCropId) &&
+    (b.cropGrowth ?? 0) >= 100
+  );
 }
 
-/** 判断某块农田是否已竣工且正在生长中（农夫可前来照料催熟） */
+/** 判断某块农田是否已竣工、已播种且正在生长中（未播种不会生长） */
 export function isFarmlandGrowing(b: HomelandBuilding): boolean {
   if (b.isDeleted || b.locationId !== 'homeland') return false;
-  return isFarmlandBuilding(b) && isBuildingCompleted(b) && (b.cropGrowth ?? 0) < 100;
+  return (
+    isFarmlandBuilding(b) &&
+    isBuildingCompleted(b) &&
+    Boolean(b.plantedCropId) &&
+    (b.cropGrowth ?? 0) < 100
+  );
+}
+
+/** 判断某块农田是否已竣工但尚未播种（休耕状态） */
+export function isFarmlandFallow(b: HomelandBuilding): boolean {
+  if (b.isDeleted || b.locationId !== 'homeland') return false;
+  return isFarmlandBuilding(b) && isBuildingCompleted(b) && !b.plantedCropId;
+}
+
+/** 计算主岛当前所有已竣工「星辉牧场」提供的总牲畜容纳上限 */
+export function computeHomelandPastureCapacity(buildings: readonly HomelandBuilding[]): number {
+  let cap = 0;
+  for (const b of buildings) {
+    if (b.isDeleted || b.locationId !== 'homeland') continue;
+    if (!isBuildingCompleted(b)) continue;
+    const def = getBlueprintDef(b.moduleCode);
+    if (def?.pastureCapacityBonus) {
+      cap += def.pastureCapacityBonus;
+    }
+  }
+  return cap;
+}
+
+/** 判断主岛是否已建成至少一座「暖灯小馆（餐馆）」 */
+export function hasBuiltTavern(buildings: readonly HomelandBuilding[]): boolean {
+  return buildings.some(
+    (b) =>
+      !b.isDeleted &&
+      b.locationId === 'homeland' &&
+      b.moduleCode === 'wonder_tavern' &&
+      isBuildingCompleted(b),
+  );
 }
 
 /** 计算主岛当前所有已竣工「星麦谷仓」提供的总存粮上限（未建成任何谷仓时严格为 0） */

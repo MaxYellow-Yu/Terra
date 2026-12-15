@@ -274,6 +274,10 @@ export interface WorldNode extends SyncMetadata {
   /** 累计专注时长（秒），仅用于作品成长沉淀展示，不作惩罚监控 */
   readonly totalFocusSeconds: number;
   readonly lastVisitedAt: ISODateString | null;
+  /** 在「星历日程司」安排执行的本地日期列表（YYYY-MM-DD，支持多选） */
+  readonly scheduledDates?: readonly string[];
+  /** 未在原排期日完成、自动顺延至次日/今日的原排期日期列表 */
+  readonly rolledOverFromDates?: readonly string[];
 }
 
 // ============================================================================
@@ -355,8 +359,12 @@ export interface HomelandBuilding extends SyncMetadata {
   readonly projectTotalStages?: number;
   /** 当前施工阶段是否已投入资源等待工匠敲建 */
   readonly projectStageFunded?: boolean;
-  /** 农田作物成熟度（0~100；仅农田建筑竣工后生效，100 为金黄可收割） */
+  /** 农田作物成熟度（0~100；仅农田建筑已播种后生效，100 为金黄可收割） */
   readonly cropGrowth?: number;
+  /** 农田当前已播下的作物 ID（未播种为 null/undefined，不播种不会生长！） */
+  readonly plantedCropId?: WarehouseItemId | null;
+  /** 收割后若仓库仍有同种种子，是否自动续种 */
+  readonly autoReplant?: boolean;
   /** 该地块累计成功收割次数 */
   readonly totalHarvests?: number;
 }
@@ -490,6 +498,8 @@ export interface CityBounty extends SyncMetadata {
   readonly customSubtasks?: readonly BountyCustomSubtask[];
   /** 在「星历日程司」安排执行的本地日期列表（YYYY-MM-DD，可多选，严格限定在今日至截止日含首尾） */
   readonly scheduledDates?: readonly string[];
+  /** 未在原排期日完成、自动顺延至次日/今日的原排期日期列表 */
+  readonly rolledOverFromDates?: readonly string[];
   readonly title: string;
   readonly description?: string;
   /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */
@@ -802,6 +812,12 @@ export interface HomelandCitizen {
   readonly focusSecondsTogether?: number;
   /** 与开拓者共同完成的专注次数 */
   readonly focusSessionsTogether?: number;
+  /** 居民幸福度（0~100，默认 80；在「暖灯小馆」吃到美食提升，长期吃不到食物会缓慢下降，归零后离开主城） */
+  readonly happiness?: number;
+  /** 距离上次进食的累计饥饿进度（0~100，满 100 时前往餐馆进食） */
+  readonly hungerProgress?: number;
+  /** 最近一次进食的菜肴名称 */
+  readonly lastMealName?: string;
   readonly createdAt: ISODateString;
 }
 
@@ -957,20 +973,86 @@ export interface ClearedContinentRecord {
   readonly completedBountyCount: number;
 }
 
-/** 星麦谷仓存粮与粮食加工/增益状态（未建成「星麦谷仓」前收割的粮食无法入仓） */
+/** 仓库物产分类：作物种子 / 农田作物 / 畜牧产物 / 料理佳肴 */
+export type WarehouseItemCategory = 'seed' | 'crop' | 'livestock_product' | 'dish';
+
+/** 可经由远航帆船或大陆宝箱解锁的农牧与食谱稀有大类 */
+export type AgroUnlockCategory = 'seed' | 'livestock' | 'recipe';
+
+/** 仓库物品统一编码（强类型枚举） */
+export type WarehouseItemId =
+  | 'seed_star_wheat'
+  | 'seed_frost_berry'
+  | 'seed_golden_corn'
+  | 'seed_luminous_shroom'
+  | 'seed_amethyst_grape'
+  | 'seed_sun_pumpkin'
+  | 'crop_star_wheat'
+  | 'crop_frost_berry'
+  | 'crop_golden_corn'
+  | 'crop_luminous_shroom'
+  | 'crop_amethyst_grape'
+  | 'crop_sun_pumpkin'
+  | 'prod_star_egg'
+  | 'prod_cloud_wool'
+  | 'prod_morning_milk'
+  | 'prod_star_honey'
+  | 'prod_star_truffle'
+  | 'dish_wheat_bread'
+  | 'dish_milk_omelette'
+  | 'dish_berry_tart'
+  | 'dish_honey_pancake'
+  | 'dish_moon_stew'
+  | 'dish_truffle_feast'
+  | 'dish_starlight_cake';
+
+/** 牧场可驯养牲畜品种编码 */
+export type LivestockSpeciesId =
+  | 'livestock_star_hen'
+  | 'livestock_cloud_sheep'
+  | 'livestock_milk_cow'
+  | 'livestock_honey_bee'
+  | 'livestock_truffle_boar';
+
+/** 牧场中驯养的单个牲畜个体（购买幼崽直接进入牧场，不入仓库） */
+export interface PastureAnimal {
+  readonly id: EntityId;
+  readonly speciesId: LivestockSpeciesId;
+  readonly name: string;
+  readonly stage: 'juvenile' | 'adult';
+  /** 幼年成长进度（0~100，满 100 成年） */
+  readonly growthProgress: number;
+  /** 成年后畜产品产出进度（0~100，满 100 可收集入库） */
+  readonly produceProgress: number;
+  /** 最近一次参与繁殖的时间戳（毫秒），用于温和冷却 */
+  readonly lastBredAtMs?: number;
+  readonly createdAt: ISODateString;
+}
+
+/** 丰饶物产库（原星麦谷仓）存粮、分类仓库库存、餐馆菜品、牧场动物与稀有农牧解锁 */
 export interface HomelandGranaryState {
-  /** 谷仓内当前储存的星麦粮食 */
+  /** 兼容旧字段：旧存档星麦储量（自动同步至 items.crop_star_wheat） */
   readonly storedGrain: number;
-  /** 供给探索者帆船的远航干粮份数（每份 +25% 帆船星尘收益，上限 2 份） */
+  /** 分类存放于「丰饶物产库」的全部种子、作物、畜牧产物与高级料理 */
+  readonly items?: Readonly<Partial<Record<WarehouseItemId, number>>>;
+  /** 已摆上「暖灯小馆」餐台供居民消耗的食物库存 */
+  readonly tavernMenu?: Readonly<Partial<Record<WarehouseItemId, number>>>;
+  /** 当前「星辉牧场」中驯养的全部牲畜个体 */
+  readonly pastureAnimals?: readonly PastureAnimal[];
+  /** 已通过远航帆船或大陆宝箱解锁的稀有种子 / 稀有牲畜 / 高级食谱 ID */
+  readonly unlockedAgroIds?: readonly string[];
+  /** 为下次/当前探索者帆船航程补给的远航干粮份数（每份 +25% 帆船星尘收益，上限 2 份） */
   readonly fleetRationStacks: number;
-  /** 全岛「工匠热茶」鼓舞到期时间（生效期间建造与农田照料速度 +50%） */
+  /** 全岛「工匠热茶」鼓舞到期时间（生效期间建造、农田生长与牧场产出速度 +50%） */
   readonly teaBuffExpiresAt: ISODateString | null;
   /** 为三期黑曜城墙守城战储备的战备军粮份数 */
   readonly battleRations: number;
   /** 最近一次举办「主岛丰收茶会」的本地日期 YYYY-MM-DD（每日限 1 次） */
   readonly lastTeaPartyDate: string | null;
-  /** 累计成功入仓的粮食总量 */
+  /** 累计成功入仓的农产品总量 */
   readonly totalGrainHarvested: number;
+  /** 历史因幸福度归零离开主城的居民计数（用于区分“老存档初次迁移”与“居民全部离开后的零人口态”） */
+  readonly departedCitizensCount?: number;
 }
 
 /** 可完整持久化与同步的世界状态快照 */

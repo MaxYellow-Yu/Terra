@@ -6,6 +6,7 @@ import {
   type Renderer,
   type Texture,
 } from 'pixi.js';
+import { getWarehouseItemDef } from '@/db/agroCatalog';
 import {
   canAffordCost,
   computeHomelandLinkCost,
@@ -241,7 +242,19 @@ function pickLandmarkInteractionBubble(
     pool = ['🕰️ 大钟楼好壮观！', '✨ 每一块砖都闪耀', '🔔 期待钟声响彻主岛'];
     accent = TERRA_PALETTE.amberGold;
   } else if (code === 'wonder_granary') {
-    pool = ['🌾 谷仓里满是麦香', '🍵 煮壶热茶犒劳大家', '📦 粮食备好准备远航'];
+    pool = ['🌾 物产库里满是麦香', '🍵 煮壶热茶犒劳大家', '📦 分类存好备远航'];
+    accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'wonder_pasture') {
+    pool = ['🐑 云绒小羊软乎乎', '🐄 晨露鲜奶真醇香', '🐔 星羽母鸡下蛋啦'];
+    accent = 0x6ee7b7;
+  } else if (code === 'wonder_market') {
+    pool = ['🛒 集市今天真热闹', '🌱 挑些新种子回来', '💰 卖了满满一筐作物'];
+    accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'wonder_kitchen') {
+    pool = ['🥖 烤炉飘出麦香啦', '🍲 锅里炖着热浓汤', '🎂 想尝星穹幻彩蛋糕'];
+    accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'wonder_tavern') {
+    pool = ['🍽️ 暖灯小馆真温馨', '😋 吃饱喝足好幸福', '🕯️ 今晚一起聚餐呀'];
     accent = TERRA_PALETTE.amberGold;
   } else if (code === 'structure_star_wheat_field') {
     pool = ['🌾 星麦穗泛着金光', '☀️ 专注越久长得越快', '💧 给星麦浇点星泉水'];
@@ -724,8 +737,13 @@ export class HomelandSceneSystem {
       return;
     }
     if (hitBuilding && isFarmlandBuilding(hitBuilding) && isBuildingCompleted(hitBuilding)) {
-      const pos = getBuildingWorldPosition(hitBuilding);
-      this.executeRtsCommand(state.selectedCitizenIds, 'farm', pos.x, pos.y, hitBuilding.id);
+      if (hitBuilding.plantedCropId) {
+        const pos = getBuildingWorldPosition(hitBuilding);
+        this.executeRtsCommand(state.selectedCitizenIds, 'farm', pos.x, pos.y, hitBuilding.id);
+      } else {
+        state.selectBuilding(hitBuilding.id);
+        state.setBuildFeedback('🌱 这块农田尚未播种，请在右侧记录板选择种子播种后再派居民照料！');
+      }
       return;
     }
     if (
@@ -936,7 +954,12 @@ export class HomelandSceneSystem {
         this.executeRtsCommand(state.selectedCitizenIds, 'build', pos.x, pos.y, hitBuilding.id);
         return;
       }
-      if (hitBuilding && isFarmlandBuilding(hitBuilding) && isBuildingCompleted(hitBuilding)) {
+      if (
+        hitBuilding &&
+        isFarmlandBuilding(hitBuilding) &&
+        isBuildingCompleted(hitBuilding) &&
+        hitBuilding.plantedCropId
+      ) {
         const pos = getBuildingWorldPosition(hitBuilding);
         this.executeRtsCommand(state.selectedCitizenIds, 'farm', pos.x, pos.y, hitBuilding.id);
         return;
@@ -1576,12 +1599,40 @@ export class HomelandSceneSystem {
         sprite.height = 58 * scale;
         sprite.scale.x = Math.abs(sprite.scale.x) * flipScale;
 
-        // 若为已竣工的星麦农田，按成熟度渲染青苗 -> 抽穗 -> 金黄待收割视觉与标签
+        // 若为已竣工的拓荒农田，按「未播种休耕 -> 生长中 -> 金黄待收割」呈现视觉与标签
         if (def?.isFarmland) {
+          const plantedId = building.plantedCropId ?? null;
+          const plantedDef = plantedId ? getWarehouseItemDef(plantedId) : undefined;
           const growth = Math.max(0, Math.min(100, building.cropGrowth ?? 0));
-          const ripe = growth >= 100;
+          const ripe = Boolean(plantedId) && growth >= 100;
           const granaryReady = hasBuiltGranary(buildings);
-          if (!ripe) {
+
+          if (!plantedId) {
+            sprite.tint = 0x9ca3af;
+            sprite.alpha = 0.86;
+            sprite.height = 58 * scale * 0.72;
+            group.addChild(sprite);
+
+            const pillY = 10 * scale;
+            const pillBg = new Graphics();
+            const pillText = new Text({
+              text: '🌱 待播种',
+              style: {
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize: 8.5,
+                fontWeight: '700',
+                fill: 0xe2e8f0,
+              },
+            });
+            pillText.anchor.set(0.5);
+            pillText.position.set(0, pillY);
+            const pw = pillText.width + 10;
+            pillBg
+              .roundRect(-pw / 2, pillY - 7, pw, 14, 7)
+              .fill({ color: 0x0b1326, alpha: 0.85 })
+              .stroke({ width: 1, color: 0x94a3b8, alpha: 0.65 });
+            group.addChild(pillBg, pillText);
+          } else if (!ripe) {
             sprite.tint = growth < 40 ? 0xa7f3d0 : 0xd9f99d;
             sprite.height = 58 * scale * (0.76 + 0.24 * (growth / 100));
             group.addChild(sprite);
@@ -1599,7 +1650,7 @@ export class HomelandSceneSystem {
                 .fill({ color: 0x34d399, alpha: 0.95 });
             }
             const lbl = new Text({
-              text: `🌱 ${Math.round(growth)}%`,
+              text: `${plantedDef?.icon ?? '🌱'} ${Math.round(growth)}%`,
               style: {
                 fontFamily: 'system-ui, -apple-system, sans-serif',
                 fontSize: 8.5,
@@ -1622,7 +1673,9 @@ export class HomelandSceneSystem {
             const pillY = 11 * scale;
             const pillBg = new Graphics();
             const pillText = new Text({
-              text: granaryReady ? '🌾 待收割' : '⚠️ 需建谷仓',
+              text: granaryReady
+                ? `${plantedDef?.icon ?? '🌾'} 待收割`
+                : '⚠️ 需建物产库',
               style: {
                 fontFamily: 'system-ui, -apple-system, sans-serif',
                 fontSize: 9,
@@ -1645,6 +1698,32 @@ export class HomelandSceneSystem {
           }
         } else {
           group.addChild(sprite);
+          if (building.moduleCode === 'wonder_pasture') {
+            const readyAnimals = (useWorldStore.getState().granaryState?.pastureAnimals ?? []).filter(
+              (a) => a.stage === 'adult' && a.produceProgress >= 100,
+            ).length;
+            if (readyAnimals > 0) {
+              const pillY = 12 * scale;
+              const pillBg = new Graphics();
+              const pillText = new Text({
+                text: `🥛 可收集 ×${readyAnimals}`,
+                style: {
+                  fontFamily: 'system-ui, -apple-system, sans-serif',
+                  fontSize: 9,
+                  fontWeight: '700',
+                  fill: 0xfef3c7,
+                },
+              });
+              pillText.anchor.set(0.5);
+              pillText.position.set(0, pillY);
+              const pw = pillText.width + 12;
+              pillBg
+                .roundRect(-pw / 2, pillY - 7.5, pw, 15, 7.5)
+                .fill({ color: 0x0b1326, alpha: 0.9 })
+                .stroke({ width: 1.2, color: TERRA_PALETTE.amberGold, alpha: 0.9 });
+              group.addChild(pillBg, pillText);
+            }
+          }
         }
       }
 
@@ -2646,14 +2725,14 @@ export class HomelandSceneSystem {
             const res = useWorldStore.getState().harvestFarmland(farm.id, rig.id);
             if (res.ok) {
               if (res.noGranary) {
-                this.showCitizenBubble(rig, '⚠️ 没建谷仓，麦子散落了！', 3.4, 0xf87171);
+                this.showCitizenBubble(rig, '⚠️ 没建物产库，作物散落了！', 3.4, 0xf87171);
               } else if (res.granaryFull) {
-                this.showCitizenBubble(rig, '⚠️ 星麦谷仓存满啦！', 3.2, TERRA_PALETTE.amberGold);
+                this.showCitizenBubble(rig, '⚠️ 丰饶物产库存满啦！', 3.2, TERRA_PALETTE.amberGold);
               } else {
                 this.spawnBurstMotes(farmPos.x, farmPos.y - 14, TERRA_PALETTE.amberGold, 14);
                 this.showCitizenBubble(
                   rig,
-                  `🌾 收获 +${res.stored} 麦粮入仓！`,
+                  `🌾 收获 +${res.stored} ${res.cropName ?? '作物'}入库！`,
                   3.2,
                   TERRA_PALETTE.amberGold,
                 );
