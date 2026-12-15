@@ -9,6 +9,7 @@ import {
 import { getWarehouseItemDef } from '@/db/agroCatalog';
 import {
   canAffordCost,
+  CITIZEN_CONTENT_WORK_MULTIPLIER,
   computeHomelandLinkCost,
   formatResourceCostShort,
   getBlueprintDef,
@@ -16,6 +17,7 @@ import {
   hasBuiltGranary,
   isBuildingActiveConstructionSite,
   isBuildingCompleted,
+  isCitizenContent,
   isFarmlandBuilding,
   isFarmlandGrowing,
   isFarmlandRipe,
@@ -2593,6 +2595,10 @@ export class HomelandSceneSystem {
     }
     const granaryBuilt = hasBuiltGranary(state.buildings);
     const teaMult = isTeaBuffActive(state.granaryState) ? 1.5 : 1.0;
+    const liveCitizenMap = new Map<string, HomelandCitizen>();
+    for (const c of state.citizens ?? []) {
+      liveCitizenMap.set(c.id, c);
+    }
 
     // 所有已竣工成长中的农田均享有温和自然生长（约 13%/分钟）
     for (const gf of growingFarms) {
@@ -2601,6 +2607,9 @@ export class HomelandSceneSystem {
     }
 
     for (const rig of rigs) {
+      const liveCitizen = liveCitizenMap.get(rig.id);
+      const contentMult =
+        liveCitizen && isCitizenContent(liveCitizen) ? CITIZEN_CONTENT_WORK_MULTIPLIER : 1.0;
       const frames =
         this.atlas.citizenFrames[rig.outfit] ?? this.atlas.citizenFrames.scholar;
 
@@ -2673,7 +2682,7 @@ export class HomelandSceneSystem {
             ? profMeta.masterBuildSpeedMultiplier
             : profMeta.buildSpeedMultiplier;
         const durationSec = Math.max(8, site.constructionDurationSec ?? 20);
-        const deltaProg = (100 / durationSec) * speedMult * teaMult * clampedDt;
+        const deltaProg = (100 / durationSec) * speedMult * teaMult * contentMult * clampedDt;
         const prevAccum = this.buildProgressAccum.get(site.id) ?? 0;
         this.buildProgressAccum.set(site.id, prevAccum + deltaProg);
         continue;
@@ -2719,7 +2728,7 @@ export class HomelandSceneSystem {
             );
           }
           const harvestDur = isFarmer ? (farmerTier >= 2 ? 0.9 : 1.2) : 1.8;
-          rig.farmHarvestTimerSec += clampedDt * teaMult;
+          rig.farmHarvestTimerSec += clampedDt * teaMult * contentMult;
           if (rig.farmHarvestTimerSec >= harvestDur) {
             rig.farmHarvestTimerSec = 0;
             const res = useWorldStore.getState().harvestFarmland(farm.id, rig.id);
@@ -2787,7 +2796,8 @@ export class HomelandSceneSystem {
               2,
             );
           }
-          const tendSpeed = (isFarmer ? (farmerTier >= 2 ? 4.2 : 3.0) : 1.5) * teaMult;
+          const tendSpeed =
+            (isFarmer ? (farmerTier >= 2 ? 4.2 : 3.0) : 1.5) * teaMult * contentMult;
           const prevG = this.farmGrowthAccum.get(farm.id) ?? 0;
           this.farmGrowthAccum.set(farm.id, prevG + tendSpeed * clampedDt);
         }

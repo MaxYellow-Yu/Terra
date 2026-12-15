@@ -814,7 +814,9 @@ export interface HomelandCitizen {
   readonly focusSessionsTogether?: number;
   /** 居民幸福度（0~100，默认 80；在「暖灯小馆」吃到美食提升，长期吃不到食物会缓慢下降，归零后离开主城） */
   readonly happiness?: number;
-  /** 距离上次进食的累计饥饿进度（0~100，满 100 时前往餐馆进食） */
+  /** 美食余韵/饱腹护盾剩余在线秒数（溢出幸福度转化而来：生效期间幸福度锁定不掉且不消耗餐台食物，并触发心满意足加成） */
+  readonly afterglowSeconds?: number;
+  /** 距离上次进食的累计饥饿进度（0~100，满 100 时检查幸福度并在 ≤80 时前往餐馆进食） */
   readonly hungerProgress?: number;
   /** 最近一次进食的菜肴名称 */
   readonly lastMealName?: string;
@@ -1039,6 +1041,9 @@ export interface PastureAnimal {
   readonly createdAt: ISODateString;
 }
 
+/** 暖灯小馆供餐策略：smart = 日常省粮模式（按缺口智能选菜），feast = 盛宴狂欢模式（优先顶级料理拉满美食余韵） */
+export type TavernServingMode = 'smart' | 'feast';
+
 /** 丰饶物产库（原星麦谷仓）存粮、分类仓库库存、餐馆菜品、牧场动物与稀有农牧解锁 */
 export interface HomelandGranaryState {
   /** 兼容旧字段：旧存档星麦储量（自动同步至 items.crop_star_wheat） */
@@ -1047,6 +1052,8 @@ export interface HomelandGranaryState {
   readonly items?: Readonly<Partial<Record<WarehouseItemId, number>>>;
   /** 已摆上「暖灯小馆」餐台供居民消耗的食物库存 */
   readonly tavernMenu?: Readonly<Partial<Record<WarehouseItemId, number>>>;
+  /** 暖灯小馆供餐策略（默认 'smart' 日常省粮模式） */
+  readonly tavernServingMode?: TavernServingMode;
   /** 当前「星辉牧场」中驯养的全部牲畜个体 */
   readonly pastureAnimals?: readonly PastureAnimal[];
   /** 已通过远航帆船或大陆宝箱解锁的稀有种子 / 稀有牲畜 / 高级食谱 ID */

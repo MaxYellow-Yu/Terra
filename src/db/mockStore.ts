@@ -44,6 +44,7 @@ import {
   type PastureAnimal,
   type ResourceInventory,
   type StudyPlanSubKind,
+  type TavernServingMode,
   type TeleportObelisk,
   type TimeCapsuleLetter,
   type WarehouseItemId,
@@ -84,6 +85,9 @@ import {
 } from './seedData';
 import {
   canAffordCost,
+  CITIZEN_CONTENT_WORK_MULTIPLIER,
+  CITIZEN_EAT_HAPPINESS_THRESHOLD,
+  CITIZEN_HUNGER_CYCLE_SEC,
   CITIZEN_RECRUIT_COST,
   CIVILIZATION_BLUEPRINTS,
   computeCitizenReinviteCost,
@@ -103,13 +107,16 @@ import {
   getMonumentBlueprintForStyle,
   getPavilionUnlockTier,
   getUnlockedCitizenOutfits,
+  HAPPINESS_OVERFLOW_AFTERGLOW_SEC_PER_POINT,
   hasBuiltGranary,
   hasBuiltTavern,
   isBlueprintUnlocked,
   isBuildingCompleted,
+  isCitizenContent,
   isFarmlandBuilding,
   isFarmlandRipe,
   isTeaBuffActive,
+  MAX_CITIZEN_AFTERGLOW_SEC,
   mergeResourceCosts,
 } from './buildingCatalog';
 import {
@@ -727,6 +734,7 @@ export interface WorldActions {
     itemId: WarehouseItemId,
     qty: number,
   ): { readonly ok: boolean; readonly reason?: string };
+  setTavernServingMode(mode: TavernServingMode): void;
   tickHomelandLivingEconomy(deltaSeconds: number): void;
   recallPioneerAtHarbor(): { readonly ok: boolean; readonly reason?: string };
   packFleetRations(): { readonly ok: boolean; readonly reason?: string };
@@ -761,6 +769,7 @@ const DEFAULT_GRANARY_STATE: HomelandGranaryState = {
   storedGrain: 0,
   items: {},
   tavernMenu: {},
+  tavernServingMode: 'smart',
   pastureAnimals: [],
   unlockedAgroIds: [],
   fleetRationStacks: 0,
@@ -792,6 +801,7 @@ function normalizeGranaryState(raw: HomelandGranaryState | undefined): HomelandG
     storedGrain: usedTotal,
     items,
     tavernMenu: { ...(base.tavernMenu ?? {}) },
+    tavernServingMode: base.tavernServingMode ?? 'smart',
     pastureAnimals: base.pastureAnimals ?? [],
     unlockedAgroIds: base.unlockedAgroIds ?? [],
     departedCitizensCount: base.departedCitizensCount ?? 0,
@@ -5024,6 +5034,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           homeX: Math.round(hallPos.x),
           homeY: Math.round(hallPos.y + 18),
           happiness: 72,
+          afterglowSeconds: 0,
           hungerProgress: 0,
           pastDepartureCount: record.departureCount ?? record.citizen.pastDepartureCount ?? 1,
         };
@@ -5973,14 +5984,34 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         return { ok: true };
       },
 
+      setTavernServingMode: (mode) => {
+        const state = get();
+        const curr = normalizeGranaryState(state.granaryState);
+        set({
+          granaryState: {
+            ...curr,
+            tavernServingMode: mode,
+          },
+          lastBuildFeedback:
+            mode === 'smart'
+              ? '🍽️ 暖灯小馆已切换为「日常省粮模式」：居民将按幸福度缺口智能挑菜，杜绝浪费。'
+              : '🎉 暖灯小馆已切换为「盛宴狂欢模式」：居民将优先享用顶级料理，把溢出幸福转化为超长美食余韵！',
+        });
+      },
+
       tickHomelandLivingEconomy: (deltaSeconds) => {
         const state = get();
         if (!state.hasHydrated || deltaSeconds <= 0) return;
         const curr = normalizeGranaryState(state.granaryState);
         const teaMult = isTeaBuffActive(curr) ? 1.5 : 1.0;
+        const citizens = state.citizens ?? [];
+        const allCitizensContent =
+          citizens.length > 0 && citizens.every((c) => isCitizenContent(c));
+        const pastureSpeedMult =
+          teaMult * (allCitizensContent ? CITIZEN_CONTENT_WORK_MULTIPLIER : 1.0);
         let granaryChanged = false;
 
-        // 1. 牧场动物生长与畜产积累
+        // 1. 牧场动物生长与畜产积累（全城居民「心满意足」额外 +20% 效率）
         const pastureCap = computeHomelandPastureCapacity(state.buildings);
         let nextAnimals = curr.pastureAnimals ?? [];
         if (pastureCap > 0 && nextAnimals.length > 0) {
@@ -5988,7 +6019,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             const spDef = getLivestockSpeciesDef(a.speciesId);
             if (!spDef) return a;
             if (a.stage === 'juvenile') {
-              const inc = (deltaSeconds / Math.max(30, spDef.matureDurationSec)) * 100 * teaMult;
+              const inc =
+                (deltaSeconds / Math.max(30, spDef.matureDurationSec)) * 100 * pastureSpeedMult;
               const nextG = Math.min(100, Number((a.growthProgress + inc).toFixed(2)));
               granaryChanged = true;
               if (nextG >= 100) {
@@ -6002,7 +6034,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               return { ...a, growthProgress: nextG };
             }
             if (a.produceProgress < 100) {
-              const inc = (deltaSeconds / Math.max(30, spDef.produceDurationSec)) * 100 * teaMult;
+              const inc =
+                (deltaSeconds / Math.max(30, spDef.produceDurationSec)) * 100 * pastureSpeedMult;
               const nextP = Math.min(100, Number((a.produceProgress + inc).toFixed(2)));
               granaryChanged = true;
               return { ...a, produceProgress: nextP };
@@ -6011,11 +6044,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           });
         }
 
-        // 2. 居民缓慢消耗餐馆食物与幸福度演化（专注潜行中绝不惩罚居民饥饿！）
+        // 2. 居民缓慢消耗餐馆食物、溢出转美食余韵与幸福度演化（专注潜行中完全暂停消耗！）
         const isInFocus =
           state.focusSession.phase === 'takeoff' || state.focusSession.phase === 'cruise';
-        const citizens = state.citizens ?? [];
         const tavernBuilt = hasBuiltTavern(state.buildings);
+        const servingMode: TavernServingMode = curr.tavernServingMode ?? 'smart';
         const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
         let citizensChanged = false;
         let departedNames: string[] = [];
@@ -6025,47 +6058,97 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         const survivingCitizens: HomelandCitizen[] = [];
         if (!isInFocus && citizens.length > 0) {
-          // 约每 90 秒在线时间触发 1 次进食周期（温和低压力，且永不离线清空）
-          const hungerDelta = (deltaSeconds / 90) * 100;
+          // 每 240 秒（4 分钟）在线非专注时间检查一次并温和缓降 2 点；绝不离线惩罚
+          const hungerDelta = (deltaSeconds / CITIZEN_HUNGER_CYCLE_SEC) * 100;
           for (const c of citizens) {
-            let nextHunger = (c.hungerProgress ?? 0) + hungerDelta;
+            let nextAfterglow = Math.max(0, c.afterglowSeconds ?? 0);
+            let nextHunger = c.hungerProgress ?? 0;
             let nextHappiness = c.happiness ?? 80;
             let nextLastMeal = c.lastMealName;
 
-            if (nextHunger >= 100) {
-              nextHunger -= 100;
-              // 挑选餐台上幸福度加成最高的食物享用 1 份
-              let bestDishId: WarehouseItemId | null = null;
-              let bestBoost = -1;
-              if (tavernBuilt) {
-                for (const [k, qty] of Object.entries(nextMenu)) {
-                  if ((qty ?? 0) <= 0) continue;
-                  const def = getWarehouseItemDef(k as WarehouseItemId);
-                  const boost = def?.happinessBoost ?? 0;
-                  if (boost > bestBoost) {
-                    bestBoost = boost;
-                    bestDishId = k as WarehouseItemId;
-                  }
-                }
-              }
-
-              if (bestDishId && bestBoost > 0) {
-                const rem = (nextMenu[bestDishId] ?? 0) - 1;
-                if (rem <= 0) delete nextMenu[bestDishId];
-                else nextMenu[bestDishId] = rem;
-                nextHappiness = Math.min(100, nextHappiness + bestBoost);
-                nextLastMeal = getWarehouseItemDef(bestDishId)?.name;
-                granaryChanged = true;
-              } else {
-                // 吃不到食物时缓慢降低幸福度（-4 / 周期）
-                nextHappiness = Math.max(0, nextHappiness - 4);
-                if (nextHappiness > 0 && nextHappiness <= 28 && !lowHappinessWarn) {
-                  lowHappinessWarn = `⚠️ 居民「${c.name}」很久没吃到美食，幸福度仅剩 ${nextHappiness}！请尽快在「暖灯小馆」补充食物。`;
-                }
-              }
+            if (nextAfterglow > 0) {
+              // 美食余韵/饱腹护盾生效期间：幸福度锁定不掉、完全不饿、不消耗餐台食物
+              nextAfterglow = Math.max(0, Number((nextAfterglow - deltaSeconds).toFixed(1)));
+              nextHunger = 0;
               citizensChanged = true;
             } else {
-              citizensChanged = true;
+              nextHunger += hungerDelta;
+              if (nextHunger >= 100) {
+                nextHunger -= 100;
+                // 温和自然漂移：每次周期微降 2 点
+                nextHappiness = Math.max(0, nextHappiness - 2);
+
+                // 仅当幸福度 ≤ 80 时才前往「暖灯小馆」用餐（满值或高幸福绝不乱吃浪费）
+                if (nextHappiness <= CITIZEN_EAT_HAPPINESS_THRESHOLD && tavernBuilt) {
+                  const availableDishes: { readonly id: WarehouseItemId; readonly boost: number }[] =
+                    [];
+                  for (const [k, qty] of Object.entries(nextMenu)) {
+                    if ((qty ?? 0) <= 0) continue;
+                    const def = getWarehouseItemDef(k as WarehouseItemId);
+                    const boost = def?.happinessBoost ?? 0;
+                    if (boost > 0) {
+                      availableDishes.push({ id: k as WarehouseItemId, boost });
+                    }
+                  }
+
+                  let chosenDish: { readonly id: WarehouseItemId; readonly boost: number } | null =
+                    null;
+                  if (availableDishes.length > 0) {
+                    if (servingMode === 'feast') {
+                      // 盛宴狂欢模式：优先享用顶级大餐，将溢出幸福转化为超长美食余韵
+                      availableDishes.sort((a, b) => b.boost - a.boost);
+                      chosenDish = availableDishes[0]!;
+                    } else {
+                      // 日常省粮模式：按当前缺口（100 - 幸福度）匹配最贴合的菜肴，避免杀鸡用牛刀
+                      const deficit = Math.max(1, 100 - nextHappiness);
+                      availableDishes.sort((a, b) => {
+                        const diffA = Math.abs(a.boost - deficit);
+                        const diffB = Math.abs(b.boost - deficit);
+                        if (diffA !== diffB) return diffA - diffB;
+                        return b.boost - a.boost;
+                      });
+                      chosenDish = availableDishes[0]!;
+                    }
+                  }
+
+                  if (chosenDish) {
+                    const rem = (nextMenu[chosenDish.id] ?? 0) - 1;
+                    if (rem <= 0) delete nextMenu[chosenDish.id];
+                    else nextMenu[chosenDish.id] = rem;
+
+                    const rawTotal = nextHappiness + chosenDish.boost;
+                    if (rawTotal > 100) {
+                      const overflow = rawTotal - 100;
+                      nextHappiness = 100;
+                      nextAfterglow = Math.min(
+                        MAX_CITIZEN_AFTERGLOW_SEC,
+                        Number(
+                          (
+                            nextAfterglow +
+                            overflow * HAPPINESS_OVERFLOW_AFTERGLOW_SEC_PER_POINT
+                          ).toFixed(1),
+                        ),
+                      );
+                    } else {
+                      nextHappiness = rawTotal;
+                    }
+                    nextLastMeal = getWarehouseItemDef(chosenDish.id)?.name;
+                    granaryChanged = true;
+                  } else if (nextHappiness > 0 && nextHappiness <= 28 && !lowHappinessWarn) {
+                    lowHappinessWarn = `⚠️ 居民「${c.name}」很久没吃到美食，幸福度仅剩 ${nextHappiness}！请尽快在「暖灯小馆」补充食物。`;
+                  }
+                } else if (
+                  !tavernBuilt &&
+                  nextHappiness > 0 &&
+                  nextHappiness <= 28 &&
+                  !lowHappinessWarn
+                ) {
+                  lowHappinessWarn = `⚠️ 居民「${c.name}」幸福度仅剩 ${nextHappiness}！请尽快建成「暖灯小馆」并上架美食。`;
+                }
+                citizensChanged = true;
+              } else {
+                citizensChanged = true;
+              }
             }
 
             if (nextHappiness <= 0) {
@@ -6075,6 +6158,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 citizen: {
                   ...c,
                   happiness: 0,
+                  afterglowSeconds: 0,
                   hungerProgress: 0,
                   pastDepartureCount: nextDepCount,
                 },
@@ -6087,6 +6171,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               survivingCitizens.push({
                 ...c,
                 happiness: nextHappiness,
+                afterglowSeconds: nextAfterglow,
                 hungerProgress: Number(nextHunger.toFixed(1)),
                 lastMealName: nextLastMeal,
               });
@@ -6296,13 +6381,22 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             storedGrain: computeWarehouseUsedSlots(nextItems),
             lastTeaPartyDate: todayStr,
           },
-          citizens: citizens.map((c) => ({
-            ...c,
-            exp: (c.exp ?? 0) + 15,
-            affinity: (c.affinity ?? 0) + 8,
-            happiness: Math.min(100, (c.happiness ?? 80) + 25),
-          })),
-          lastBuildFeedback: `🎉 主岛丰收茶会圆满举行！全部 ${citizens.length} 位居民获得 +15 EXP · +8 亲密 · +25 幸福度！`,
+          citizens: citizens.map((c) => {
+            const rawHappy = (c.happiness ?? 80) + 25;
+            const overflow = Math.max(0, rawHappy - 100);
+            const nextAfterglow = Math.min(
+              MAX_CITIZEN_AFTERGLOW_SEC,
+              (c.afterglowSeconds ?? 0) + overflow * HAPPINESS_OVERFLOW_AFTERGLOW_SEC_PER_POINT,
+            );
+            return {
+              ...c,
+              exp: (c.exp ?? 0) + 15,
+              affinity: (c.affinity ?? 0) + 8,
+              happiness: Math.min(100, rawHappy),
+              afterglowSeconds: Number(nextAfterglow.toFixed(1)),
+            };
+          }),
+          lastBuildFeedback: `🎉 主岛丰收茶会圆满举行！全部 ${citizens.length} 位居民获得 +15 EXP · +8 亲密 · +25 幸福度（溢出部分自动转为美食余韵）！`,
         });
         return { ok: true };
       },
@@ -6691,11 +6785,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
           const scholarTier: 0 | 1 | 2 =
             companion.profession === 'scholar' ? (companion.professionTier ?? 1) : 0;
+          const contentBonus = isCitizenContent(companion);
           const { earnedExp, earnedAffinity } = computeCompanionFocusGrowth(
             elapsedSeconds,
             ahaCount,
             resolved,
             scholarTier,
+            contentBonus,
           );
           const prevExp = companion.exp ?? 0;
           const prevAffinity = companion.affinity ?? 0;

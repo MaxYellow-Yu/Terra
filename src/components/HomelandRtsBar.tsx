@@ -16,6 +16,7 @@ import {
   getCitizenOutfitMeta,
   isBuildingActiveConstructionSite,
   isBuildingCompleted,
+  isCitizenContent,
   isFarmlandBuilding,
   isFarmlandRipe,
   isTeaBuffActive,
@@ -112,6 +113,8 @@ export function HomelandRtsBar() {
   const avgHappiness = Math.round(
     citizens.reduce((sum, c) => sum + (c.happiness ?? 80), 0) / Math.max(1, citizens.length),
   );
+  const contentCount = citizens.filter((c) => isCitizenContent(c)).length;
+  const allContent = citizens.length > 0 && contentCount === citizens.length;
 
   const dispatchToFarm = () => {
     const farm = ripeFarms[0] ?? completedFarms[0];
@@ -303,18 +306,34 @@ export function HomelandRtsBar() {
           }}
           title={
             builtTavern
-              ? '点击打开暖灯小馆，上架美食提升居民幸福度'
+              ? allContent
+                ? '全城心满意足！主城建造/农田/牧场 +20% 效率，伴读经验亲密 +15% · 点击打开暖灯小馆'
+                : '点击打开暖灯小馆，上架美食提升居民幸福度与美食余韵'
               : '建造「暖灯小馆」并上架美食可维持居民幸福度'
           }
           className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold shadow-lg backdrop-blur-md transition ${
             minHappiness <= 30
               ? 'border-rose-400/75 bg-rose-500/25 text-rose-100 animate-pulse'
-              : 'border-[#F4EFE6]/16 bg-[#0B1120]/82 text-[#E2E8F0] hover:border-rose-400/45'
+              : allContent
+                ? 'border-amber-400/60 bg-amber-500/18 text-[#FDE68A] hover:border-amber-300/80'
+                : 'border-[#F4EFE6]/16 bg-[#0B1120]/82 text-[#E2E8F0] hover:border-rose-400/45'
           }`}
         >
-          <Heart className={`h-3 w-3 ${minHappiness <= 30 ? 'fill-rose-400 text-rose-300' : 'fill-emerald-400 text-emerald-300'}`} />
+          <Heart
+            className={`h-3 w-3 ${
+              minHappiness <= 30
+                ? 'fill-rose-400 text-rose-300'
+                : allContent
+                  ? 'fill-amber-400 text-amber-300'
+                  : 'fill-emerald-400 text-emerald-300'
+            }`}
+          />
           <span className="font-mono">幸福 {avgHappiness}</span>
-          {minHappiness <= 30 && <span className="text-[10px]">(偏低!)</span>}
+          {minHappiness <= 30 ? (
+            <span className="text-[10px]">(偏低!)</span>
+          ) : allContent ? (
+            <span className="text-[10px] text-amber-200">✨+20%</span>
+          ) : null}
         </button>
 
         {ripeFarms.length > 0 && selectedCitizens.length === 0 && (

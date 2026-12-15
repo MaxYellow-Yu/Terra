@@ -35,6 +35,46 @@ export type CivBlueprintTier = 'beacon' | 'city' | 'wonder' | 'monument';
 /** 母港基础居民人口上限（未建造其他大陆城邦建筑前） */
 export const BASE_POPULATION_CAP = 3;
 
+/** 居民进食触发阈值：仅当无美食余韵且幸福度 ≤ 80 时才会前往「暖灯小馆」享用 1 份食物 */
+export const CITIZEN_EAT_HAPPINESS_THRESHOLD = 80;
+/** 居民自然心情巡检周期（秒）：每 240 秒（4 分钟）在线非专注时间检查一次并温和缓降 2 点 */
+export const CITIZEN_HUNGER_CYCLE_SEC = 240;
+/** 每溢出 1 点幸福度转化的「美食余韵 / 饱腹护盾」在线秒数（90 秒 = 1.5 分钟） */
+export const HAPPINESS_OVERFLOW_AFTERGLOW_SEC_PER_POINT = 90;
+/** 单名居民「美食余韵」最高可累积在线保护时长（5400 秒 = 90 分钟） */
+export const MAX_CITIZEN_AFTERGLOW_SEC = 5400;
+/** 触发「心满意足」正向加成的最低幸福度门槛（或处于美食余韵护盾中） */
+export const CITIZEN_CONTENT_HAPPINESS_MIN = 90;
+/** 「心满意足」状态对主城干活（施工/农田/全城牧场）效率加成 */
+export const CITIZEN_CONTENT_WORK_MULTIPLIER = 1.2;
+/** 「心满意足」状态对伴读伙伴专注经验与亲密值的加成 */
+export const CITIZEN_CONTENT_COMPANION_MULTIPLIER = 1.15;
+
+/** 判断居民是否处于「心满意足」正向增益态（幸福度 ≥ 90 或美食余韵生效中） */
+export function isCitizenContent(
+  citizen: Pick<HomelandCitizen, 'happiness' | 'afterglowSeconds'> | undefined,
+): boolean {
+  if (!citizen) return false;
+  return (
+    (citizen.afterglowSeconds ?? 0) > 0 ||
+    (citizen.happiness ?? 80) >= CITIZEN_CONTENT_HAPPINESS_MIN
+  );
+}
+
+/** 将美食余韵剩余在线秒数格式化为简洁中文标签 */
+export function formatAfterglowDuration(seconds: number | undefined): string {
+  const sec = Math.max(0, Math.round(seconds ?? 0));
+  if (sec <= 0) return '';
+  if (sec < 60) return `${sec}秒`;
+  const mins = Math.ceil(sec / 60);
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `${h}小时${m}分` : `${h}小时`;
+  }
+  return `${mins}分钟`;
+}
+
 /** 招募 1 位新居民所需的资源消耗（方案 B：基础建设与人口仅消耗以太结晶） */
 export const CITIZEN_RECRUIT_COST: Readonly<Partial<ResourceInventory>> = {
   aether: 35,
@@ -1567,6 +1607,7 @@ export function computeCompanionFocusGrowth(
   ahaCount: number,
   resolved: boolean,
   scholarTier: 0 | 1 | 2 = 0,
+  contentBonus: boolean = false,
 ): { readonly earnedExp: number; readonly earnedAffinity: number } {
   if (elapsedSeconds < 60) {
     return { earnedExp: 0, earnedAffinity: 0 };
@@ -1578,8 +1619,13 @@ export function computeCompanionFocusGrowth(
       ? 1
       : 1 + Math.min(1.15, Math.pow((Math.min(mins, 120) - 5) / 55, 1.15) * 0.75);
   const scholarMult = scholarTier === 2 ? 1.35 : scholarTier === 1 ? 1.2 : 1;
-  const rawExp = ((mins * 2 * flowBoost + ahaCount * 6 + (resolved ? 10 : 0)) / 10) * scholarMult;
-  const rawAffinity = (mins * 0.85 * flowBoost + ahaCount * 2 + (resolved ? 4 : 0)) / 10;
+  const happyMult = contentBonus ? CITIZEN_CONTENT_COMPANION_MULTIPLIER : 1;
+  const rawExp =
+    ((mins * 2 * flowBoost + ahaCount * 6 + (resolved ? 10 : 0)) / 10) *
+    scholarMult *
+    happyMult;
+  const rawAffinity =
+    ((mins * 0.85 * flowBoost + ahaCount * 2 + (resolved ? 4 : 0)) / 10) * happyMult;
   const earnedExp = Math.round(rawExp);
   const earnedAffinity = Math.round(rawAffinity);
   return { earnedExp, earnedAffinity };

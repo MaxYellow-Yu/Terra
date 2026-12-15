@@ -27,6 +27,7 @@ import {
   getCitizenAffinityInfo,
   getCitizenLevelInfo,
   getCitizenOutfitMeta,
+  isCitizenContent,
   isGrandProjectAwaitingFunding,
 } from '@/db/buildingCatalog';
 import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
@@ -838,10 +839,17 @@ export function FocusSanctum() {
             const cMeta = getCitizenOutfitMeta(studyCompanion.outfit);
             const lvl = getCitizenLevelInfo(studyCompanion.exp);
             const aff = getCitizenAffinityInfo(studyCompanion.affinity);
+            const scholarTier: 0 | 1 | 2 =
+              studyCompanion.profession === 'scholar'
+                ? (studyCompanion.professionTier ?? 1)
+                : 0;
+            const companionContent = isCitizenContent(studyCompanion);
             const liveGrowth = computeCompanionFocusGrowth(
               focusSession.elapsedSeconds,
               focusSession.pendingAhaNotes.length,
               false,
+              scholarTier,
+              companionContent,
             );
             const whisperText =
               COMPANION_FOCUS_WHISPERS[companionWhisperIdx % COMPANION_FOCUS_WHISPERS.length]!;
