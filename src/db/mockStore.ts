@@ -3322,12 +3322,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         const nowIso = new Date().toISOString();
+        const nextEditedAtMs = Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1);
         set({
           buildings: state.buildings.map((b) =>
             b.id === buildingId
               ? { ...b, x: rx, y: ry, gridX: rx, gridY: ry, updatedAt: nowIso }
               : b,
           ),
+          worldEditedAtMs: nextEditedAtMs,
           movingBuildingId: null,
           selectedBuildingId: buildingId,
           lastBuildFeedback: `已将「${target.label ?? target.moduleCode}」移动至 (${rx}, ${ry})`,
@@ -3346,6 +3348,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             const nextRotation = ((b.rotation + 90) % 360) as HomelandBuilding['rotation'];
             return { ...b, rotation: nextRotation, updatedAt: nowIso };
           }),
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
         }));
       },
 
@@ -3372,12 +3375,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         const nowIso = new Date().toISOString();
+        const nextEditedAtMs = Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1);
         set({
           buildings: state.buildings.map((b) =>
             b.id === buildingId
               ? { ...b, stackLevel: b.stackLevel + 1, updatedAt: nowIso }
               : b,
           ),
+          worldEditedAtMs: nextEditedAtMs,
           habitState: {
             ...state.habitState,
             resources: {
@@ -3404,6 +3409,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }
 
         const nowIso = new Date().toISOString();
+        const nextEditedAtMs = Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1);
         const refundAether = def.cost.aether ?? 0;
         const refundStardust = def.cost.stardust ?? 0;
         const refundObsidian = def.cost.obsidian ?? 0;
@@ -3414,6 +3420,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? { ...b, stackLevel: Math.max(1, b.stackLevel - 1), updatedAt: nowIso }
               : b,
           ),
+          worldEditedAtMs: nextEditedAtMs,
           habitState: {
             ...state.habitState,
             resources: {

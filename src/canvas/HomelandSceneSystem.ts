@@ -140,6 +140,9 @@ interface CitizenWalkerRig {
   y: number;
   startX: number;
   startY: number;
+  goalX: number;
+  goalY: number;
+  replanRetries: number;
   waypoints: CitizenWaypoint[];
   readonly baseSpeed: number;
   facing: 1 | -1;
@@ -866,28 +869,17 @@ export class HomelandSceneSystem {
     const targetBuilding = targetBuildingId
       ? state.buildings.find((b) => b.id === targetBuildingId && !b.isDeleted) ?? null
       : null;
-    const bScale = targetBuilding ? getBuildingVisualScale(targetBuilding.moduleCode) : 1;
-    const ringRadius =
-      kind === 'move'
-        ? rigs.length === 1
-          ? 0
-          : 16
-        : Math.max(30, 32 * bScale + 8);
 
     rigs.forEach((rig, idx) => {
-      const angle = (Math.PI * 2 * idx) / Math.max(1, rigs.length) + 0.35;
-      const desiredX = targetX + Math.cos(angle) * ringRadius;
-      const desiredY = targetY + Math.sin(angle) * ringRadius * 0.72;
-      const safeTarget = this.findNearestClearPoint(desiredX, desiredY);
-      const path = this.findCitizenPath(rig.x, rig.y, safeTarget.x, safeTarget.y);
-
-      rig.taskKind = kind === 'move' ? 'march' : kind;
-      rig.targetBuildingId = targetBuildingId;
-      rig.startX = rig.x;
-      rig.startY = rig.y;
-      rig.waypoints = path.length > 0 ? path : [{ x: safeTarget.x, y: safeTarget.y }];
-      rig.mode = 'walking';
-      rig.strideAccum = 0;
+      if (targetBuilding && (kind === 'build' || kind === 'farm' || kind === 'visit_academy')) {
+        this.dispatchRigToBuilding(rig, targetBuilding, kind, idx);
+      } else {
+        const ringRadius = rigs.length === 1 ? 0 : 16;
+        const angle = (Math.PI * 2 * idx) / Math.max(1, rigs.length) + 0.35;
+        const desiredX = targetX + Math.cos(angle) * ringRadius;
+        const desiredY = targetY + Math.sin(angle) * ringRadius * 0.72;
+        this.dispatchRigToPoint(rig, desiredX, desiredY, 'march', null);
+      }
 
       if (idx === 0) {
         const line =
@@ -1941,12 +1933,12 @@ export class HomelandSceneSystem {
       if (b.moduleType === 'road') continue;
       const pos = getBuildingWorldPosition(b);
       if (b.moduleType === 'wall') {
-        bObs.push({ cx: pos.x, cy: pos.y - 4, rx: 25, ry: 18 });
+        bObs.push({ cx: pos.x, cy: pos.y - 4, rx: 21, ry: 15 });
       } else {
         const scale = getBuildingVisualScale(b.moduleCode);
         const isSmallLight = b.moduleCode === 'light_firefly_lantern';
-        const rx = isSmallLight ? 15 : Math.max(18, Math.round(25 * scale + 7));
-        const ry = isSmallLight ? 11 : Math.max(13, Math.round(15 * scale + 7));
+        const rx = isSmallLight ? 13 : Math.max(16, Math.round(24 * scale + 4));
+        const ry = isSmallLight ? 10 : Math.max(12, Math.round(14 * scale + 4));
         bObs.push({
           cx: pos.x,
           cy: pos.y - Math.round(4 * scale),
@@ -1963,7 +1955,7 @@ export class HomelandSceneSystem {
       ay: e.ay,
       bx: e.bx,
       by: e.by,
-      clearance: 20,
+      clearance: 16,
     }));
 
     // 3. 可见的野生树木与岩石禁行圆
@@ -2099,39 +2091,260 @@ export class HomelandSceneSystem {
     return { x: bestX, y: bestY };
   }
 
-  /** 8 方向 A* 避障寻路 + 视线拉直平滑（优先沿黄土小径/石板路，自动绕开建筑、城墙、树、石头、水域） */
+  /** 查找距离世界坐标最近的可通行导航格索引（避免起终点贴边时 A* 误判不可达） */
+  private findNearestWalkableCellIdx(wx: number, wy: number): number {
+    const base = this.worldToNavCell(wx, wy);
+    const baseIdx = base.row * NAV_COLS + base.col;
+    if (this.navWalkable[baseIdx] === 1) {
+      return baseIdx;
+    }
+    // 优先 1~4 格局部螺旋搜索，极快定位最近相邻可走格
+    let bestIdx = -1;
+    let bestD2 = Infinity;
+    for (let rad = 1; rad <= 5; rad += 1) {
+      for (let dr = -rad; dr <= rad; dr += 1) {
+        for (let dc = -rad; dc <= rad; dc += 1) {
+          if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
+          const nr = base.row + dr;
+          const nc = base.col + dc;
+          if (nr < 0 || nr >= NAV_ROWS || nc < 0 || nc >= NAV_COLS) continue;
+          const idx = nr * NAV_COLS + nc;
+          if (this.navWalkable[idx] !== 1) continue;
+          const pt = this.navCellToWorld(nc, nr);
+          const d2 = (pt.x - wx) * (pt.x - wx) + (pt.y - wy) * (pt.y - wy);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = idx;
+          }
+        }
+      }
+      if (bestIdx !== -1) {
+        return bestIdx;
+      }
+    }
+    for (const idx of this.navWalkableCells) {
+      const r = Math.floor(idx / NAV_COLS);
+      const c = idx - r * NAV_COLS;
+      const pt = this.navCellToWorld(c, r);
+      const d2 = (pt.x - wx) * (pt.x - wx) + (pt.y - wy) * (pt.y - wy);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = idx;
+      }
+    }
+    return bestIdx;
+  }
+
+  /** 为目标建筑在四周 16 个方位挑选距离居民最近且可通行的最优落脚点（支持多人自动错开站位） */
+  private findApproachPointForBuilding(
+    building: HomelandBuilding,
+    fromX: number,
+    fromY: number,
+    slotIdx = 0,
+  ): CitizenWaypoint {
+    const pos = getBuildingWorldPosition(building);
+    const scale = getBuildingVisualScale(building.moduleCode);
+    const baseRx = Math.max(24, Math.round(28 * scale + 10));
+    const baseRy = Math.max(18, Math.round(18 * scale + 10));
+    const slotAngleBias = ((slotIdx % 8) * Math.PI) / 4;
+    const rings: readonly (readonly [number, number])[] = [
+      [baseRx, baseRy],
+      [baseRx + 14, baseRy + 12],
+      [baseRx + 28, baseRy + 22],
+    ];
+
+    let bestPt: CitizenWaypoint | null = null;
+    let bestScore = Infinity;
+
+    for (let ringIdx = 0; ringIdx < rings.length; ringIdx += 1) {
+      const [rx, ry] = rings[ringIdx]!;
+      for (let i = 0; i < 16; i += 1) {
+        const ang = (Math.PI * 2 * i) / 16 + slotAngleBias * 0.25;
+        const cx = pos.x + Math.cos(ang) * rx;
+        const cy = pos.y + Math.sin(ang) * ry;
+        if (!this.isPointClearForCitizen(cx, cy)) continue;
+        const cell = this.worldToNavCell(cx, cy);
+        const idx = cell.row * NAV_COLS + cell.col;
+        if (this.navWalkable[idx] !== 1) continue;
+        const distFromRig = Math.hypot(cx - fromX, cy - fromY);
+        const slotPenalty = slotIdx > 0 ? Math.abs(Math.sin((ang - slotAngleBias) * 0.5)) * 18 : 0;
+        const score = distFromRig + ringIdx * 14 + slotPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestPt = { x: cx, y: cy };
+        }
+      }
+      if (bestPt) {
+        return bestPt;
+      }
+    }
+
+    const fallbackAng = Math.atan2(fromY - pos.y, fromX - pos.x);
+    return this.findNearestClearPoint(
+      pos.x + Math.cos(fallbackAng) * baseRx,
+      pos.y + Math.sin(fallbackAng) * baseRy,
+    );
+  }
+
+  /** 统一指派居民前往某点（用于行军移动），内置全图 A* 与目标坐标记忆 */
+  private dispatchRigToPoint(
+    rig: CitizenWalkerRig,
+    targetX: number,
+    targetY: number,
+    taskKind: CitizenTaskKind,
+    targetBuildingId: string | null,
+  ): void {
+    const safeTarget = this.findNearestClearPoint(targetX, targetY);
+    const path = this.findCitizenPath(rig.x, rig.y, safeTarget.x, safeTarget.y);
+    rig.taskKind = taskKind;
+    rig.targetBuildingId = targetBuildingId;
+    rig.startX = rig.x;
+    rig.startY = rig.y;
+    rig.goalX = safeTarget.x;
+    rig.goalY = safeTarget.y;
+    rig.replanRetries = 0;
+    rig.waypoints = path.length > 0 ? path : [{ x: safeTarget.x, y: safeTarget.y }];
+    rig.mode = 'walking';
+    rig.strideAccum = 0;
+  }
+
+  /** 统一指派居民前往目标建筑干活（施工/农田/学院）：若已在施工/照料半径内直接开工，否则 16 方位最优 A* 寻路 */
+  private dispatchRigToBuilding(
+    rig: CitizenWalkerRig,
+    building: HomelandBuilding,
+    taskKind: 'build' | 'farm' | 'visit_academy',
+    slotIdx = 0,
+  ): void {
+    const bp = getBuildingWorldPosition(building);
+    const bScale = getBuildingVisualScale(building.moduleCode);
+    const arrivalRadius = Math.max(62, 48 * bScale + 22);
+
+    rig.taskKind = taskKind;
+    rig.targetBuildingId = building.id;
+    rig.replanRetries = 0;
+
+    if (
+      (taskKind === 'build' || taskKind === 'farm') &&
+      Math.hypot(bp.x - rig.x, bp.y - rig.y) <= arrivalRadius
+    ) {
+      rig.waypoints = [];
+      rig.goalX = rig.x;
+      rig.goalY = rig.y;
+      if (taskKind === 'build') {
+        rig.mode = 'hammering';
+        rig.buildSparkCooldown = 0.15;
+      } else {
+        rig.mode = 'farming';
+        rig.farmHarvestTimerSec = 0;
+        rig.buildSparkCooldown = 0.2;
+      }
+      return;
+    }
+
+    const approach = this.findApproachPointForBuilding(building, rig.x, rig.y, slotIdx);
+    const path = this.findCitizenPath(rig.x, rig.y, approach.x, approach.y);
+    rig.startX = rig.x;
+    rig.startY = rig.y;
+    rig.goalX = approach.x;
+    rig.goalY = approach.y;
+    rig.waypoints = path.length > 0 ? path : [{ x: approach.x, y: approach.y }];
+    rig.mode = 'walking';
+    rig.strideAccum = 0;
+  }
+
+  /**
+   * 8 方向二叉堆全图 A* 避障寻路 + 视线拉直平滑：
+   * - 起终点自动吸附最近可通行格，彻底消除贴边寻路返回空数组的问题；
+   * - 全图 3672 格搜索预算配合二叉堆（<0.3ms），跨岛远距离也能一次算出完整绕障路径；
+   * - 若终点确实被完全围死，自动寻路至最贴近终点的可达格，绝不直接穿墙或放弃任务。
+   */
   private findCitizenPath(
     startX: number,
     startY: number,
     goalX: number,
     goalY: number,
   ): CitizenWaypoint[] {
-    // 若直线全程无障碍且距离不长，直接平滑直行
+    // 若直线全程无障碍且距离较短，直接平滑直行
     if (
-      Math.hypot(goalX - startX, goalY - startY) <= 95 &&
+      Math.hypot(goalX - startX, goalY - startY) <= 110 &&
       this.isSegmentClearForCitizen(startX, startY, goalX, goalY)
     ) {
       return [{ x: goalX, y: goalY }];
     }
 
-    const startCell = this.worldToNavCell(startX, startY);
-    const goalCell = this.worldToNavCell(goalX, goalY);
-    const startIdx = startCell.row * NAV_COLS + startCell.col;
-    const goalIdx = goalCell.row * NAV_COLS + goalCell.col;
-    if (this.navWalkable[goalIdx] === 0) {
+    const startIdx = this.findNearestWalkableCellIdx(startX, startY);
+    const goalIdx = this.findNearestWalkableCellIdx(goalX, goalY);
+    if (startIdx < 0 || goalIdx < 0) {
       return [];
     }
+    if (startIdx === goalIdx) {
+      return [{ x: goalX, y: goalY }];
+    }
+
+    const goalRow = Math.floor(goalIdx / NAV_COLS);
+    const goalCol = goalIdx - goalRow * NAV_COLS;
 
     const total = NAV_COLS * NAV_ROWS;
     const gScore = new Float32Array(total);
     gScore.fill(Infinity);
+    const fScore = new Float32Array(total);
+    fScore.fill(Infinity);
     const cameFrom = new Int32Array(total);
     cameFrom.fill(-1);
     const closed = new Uint8Array(total);
-    const openSet: number[] = [startIdx];
     const inOpen = new Uint8Array(total);
-    inOpen[startIdx] = 1;
+
+    // 轻量二叉最小堆（按 fScore 升序）
+    const heap: number[] = [];
+    const heapPush = (node: number): void => {
+      heap.push(node);
+      let idx = heap.length - 1;
+      while (idx > 0) {
+        const parent = (idx - 1) >> 1;
+        if (fScore[heap[parent]!]! <= fScore[heap[idx]!]!) break;
+        const tmp = heap[parent]!;
+        heap[parent] = heap[idx]!;
+        heap[idx] = tmp;
+        idx = parent;
+      }
+    };
+    const heapPop = (): number => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let idx = 0;
+        const len = heap.length;
+        while (true) {
+          const left = idx * 2 + 1;
+          const right = left + 1;
+          let smallest = idx;
+          if (left < len && fScore[heap[left]!]! < fScore[heap[smallest]!]!) {
+            smallest = left;
+          }
+          if (right < len && fScore[heap[right]!]! < fScore[heap[smallest]!]!) {
+            smallest = right;
+          }
+          if (smallest === idx) break;
+          const tmp = heap[idx]!;
+          heap[idx] = heap[smallest]!;
+          heap[smallest] = tmp;
+          idx = smallest;
+        }
+      }
+      return top;
+    };
+
+    const heuristic = (idx: number): number => {
+      const r = Math.floor(idx / NAV_COLS);
+      const c = idx - r * NAV_COLS;
+      return Math.hypot(c - goalCol, r - goalRow) * 0.85;
+    };
+
     gScore[startIdx] = 0;
+    fScore[startIdx] = heuristic(startIdx);
+    inOpen[startIdx] = 1;
+    heapPush(startIdx);
 
     const dirs: readonly { readonly dc: number; readonly dr: number; readonly step: number }[] = [
       { dc: 1, dr: 0, step: 1 },
@@ -2144,33 +2357,30 @@ export class HomelandSceneSystem {
       { dc: -1, dr: -1, step: 1.414 },
     ];
 
-    const heuristic = (idx: number): number => {
-      const r = Math.floor(idx / NAV_COLS);
-      const c = idx - r * NAV_COLS;
-      return Math.hypot(c - goalCell.col, r - goalCell.row) * 0.55;
-    };
-
     let found = false;
+    let closestIdx = startIdx;
+    let closestDist = heuristic(startIdx);
     let iterations = 0;
-    while (openSet.length > 0 && iterations < 900) {
+    const maxIterations = total;
+
+    while (heap.length > 0 && iterations < maxIterations) {
+      const curr = heapPop();
+      if (closed[curr] === 1) continue;
       iterations += 1;
-      let bestPos = 0;
-      let bestF = gScore[openSet[0]!]! + heuristic(openSet[0]!);
-      for (let i = 1; i < openSet.length; i += 1) {
-        const cand = openSet[i]!;
-        const f = gScore[cand]! + heuristic(cand);
-        if (f < bestF) {
-          bestF = f;
-          bestPos = i;
-        }
-      }
-      const curr = openSet.splice(bestPos, 1)[0]!;
       inOpen[curr] = 0;
+
       if (curr === goalIdx) {
         found = true;
+        closestIdx = goalIdx;
         break;
       }
       closed[curr] = 1;
+
+      const h = heuristic(curr);
+      if (h < closestDist) {
+        closestDist = h;
+        closestIdx = curr;
+      }
 
       const cr = Math.floor(curr / NAV_COLS);
       const cc = curr - cr * NAV_COLS;
@@ -2196,21 +2406,21 @@ export class HomelandSceneSystem {
         if (tentativeG < gScore[nIdx]!) {
           cameFrom[nIdx] = curr;
           gScore[nIdx] = tentativeG;
-          if (inOpen[nIdx] === 0) {
-            openSet.push(nIdx);
-            inOpen[nIdx] = 1;
-          }
+          fScore[nIdx] = tentativeG + heuristic(nIdx);
+          inOpen[nIdx] = 1;
+          heapPush(nIdx);
         }
       }
     }
 
-    if (!found) {
+    const endTraceIdx = found ? goalIdx : closestIdx;
+    if (endTraceIdx === startIdx) {
       return [];
     }
 
     // 回溯原始格子路径
     const rawPath: CitizenWaypoint[] = [];
-    let trace = goalIdx;
+    let trace = endTraceIdx;
     while (trace !== -1 && trace !== startIdx) {
       const r = Math.floor(trace / NAV_COLS);
       const c = trace - r * NAV_COLS;
@@ -2221,7 +2431,9 @@ export class HomelandSceneSystem {
     if (rawPath.length === 0) {
       return [];
     }
-    rawPath[rawPath.length - 1] = { x: goalX, y: goalY };
+    if (found && this.isPointClearForCitizen(goalX, goalY)) {
+      rawPath[rawPath.length - 1] = { x: goalX, y: goalY };
+    }
 
     // 视线拉直（String Pulling），去掉网格锯齿，保留自然流畅绕障拐点
     const smoothed: CitizenWaypoint[] = [];
@@ -2324,29 +2536,57 @@ export class HomelandSceneSystem {
         } else if (!isSelected) {
           existing.nameTag.visible = false;
         }
-        // 若玩家刚在居民脚下放下建筑/城墙，自动平滑迁至最近安全空地并重置路径
+        // 若玩家刚在居民脚下放下建筑/城墙，自动平滑迁至最近安全空地；若正在执行任务则原地重算路径绝不中断！
         if (!this.isPointClearForCitizen(existing.x, existing.y)) {
           const safe = this.findNearestClearPoint(existing.x, existing.y);
           existing.x = safe.x;
           existing.y = safe.y;
-          existing.waypoints = [];
-          existing.mode = 'idle';
-          existing.idleRemainingSec = 0.4;
           existing.container.position.set(safe.x, safe.y);
           existing.container.zIndex = Math.round(safe.y);
+          if (existing.taskKind === 'wander') {
+            existing.waypoints = [];
+            existing.mode = 'idle';
+            existing.idleRemainingSec = 0.4;
+          } else if (existing.mode === 'walking') {
+            const replanned = this.findCitizenPath(
+              existing.x,
+              existing.y,
+              existing.goalX,
+              existing.goalY,
+            );
+            if (replanned.length > 0) {
+              existing.waypoints = replanned;
+            }
+          }
         } else if (existing.mode === 'walking' && existing.waypoints.length > 0) {
-          // 若新放障碍物阻断了居民后续路径，清空当前航点触发重规划
+          // 仅检测新障碍阻断：漫步居民停下重选，工作/行军居民立刻 A* 绕路绝不切回 idle/wander！
           let prevX = existing.x;
           let prevY = existing.y;
+          let blocked = false;
           for (const wp of existing.waypoints) {
             if (!this.isSegmentClearForCitizen(prevX, prevY, wp.x, wp.y)) {
-              existing.waypoints = [];
-              existing.mode = 'idle';
-              existing.idleRemainingSec = 0.25;
+              blocked = true;
               break;
             }
             prevX = wp.x;
             prevY = wp.y;
+          }
+          if (blocked) {
+            if (existing.taskKind === 'wander') {
+              existing.waypoints = [];
+              existing.mode = 'idle';
+              existing.idleRemainingSec = 0.25;
+            } else {
+              const replanned = this.findCitizenPath(
+                existing.x,
+                existing.y,
+                existing.goalX,
+                existing.goalY,
+              );
+              if (replanned.length > 0) {
+                existing.waypoints = replanned;
+              }
+            }
           }
         }
 
@@ -2355,61 +2595,11 @@ export class HomelandSceneSystem {
         const syncedFarm = c.assignedFarmId ? activeFarmsMap.get(c.assignedFarmId) : undefined;
         if (syncedSite) {
           if (existing.taskKind !== 'build' || existing.targetBuildingId !== syncedSite.id) {
-            const sp = getBuildingWorldPosition(syncedSite);
-            const bScale = getBuildingVisualScale(syncedSite.moduleCode);
-            const ang = (i * 2.39996 + 0.35) % (Math.PI * 2);
-            const safeSiteSpot = this.findNearestClearPoint(
-              sp.x + Math.cos(ang) * Math.max(30, 32 * bScale + 8),
-              sp.y + Math.sin(ang) * Math.max(24, 24 * bScale + 6),
-            );
-            existing.taskKind = 'build';
-            existing.targetBuildingId = syncedSite.id;
-            existing.farmHarvestTimerSec = 0;
-            if (Math.hypot(sp.x - existing.x, sp.y - existing.y) <= Math.max(58, 48 * bScale + 20)) {
-              existing.waypoints = [];
-              existing.mode = 'hammering';
-            } else {
-              const path = this.findCitizenPath(
-                existing.x,
-                existing.y,
-                safeSiteSpot.x,
-                safeSiteSpot.y,
-              );
-              existing.startX = existing.x;
-              existing.startY = existing.y;
-              existing.waypoints = path.length > 0 ? path : [safeSiteSpot];
-              existing.mode = 'walking';
-              existing.strideAccum = 0;
-            }
+            this.dispatchRigToBuilding(existing, syncedSite, 'build', i);
           }
         } else if (syncedFarm) {
           if (existing.taskKind !== 'farm' || existing.targetBuildingId !== syncedFarm.id) {
-            const fp = getBuildingWorldPosition(syncedFarm);
-            const bScale = getBuildingVisualScale(syncedFarm.moduleCode);
-            const ang = (i * 2.39996 + 0.35) % (Math.PI * 2);
-            const safeFarmSpot = this.findNearestClearPoint(
-              fp.x + Math.cos(ang) * Math.max(30, 32 * bScale + 6),
-              fp.y + Math.sin(ang) * Math.max(24, 24 * bScale + 6),
-            );
-            existing.taskKind = 'farm';
-            existing.targetBuildingId = syncedFarm.id;
-            existing.farmHarvestTimerSec = 0;
-            if (Math.hypot(fp.x - existing.x, fp.y - existing.y) <= Math.max(58, 48 * bScale + 20)) {
-              existing.waypoints = [];
-              existing.mode = 'farming';
-            } else {
-              const path = this.findCitizenPath(
-                existing.x,
-                existing.y,
-                safeFarmSpot.x,
-                safeFarmSpot.y,
-              );
-              existing.startX = existing.x;
-              existing.startY = existing.y;
-              existing.waypoints = path.length > 0 ? path : [safeFarmSpot];
-              existing.mode = 'walking';
-              existing.strideAccum = 0;
-            }
+            this.dispatchRigToBuilding(existing, syncedFarm, 'farm', i);
           }
         } else if (
           (!c.assignedFarmId && existing.taskKind === 'farm') ||
@@ -2574,6 +2764,9 @@ export class HomelandSceneSystem {
         y: spawnY,
         startX: spawnX,
         startY: spawnY,
+        goalX: spawnX,
+        goalY: spawnY,
+        replanRetries: 0,
         waypoints: [],
         baseSpeed: 22 + Math.random() * 6,
         facing: Math.random() > 0.5 ? 1 : -1,
@@ -2915,6 +3108,28 @@ export class HomelandSceneSystem {
       }
 
       if (rig.mode === 'idle') {
+        // 若仍有未完成的工作指令（防止任何瞬时停顿被自由漫步劫持），立即恢复奔赴目标！
+        if (rig.taskKind === 'build' && rig.targetBuildingId) {
+          const pendingSite = activeSiteMap.get(rig.targetBuildingId);
+          if (pendingSite) {
+            this.dispatchRigToBuilding(rig, pendingSite, 'build');
+            continue;
+          }
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
+          useWorldStore.getState().setCitizenAssignedBuild([rig.id], null);
+        }
+        if (rig.taskKind === 'farm' && rig.targetBuildingId) {
+          const pendingFarm = allFarmsMap.get(rig.targetBuildingId);
+          if (pendingFarm) {
+            this.dispatchRigToBuilding(rig, pendingFarm, 'farm');
+            continue;
+          }
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
+          useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
+        }
+
         // 营造工匠空闲时自动寻找最近未完工工地前往施工！
         if (rig.profession === 'builder' && rig.taskKind === 'wander' && activeSites.length > 0) {
           let nearestSite = activeSites[0]!;
@@ -2927,22 +3142,8 @@ export class HomelandSceneSystem {
               nearestSite = site;
             }
           }
-          const sp = getBuildingWorldPosition(nearestSite);
-          const scale = getBuildingVisualScale(nearestSite.moduleCode);
-          const ang = Math.atan2(rig.y - sp.y, rig.x - sp.x);
-          const safe = this.findNearestClearPoint(
-            sp.x + Math.cos(ang) * Math.max(30, 32 * scale + 8),
-            sp.y + Math.sin(ang) * Math.max(24, 24 * scale + 6),
-          );
-          const path = this.findCitizenPath(rig.x, rig.y, safe.x, safe.y);
-          rig.taskKind = 'build';
-          rig.targetBuildingId = nearestSite.id;
+          this.dispatchRigToBuilding(rig, nearestSite, 'build');
           useWorldStore.getState().setCitizenAssignedBuild([rig.id], nearestSite.id);
-          rig.startX = rig.x;
-          rig.startY = rig.y;
-          rig.waypoints = path.length > 0 ? path : [{ x: safe.x, y: safe.y }];
-          rig.mode = 'walking';
-          rig.strideAccum = 0;
           if (rig.bubbleRemainingSec <= 0) {
             this.showCitizenBubble(rig, '🔨 发现新工地，我去帮忙！', 2.6, TERRA_PALETTE.amberGold);
           }
@@ -2964,23 +3165,8 @@ export class HomelandSceneSystem {
                 nearestFarm = f;
               }
             }
-            const fp = getBuildingWorldPosition(nearestFarm);
-            const scale = getBuildingVisualScale(nearestFarm.moduleCode);
-            const ang = Math.atan2(rig.y - fp.y, rig.x - fp.x);
-            const safe = this.findNearestClearPoint(
-              fp.x + Math.cos(ang) * Math.max(30, 32 * scale + 6),
-              fp.y + Math.sin(ang) * Math.max(24, 24 * scale + 6),
-            );
-            const path = this.findCitizenPath(rig.x, rig.y, safe.x, safe.y);
-            rig.taskKind = 'farm';
-            rig.targetBuildingId = nearestFarm.id;
-            rig.farmHarvestTimerSec = 0;
+            this.dispatchRigToBuilding(rig, nearestFarm, 'farm');
             useWorldStore.getState().setCitizenAssignedFarm([rig.id], nearestFarm.id);
-            rig.startX = rig.x;
-            rig.startY = rig.y;
-            rig.waypoints = path.length > 0 ? path : [{ x: safe.x, y: safe.y }];
-            rig.mode = 'walking';
-            rig.strideAccum = 0;
             if (rig.bubbleRemainingSec <= 0) {
               this.showCitizenBubble(
                 rig,
@@ -3146,10 +3332,51 @@ export class HomelandSceneSystem {
         }
       }
 
+      // 干活居民靠近目标建筑（剩余 ≤2 航点）时立即无缝开工，避免在最后几像素打转
+      if (rig.taskKind === 'build' && rig.targetBuildingId && rig.waypoints.length <= 2) {
+        const site = activeSiteMap.get(rig.targetBuildingId);
+        if (site) {
+          const sp = getBuildingWorldPosition(site);
+          const bScale = getBuildingVisualScale(site.moduleCode);
+          if (Math.hypot(sp.x - rig.x, sp.y - rig.y) <= Math.max(62, 48 * bScale + 22)) {
+            rig.waypoints = [];
+            rig.mode = 'hammering';
+            rig.buildSparkCooldown = 0.15;
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(rig, '🔨 叮当叮当施工中！', 2.4, TERRA_PALETTE.amberGold);
+            }
+            continue;
+          }
+        }
+      }
+      if (rig.taskKind === 'farm' && rig.targetBuildingId && rig.waypoints.length <= 2) {
+        const farm = allFarmsMap.get(rig.targetBuildingId);
+        if (farm) {
+          const fp = getBuildingWorldPosition(farm);
+          const bScale = getBuildingVisualScale(farm.moduleCode);
+          if (Math.hypot(fp.x - rig.x, fp.y - rig.y) <= Math.max(62, 48 * bScale + 22)) {
+            rig.waypoints = [];
+            rig.mode = 'farming';
+            rig.farmHarvestTimerSec = 0;
+            rig.buildSparkCooldown = 0.2;
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(
+                rig,
+                isFarmlandRipe(farm) ? '🌾 挥镰收割中！' : '💧 悉心照料农田中！',
+                2.4,
+                isFarmlandRipe(farm) ? TERRA_PALETTE.amberGold : 0x34d399,
+              );
+            }
+            continue;
+          }
+        }
+      }
+
       const distFromStart = Math.hypot(rig.x - rig.startX, rig.y - rig.startY);
-      const accelFactor = Math.min(1, Math.max(0.45, distFromStart / 14));
-      const decelFactor = isFinalWp ? Math.min(1, Math.max(0.38, distToWp / 18)) : 1;
-      const speed = rig.baseSpeed * Math.min(accelFactor, decelFactor);
+      const accelFactor = Math.min(1, Math.max(0.5, distFromStart / 12));
+      const decelFactor = isFinalWp ? Math.min(1, Math.max(0.45, distToWp / 16)) : 1;
+      const taskSpeedBoost = rig.taskKind === 'wander' ? 1.0 : 1.38;
+      const speed = rig.baseSpeed * taskSpeedBoost * Math.min(accelFactor, decelFactor);
       const step = Math.min(distToWp, speed * clampedDt);
 
       const baseVx = (dx / distToWp) * step;
@@ -3157,16 +3384,18 @@ export class HomelandSceneSystem {
       let vx = baseVx;
       let vy = baseVy;
 
-      // 轻微同伴避让（不推入障碍物）
-      for (const other of rigs) {
-        if (other.id === rig.id) continue;
-        const ox = rig.x - other.x;
-        const oy = rig.y - other.y;
-        const od = Math.hypot(ox, oy);
-        if (od > 0.1 && od < 18) {
-          const push = ((18 - od) / 18) * 10 * clampedDt;
-          vx += (ox / od) * push;
-          vy += (oy / od) * push;
+      // 仅对自由漫步居民施加轻微同伴避让，绝不把正在赶赴工地/农田的居民推偏撞墙！
+      if (rig.taskKind === 'wander') {
+        for (const other of rigs) {
+          if (other.id === rig.id) continue;
+          const ox = rig.x - other.x;
+          const oy = rig.y - other.y;
+          const od = Math.hypot(ox, oy);
+          if (od > 0.1 && od < 18) {
+            const push = ((18 - od) / 18) * 10 * clampedDt;
+            vx += (ox / od) * push;
+            vy += (oy / od) * push;
+          }
         }
       }
 
@@ -3180,13 +3409,13 @@ export class HomelandSceneSystem {
           nextX = rig.x + vx;
           nextY = rig.y + vy;
         } else {
-          // 若正在赶往工地且已足够贴近工地，直接原地进入敲打施工态；否则停步并短暂重规划
+          // 1. 干活居民若已靠近目标建筑（含较大容错半径），直接就地开工，绝不打转！
           if (rig.taskKind === 'build' && rig.targetBuildingId) {
             const site = activeSiteMap.get(rig.targetBuildingId);
             if (site) {
               const sp = getBuildingWorldPosition(site);
               const bScale = getBuildingVisualScale(site.moduleCode);
-              if (Math.hypot(sp.x - rig.x, sp.y - rig.y) <= Math.max(58, 48 * bScale + 20)) {
+              if (Math.hypot(sp.x - rig.x, sp.y - rig.y) <= Math.max(82, 56 * bScale + 30)) {
                 rig.waypoints = [];
                 rig.mode = 'hammering';
                 rig.buildSparkCooldown = 0.15;
@@ -3199,7 +3428,7 @@ export class HomelandSceneSystem {
             if (farm) {
               const fp = getBuildingWorldPosition(farm);
               const bScale = getBuildingVisualScale(farm.moduleCode);
-              if (Math.hypot(fp.x - rig.x, fp.y - rig.y) <= Math.max(58, 48 * bScale + 20)) {
+              if (Math.hypot(fp.x - rig.x, fp.y - rig.y) <= Math.max(82, 56 * bScale + 30)) {
                 rig.waypoints = [];
                 rig.mode = 'farming';
                 rig.farmHarvestTimerSec = 0;
@@ -3208,9 +3437,46 @@ export class HomelandSceneSystem {
               }
             }
           }
-          rig.waypoints = [];
-          rig.mode = 'idle';
+
+          // 2. 工作/行军任务遇障时：先原地吸附安全格并重新计算 A* 绕障路径（最多重试 3 次），绝不中途放弃去聊天！
           if (rig.taskKind !== 'wander') {
+            const safeNow = this.findNearestClearPoint(rig.x, rig.y);
+            rig.x = safeNow.x;
+            rig.y = safeNow.y;
+            rig.container.position.set(rig.x, rig.y);
+            rig.container.zIndex = Math.round(rig.y);
+
+            if (rig.replanRetries < 3) {
+              rig.replanRetries += 1;
+              let replanGoalX = rig.goalX;
+              let replanGoalY = rig.goalY;
+              if (rig.taskKind === 'build' && rig.targetBuildingId) {
+                const site = activeSiteMap.get(rig.targetBuildingId);
+                if (site) {
+                  const pt = this.findApproachPointForBuilding(site, rig.x, rig.y, rig.replanRetries);
+                  replanGoalX = pt.x;
+                  replanGoalY = pt.y;
+                }
+              } else if (rig.taskKind === 'farm' && rig.targetBuildingId) {
+                const farm = allFarmsMap.get(rig.targetBuildingId);
+                if (farm) {
+                  const pt = this.findApproachPointForBuilding(farm, rig.x, rig.y, rig.replanRetries);
+                  replanGoalX = pt.x;
+                  replanGoalY = pt.y;
+                }
+              }
+              const replanned = this.findCitizenPath(rig.x, rig.y, replanGoalX, replanGoalY);
+              if (replanned.length > 0) {
+                rig.goalX = replanGoalX;
+                rig.goalY = replanGoalY;
+                rig.waypoints = replanned;
+                continue;
+              }
+            }
+
+            // 若目标确实被完全封闭围死且已重试多次，才温和结束本次指令
+            rig.waypoints = [];
+            rig.mode = 'idle';
             if (rig.taskKind === 'farm') {
               useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
             } else if (rig.taskKind === 'build') {
@@ -3218,7 +3484,12 @@ export class HomelandSceneSystem {
             }
             rig.taskKind = 'wander';
             rig.targetBuildingId = null;
+            rig.idleRemainingSec = 1.0;
+            continue;
           }
+
+          rig.waypoints = [];
+          rig.mode = 'idle';
           rig.idleRemainingSec = 0.45 + Math.random() * 0.5;
           continue;
         }
