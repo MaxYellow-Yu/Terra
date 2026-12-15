@@ -824,6 +824,8 @@ export interface HomelandCitizen {
   readonly pastDepartureCount?: number;
   /** 当前指派并持续照料中的农田建筑 ID（随云端同步，跨端或重载后自动恢复继续照料） */
   readonly assignedFarmId?: EntityId | null;
+  /** 当前指派并正在建造中的工地建筑 ID（随云端同步，跨端或重载后自动恢复继续施工） */
+  readonly assignedBuildId?: EntityId | null;
   readonly createdAt: ISODateString;
 }
 
@@ -1012,13 +1014,23 @@ export type WarehouseItemId =
   | 'prod_morning_milk'
   | 'prod_star_honey'
   | 'prod_star_truffle'
+  | 'meat_star_chicken'
+  | 'meat_cloud_mutton'
+  | 'meat_morning_beef'
+  | 'meat_royal_jelly'
+  | 'meat_boar_pork'
   | 'dish_wheat_bread'
   | 'dish_milk_omelette'
   | 'dish_berry_tart'
+  | 'dish_roast_chicken'
+  | 'dish_braised_mutton'
+  | 'dish_beef_steak'
   | 'dish_honey_pancake'
   | 'dish_moon_stew'
   | 'dish_truffle_feast'
-  | 'dish_starlight_cake';
+  | 'dish_starlight_cake'
+  | 'dish_truffle_roast_pork'
+  | 'dish_royal_meat_platter';
 
 /** 牧场可驯养牲畜品种编码 */
 export type LivestockSpeciesId =
@@ -1038,6 +1050,8 @@ export interface PastureAnimal {
   readonly growthProgress: number;
   /** 成年后畜产品产出进度（0~100，满 100 可收集入库） */
   readonly produceProgress: number;
+  /** 成年后已完成的畜牧产物收获次数（达到品种上限后进入出栏状态，最终收获对应肉类/珍品） */
+  readonly produceCyclesDone?: number;
   /** 最近一次参与繁殖的时间戳（毫秒），用于温和冷却 */
   readonly lastBredAtMs?: number;
   readonly createdAt: ISODateString;

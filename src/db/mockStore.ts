@@ -336,6 +336,8 @@ export interface WorldUIState {
   readonly movingBuildingId: EntityId | null;
   readonly selectedCitizenIds: readonly EntityId[];
   readonly rtsBoxSelectMode: boolean;
+  /** 主城底部互斥控制栏模式：none = 仅显示同级入口按钮，build = 展开模块化建造栏，rts = 展开 RTS 框选指挥栏 */
+  readonly homelandDockMode: 'none' | 'build' | 'rts';
   readonly rtsCommandEvent: HomelandRtsCommand | null;
   readonly buildChainAnchorId: EntityId | null;
   readonly buildChainHasBuiltNew: boolean;
@@ -660,6 +662,7 @@ export interface WorldActions {
   dismissCitizen(citizenId: EntityId): void;
   setStudyCompanion(citizenId: EntityId | null): void;
   setCitizenAssignedFarm(citizenIds: readonly EntityId[], farmId: EntityId | null): void;
+  setCitizenAssignedBuild(citizenIds: readonly EntityId[], buildId: EntityId | null): void;
   stampWorldEditedAt(tsMs?: number): number;
   graduateCitizenProfession(
     citizenId: EntityId,
@@ -689,6 +692,7 @@ export interface WorldActions {
   selectCitizens(citizenIds: readonly EntityId[]): void;
   clearSelectedCitizens(): void;
   setRtsBoxSelectMode(enabled: boolean): void;
+  setHomelandDockMode(mode: 'none' | 'build' | 'rts'): void;
   issueRtsCommand(command: Omit<HomelandRtsCommand, 'seq'>): void;
 
   // 二期 & 二期半：农田播种收割、丰饶物产库、星辉牧场、拓荒集市、星火厨房、暖灯小馆与幸福度生态
@@ -723,8 +727,22 @@ export interface WorldActions {
   ): { readonly ok: boolean; readonly earnedAether?: number; readonly reason?: string };
   collectPastureProduce(
     animalId: EntityId,
-  ): { readonly ok: boolean; readonly stored?: number; readonly reason?: string };
+  ): {
+    readonly ok: boolean;
+    readonly stored?: number;
+    readonly isFinalHarvest?: boolean;
+    readonly reachedFinalStage?: boolean;
+    readonly itemName?: string;
+    readonly itemIcon?: string;
+    readonly reason?: string;
+  };
   collectAllPastureProduce(): { readonly ok: boolean; readonly totalStored: number; readonly reason?: string };
+  harvestAllFinalPastureAnimals(): {
+    readonly ok: boolean;
+    readonly totalStored: number;
+    readonly harvestedAnimals: number;
+    readonly reason?: string;
+  };
   breedPastureSpecies(
     speciesId: LivestockSpeciesId,
   ): { readonly ok: boolean; readonly reason?: string };
@@ -1570,6 +1588,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       movingBuildingId: null,
       selectedCitizenIds: [],
       rtsBoxSelectMode: false,
+      homelandDockMode: 'none',
       rtsCommandEvent: null,
       buildChainAnchorId: null,
       buildChainHasBuiltNew: false,
@@ -1612,6 +1631,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           movingBuildingId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
+          homelandDockMode: 'none',
           rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
@@ -1632,6 +1652,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           movingBuildingId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
+          homelandDockMode: 'none',
           rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
@@ -1667,6 +1688,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           movingBuildingId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
+          homelandDockMode: 'none',
           rtsCommandEvent: null,
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
@@ -1720,6 +1742,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           movingBuildingId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
+          homelandDockMode: 'none',
           rtsCommandEvent: null,
         });
       },
@@ -1951,6 +1974,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         set({
           activeBuildBrush: brush,
           interactionMode: brush ? 'build' : 'explore',
+          ...(brush
+            ? {
+                homelandDockMode: 'build' as const,
+                selectedCitizenIds: [],
+                rtsBoxSelectMode: false,
+              }
+            : {}),
           buildChainAnchorId: null,
           buildChainHasBuiltNew: false,
           selectedBuildingId: brush ? null : get().selectedBuildingId,
@@ -3444,7 +3474,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             b.id === buildingId ? { ...b, isDeleted: true, updatedAt: nowIso } : b,
           ),
           citizens: (state.citizens ?? []).map((c) =>
-            c.assignedFarmId === buildingId ? { ...c, assignedFarmId: null } : c,
+            c.assignedFarmId === buildingId || c.assignedBuildId === buildingId
+              ? {
+                  ...c,
+                  ...(c.assignedFarmId === buildingId ? { assignedFarmId: null } : {}),
+                  ...(c.assignedBuildId === buildingId ? { assignedBuildId: null } : {}),
+                }
+              : c,
           ),
           homelandLinks: remainingLinks,
           selectedBuildingId:
@@ -5122,11 +5158,36 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const nextCitizens = current.map((c) => {
           if (!idSet.has(c.id)) return c;
           const prevFarmId = c.assignedFarmId ?? null;
-          if (prevFarmId === farmId) return c;
+          const nextBuildId = farmId ? null : (c.assignedBuildId ?? null);
+          if (prevFarmId === farmId && (c.assignedBuildId ?? null) === nextBuildId) return c;
           changed = true;
           return {
             ...c,
             assignedFarmId: farmId,
+            assignedBuildId: nextBuildId,
+          };
+        });
+        if (changed) {
+          set({ citizens: nextCitizens });
+        }
+      },
+
+      setCitizenAssignedBuild: (citizenIds, buildId) => {
+        if (citizenIds.length === 0) return;
+        const state = get();
+        const idSet = new Set(citizenIds);
+        const current = state.citizens ?? [];
+        let changed = false;
+        const nextCitizens = current.map((c) => {
+          if (!idSet.has(c.id)) return c;
+          const prevBuildId = c.assignedBuildId ?? null;
+          const nextFarmId = buildId ? null : (c.assignedFarmId ?? null);
+          if (prevBuildId === buildId && (c.assignedFarmId ?? null) === nextFarmId) return c;
+          changed = true;
+          return {
+            ...c,
+            assignedBuildId: buildId,
+            assignedFarmId: nextFarmId,
           };
         });
         if (changed) {
@@ -5295,6 +5356,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             };
             set({
               buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
+              citizens: (state.citizens ?? []).map((c) =>
+                c.assignedBuildId === buildingId ? { ...c, assignedBuildId: null } : c,
+              ),
               lastBuildFeedback: allDone
                 ? `🎉 大型奇观「${target.label ?? def.label}」全部 ${totalStages} 阶段竣工落成！永恒星辉照耀母港！`
                 : `✨ 「${target.label ?? def.label}」第 ${nextStage}/${totalStages} 阶段「${stageTitle}」已完工！点击建筑或专注结算后即可投入下一阶段材料。`,
@@ -5327,6 +5391,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           buildings: state.buildings.map((b) => (b.id === buildingId ? updated : b)),
           ...(finished
             ? {
+                citizens: (state.citizens ?? []).map((c) =>
+                  c.assignedBuildId === buildingId ? { ...c, assignedBuildId: null } : c,
+                ),
                 lastBuildFeedback: `✨ 居民们已齐心建成「${target.label ?? def?.label ?? '新建筑'}」！点击即可启用功能。`,
               }
             : {}),
@@ -5392,7 +5459,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const filtered = Array.from(new Set(citizenIds)).filter((id) => validSet.has(id));
         set({
           selectedCitizenIds: filtered,
-          ...(filtered.length > 0 ? { selectedBuildingId: null, selectedLinkId: null } : {}),
+          ...(filtered.length > 0
+            ? {
+                selectedBuildingId: null,
+                selectedLinkId: null,
+                homelandDockMode: 'rts' as const,
+                interactionMode: 'explore' as const,
+                activeBuildBrush: null,
+              }
+            : {}),
         });
       },
 
@@ -5405,12 +5480,42 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           rtsBoxSelectMode: enabled,
           ...(enabled
             ? {
-                interactionMode: 'explore',
+                homelandDockMode: 'rts' as const,
+                interactionMode: 'explore' as const,
                 activeBuildBrush: null,
                 movingBuildingId: null,
               }
             : {}),
         });
+      },
+
+      setHomelandDockMode: (mode) => {
+        if (mode === 'build') {
+          set({
+            homelandDockMode: 'build',
+            selectedCitizenIds: [],
+            rtsBoxSelectMode: false,
+          });
+        } else if (mode === 'rts') {
+          set({
+            homelandDockMode: 'rts',
+            activeBuildBrush: null,
+            interactionMode: 'explore',
+            buildChainAnchorId: null,
+            buildChainHasBuiltNew: false,
+            movingBuildingId: null,
+          });
+        } else {
+          set({
+            homelandDockMode: 'none',
+            activeBuildBrush: null,
+            interactionMode: 'explore',
+            buildChainAnchorId: null,
+            buildChainHasBuiltNew: false,
+            rtsBoxSelectMode: false,
+            selectedCitizenIds: [],
+          });
+        }
       },
 
       issueRtsCommand: (command) => {
@@ -5788,19 +5893,52 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const curr = normalizeGranaryState(state.granaryState);
         const animals = curr.pastureAnimals ?? [];
         const target = animals.find((a) => a.id === animalId);
-        if (!target || target.stage !== 'adult' || target.produceProgress < 100) {
-          return { ok: false, reason: '该牲畜尚未产出可收集物产' };
+        if (!target || target.stage !== 'adult') {
+          return { ok: false, reason: '该牲畜尚未成年' };
         }
         const spDef = getLivestockSpeciesDef(target.speciesId);
         if (!spDef) return { ok: false, reason: '未知品种' };
-        const prodDef = getWarehouseItemDef(spDef.productItemId);
+
+        const cyclesDone = target.produceCyclesDone ?? 0;
+        const isFinalStage = cyclesDone >= spDef.maxProduceCycles;
         const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
         const room = Math.max(0, capacity - computeWarehouseUsedSlots(nextItems));
         if (room <= 0) {
           return { ok: false, reason: '「丰饶物产库」已存满，请先出售、烹调或叠建扩容！' };
         }
+
+        if (isFinalStage) {
+          // 产期已满：最终出栏收获对应肉类/珍品并腾出畜栏
+          const finalDef = getWarehouseItemDef(spDef.finalHarvestItemId);
+          const stored = Math.min(spDef.finalHarvestYield, room);
+          nextItems[spDef.finalHarvestItemId] = (nextItems[spDef.finalHarvestItemId] ?? 0) + stored;
+          set({
+            granaryState: {
+              ...curr,
+              items: nextItems,
+              storedGrain: computeWarehouseUsedSlots(nextItems),
+              totalGrainHarvested: curr.totalGrainHarvested + stored,
+              pastureAnimals: animals.filter((a) => a.id !== animalId),
+            },
+            lastBuildFeedback: `${finalDef?.icon ?? '🥩'} 「${target.name}」圆满出栏，收获 +${stored}「${finalDef?.name ?? '肉类'}」入库并腾出 1 个畜栏！`,
+          });
+          return {
+            ok: true,
+            stored,
+            isFinalHarvest: true,
+            itemName: finalDef?.name,
+            itemIcon: finalDef?.icon,
+          };
+        }
+
+        if (target.produceProgress < 100) {
+          return { ok: false, reason: '该牲畜尚未产出可收集物产' };
+        }
+        const prodDef = getWarehouseItemDef(spDef.productItemId);
         const stored = Math.min(spDef.productYield, room);
         nextItems[spDef.productItemId] = (nextItems[spDef.productItemId] ?? 0) + stored;
+        const nextCycles = cyclesDone + 1;
+        const reachedFinalStage = nextCycles >= spDef.maxProduceCycles;
         set({
           granaryState: {
             ...curr,
@@ -5808,12 +5946,27 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             storedGrain: computeWarehouseUsedSlots(nextItems),
             totalGrainHarvested: curr.totalGrainHarvested + stored,
             pastureAnimals: animals.map((a) =>
-              a.id === animalId ? { ...a, produceProgress: 0 } : a,
+              a.id === animalId
+                ? {
+                    ...a,
+                    produceCyclesDone: nextCycles,
+                    produceProgress: reachedFinalStage ? 100 : 0,
+                  }
+                : a,
             ),
           },
-          lastBuildFeedback: `${prodDef?.icon ?? '🥛'} 收集 +${stored}「${prodDef?.name ?? '畜产'}」存入丰饶物产库！`,
+          lastBuildFeedback: reachedFinalStage
+            ? `${prodDef?.icon ?? '🥛'} 收集最后一次 +${stored}「${prodDef?.name ?? '畜产'}」！「${target.name}」已达产期上限，可出栏收获肉类或先繁育幼崽！`
+            : `${prodDef?.icon ?? '🥛'} 收集 +${stored}「${prodDef?.name ?? '畜产'}」入库（剩余可产出 ${spDef.maxProduceCycles - nextCycles} 次）！`,
         });
-        return { ok: true, stored };
+        return {
+          ok: true,
+          stored,
+          isFinalHarvest: false,
+          reachedFinalStage,
+          itemName: prodDef?.name,
+          itemIcon: prodDef?.icon,
+        };
       },
 
       collectAllPastureProduce: () => {
@@ -5832,19 +5985,28 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         let used = computeWarehouseUsedSlots(nextItems);
         let totalStored = 0;
         const nextAnimals = animals.map((a) => {
-          if (a.stage !== 'adult' || a.produceProgress < 100) return a;
           const spDef = getLivestockSpeciesDef(a.speciesId);
           if (!spDef) return a;
+          const cyclesDone = a.produceCyclesDone ?? 0;
+          // 一键收集仅收集常规畜产，不误收已满产期的出栏个体（方便玩家先留种繁育再出栏）
+          if (a.stage !== 'adult' || cyclesDone >= spDef.maxProduceCycles || a.produceProgress < 100) {
+            return a;
+          }
           const room = Math.max(0, capacity - used);
           if (room <= 0) return a;
           const stored = Math.min(spDef.productYield, room);
           nextItems[spDef.productItemId] = (nextItems[spDef.productItemId] ?? 0) + stored;
           used += stored;
           totalStored += stored;
-          return { ...a, produceProgress: 0 };
+          const nextCycles = cyclesDone + 1;
+          return {
+            ...a,
+            produceCyclesDone: nextCycles,
+            produceProgress: nextCycles >= spDef.maxProduceCycles ? 100 : 0,
+          };
         });
         if (totalStored <= 0) {
-          return { ok: false, totalStored: 0, reason: '暂无可收集的成熟畜产或物产库已满' };
+          return { ok: false, totalStored: 0, reason: '暂无可收集的常规畜产或物产库已满' };
         }
         set({
           granaryState: {
@@ -5854,9 +6016,69 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             totalGrainHarvested: curr.totalGrainHarvested + totalStored,
             pastureAnimals: nextAnimals,
           },
-          lastBuildFeedback: `🥛 已一键收集 ${totalStored} 份畜牧产物存入丰饶物产库！`,
+          lastBuildFeedback: `🥛 已一键收集 ${totalStored} 份常规畜牧产物存入丰饶物产库！`,
         });
         return { ok: true, totalStored };
+      },
+
+      harvestAllFinalPastureAnimals: () => {
+        const state = get();
+        const capacity = computeHomelandGrainCapacity(state.buildings);
+        if (capacity <= 0) {
+          return {
+            ok: false,
+            totalStored: 0,
+            harvestedAnimals: 0,
+            reason: '⚠️ 尚未建成「丰饶物产库」，肉类无处存放！请先建成物产库。',
+          };
+        }
+        const curr = normalizeGranaryState(state.granaryState);
+        const animals = curr.pastureAnimals ?? [];
+        const nextItems: Partial<Record<WarehouseItemId, number>> = { ...(curr.items ?? {}) };
+        let used = computeWarehouseUsedSlots(nextItems);
+        let totalStored = 0;
+        let harvestedAnimals = 0;
+        const remainingAnimals: PastureAnimal[] = [];
+        for (const a of animals) {
+          const spDef = getLivestockSpeciesDef(a.speciesId);
+          const isFinal =
+            Boolean(spDef) &&
+            a.stage === 'adult' &&
+            (a.produceCyclesDone ?? 0) >= spDef!.maxProduceCycles;
+          if (!isFinal || !spDef) {
+            remainingAnimals.push(a);
+            continue;
+          }
+          const room = Math.max(0, capacity - used);
+          if (room <= 0) {
+            remainingAnimals.push(a);
+            continue;
+          }
+          const stored = Math.min(spDef.finalHarvestYield, room);
+          nextItems[spDef.finalHarvestItemId] = (nextItems[spDef.finalHarvestItemId] ?? 0) + stored;
+          used += stored;
+          totalStored += stored;
+          harvestedAnimals += 1;
+        }
+        if (harvestedAnimals <= 0) {
+          return {
+            ok: false,
+            totalStored: 0,
+            harvestedAnimals: 0,
+            reason: '暂无可出栏收获肉类的牲畜或物产库已满',
+          };
+        }
+        set({
+          granaryState: {
+            ...curr,
+            items: nextItems,
+            storedGrain: used,
+            totalGrainHarvested: curr.totalGrainHarvested + totalStored,
+            pastureAnimals: remainingAnimals,
+          },
+          lastBuildFeedback: `🥩 已收获 ${harvestedAnimals} 只圆满出栏牲畜，获得 ${totalStored} 份肉类/珍品入库并腾出畜栏！`,
+        });
+        return { ok: true, totalStored, harvestedAnimals };
       },
 
       breedPastureSpecies: (speciesId) => {
@@ -6091,6 +6313,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 };
               }
               return { ...a, growthProgress: nextG };
+            }
+            if ((a.produceCyclesDone ?? 0) >= spDef.maxProduceCycles) {
+              return a.produceProgress < 100 ? { ...a, produceProgress: 100 } : a;
             }
             if (a.produceProgress < 100) {
               const inc =
@@ -6811,6 +7036,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                     growthProgress: 100,
                   }
                 : { ...a, growthProgress: nextG };
+            }
+            if ((a.produceCyclesDone ?? 0) >= spDef.maxProduceCycles) {
+              return a.produceProgress < 100 ? { ...a, produceProgress: 100 } : a;
             }
             if (a.produceProgress < 100) {
               pastureChanged = true;

@@ -17,6 +17,7 @@ export function PasturePanel() {
   const granary = useWorldStore((s) => s.granaryState);
   const collectPastureProduce = useWorldStore((s) => s.collectPastureProduce);
   const collectAllPastureProduce = useWorldStore((s) => s.collectAllPastureProduce);
+  const harvestAllFinalPastureAnimals = useWorldStore((s) => s.harvestAllFinalPastureAnimals);
   const breedPastureSpecies = useWorldStore((s) => s.breedPastureSpecies);
 
   const [feedback, setFeedback] = useState<{ readonly ok: boolean; readonly text: string } | null>(
@@ -27,7 +28,16 @@ export function PasturePanel() {
   const items = granary?.items ?? {};
   const pastureCap = computeHomelandPastureCapacity(buildings);
   const warehouseCap = computeHomelandGrainCapacity(buildings);
-  const readyCount = animals.filter((a) => a.stage === 'adult' && a.produceProgress >= 100).length;
+  const readyProduceCount = animals.filter((a) => {
+    const sp = getLivestockSpeciesDef(a.speciesId);
+    if (!sp || a.stage !== 'adult') return false;
+    return (a.produceCyclesDone ?? 0) < sp.maxProduceCycles && a.produceProgress >= 100;
+  }).length;
+  const readyFinalCount = animals.filter((a) => {
+    const sp = getLivestockSpeciesDef(a.speciesId);
+    if (!sp || a.stage !== 'adult') return false;
+    return (a.produceCyclesDone ?? 0) >= sp.maxProduceCycles;
+  }).length;
 
   const speciesCounts = new Map<string, { adults: number; readyParents: number; total: number }>();
   const nowMs = Date.now();
@@ -50,26 +60,45 @@ export function PasturePanel() {
         <div>
           <h3 className="text-base font-bold text-white">星辉牧场畜栏（{animals.length}/{pastureCap}）</h3>
           <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-            幼崽随时间与专注学习长大成年后自动产出畜牧产物；同种成年 ≥ 2 只即可消耗饲料繁育新幼崽！
+            成年个体产出有限次数畜产后将进入出栏态，可最终收获鸡肉、牛肉等肉类并腾出畜栏；出栏前可先用同种成年 ≥ 2 只繁育新幼崽！
           </p>
         </div>
-        <button
-          type="button"
-          disabled={readyCount === 0}
-          onClick={() => {
-            const res = collectAllPastureProduce();
-            setFeedback({
-              ok: res.ok,
-              text: res.ok
-                ? `🥛 已一键收集 ${res.totalStored} 份畜牧产物存入丰饶物产库！`
-                : res.reason ?? '暂无可收集产物',
-            });
-          }}
-          className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-3.5 py-2 text-xs font-bold text-[#070B16] shadow transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <PackageCheck className="h-4 w-4" />
-          <span>一键收集全部畜产（{readyCount}）</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={readyProduceCount === 0}
+            onClick={() => {
+              const res = collectAllPastureProduce();
+              setFeedback({
+                ok: res.ok,
+                text: res.ok
+                  ? `🥛 已一键收集 ${res.totalStored} 份常规畜牧产物存入丰饶物产库！`
+                  : res.reason ?? '暂无可收集产物',
+              });
+            }}
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-3 py-2 text-xs font-bold text-[#070B16] shadow transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <PackageCheck className="h-4 w-4" />
+            <span>一键收畜产（{readyProduceCount}）</span>
+          </button>
+          {readyFinalCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const res = harvestAllFinalPastureAnimals();
+                setFeedback({
+                  ok: res.ok,
+                  text: res.ok
+                    ? `🥩 已收获 ${res.harvestedAnimals} 只出栏牲畜，共入库 ${res.totalStored} 份肉类/珍品！`
+                    : res.reason ?? '暂无可出栏牲畜',
+                });
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 px-3 py-2 text-xs font-bold text-white shadow transition hover:brightness-110"
+            >
+              <span>🥩 一键收出栏肉类（{readyFinalCount}）</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {warehouseCap <= 0 && (
@@ -168,16 +197,25 @@ export function PasturePanel() {
           {animals.map((animal) => {
             const spDef = getLivestockSpeciesDef(animal.speciesId);
             const prodDef = spDef ? getWarehouseItemDef(spDef.productItemId) : undefined;
+            const finalDef = spDef ? getWarehouseItemDef(spDef.finalHarvestItemId) : undefined;
             const isAdult = animal.stage === 'adult';
-            const canCollect = isAdult && animal.produceProgress >= 100;
-            const pct = Math.round(isAdult ? animal.produceProgress : animal.growthProgress);
+            const maxCycles = spDef?.maxProduceCycles ?? 4;
+            const cyclesDone = animal.produceCyclesDone ?? 0;
+            const remainingCycles = Math.max(0, maxCycles - cyclesDone);
+            const isFinalStage = isAdult && cyclesDone >= maxCycles;
+            const canCollect = isAdult && (isFinalStage || animal.produceProgress >= 100);
+            const pct = Math.round(
+              isFinalStage ? 100 : isAdult ? animal.produceProgress : animal.growthProgress,
+            );
             return (
               <div
                 key={animal.id}
                 className={`rounded-2xl border p-3 transition ${
-                  canCollect
-                    ? 'border-[#F59E0B]/55 bg-[#F59E0B]/10'
-                    : 'border-[#F4EFE6]/12 bg-[#10182C]/80'
+                  isFinalStage
+                    ? 'border-rose-400/55 bg-gradient-to-br from-rose-500/14 to-amber-500/10'
+                    : canCollect
+                      ? 'border-[#F59E0B]/55 bg-[#F59E0B]/10'
+                      : 'border-[#F4EFE6]/12 bg-[#10182C]/80'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -186,29 +224,39 @@ export function PasturePanel() {
                     <div>
                       <div className="text-xs font-bold text-white">{animal.name}</div>
                       <div className="text-[10px] text-[#94A3B8]">
-                        {isAdult
-                          ? `成年 · 产出 ${prodDef?.icon ?? ''}${prodDef?.name ?? ''} ×${spDef?.productYield ?? 1}`
-                          : '幼年期 · 正在成长'}
+                        {isFinalStage
+                          ? `产期圆满 · 出栏收获 ${finalDef?.icon ?? '🥩'}${finalDef?.name ?? '肉类'} ×${spDef?.finalHarvestYield ?? 2}`
+                          : isAdult
+                            ? `成年 · 产 ${prodDef?.icon ?? ''}${prodDef?.name ?? ''} ×${spDef?.productYield ?? 1}（余 ${remainingCycles}/${maxCycles} 次）`
+                            : `幼年期 · 成年后可产 ${maxCycles} 次，最终产${finalDef?.name ?? '肉类'}`}
                       </div>
                     </div>
                   </div>
                   <span
                     className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                      canCollect
-                        ? 'bg-[#F59E0B]/25 text-[#FEF3C7]'
-                        : isAdult
-                          ? 'bg-[#38BDF8]/15 text-[#BAE6FD]'
-                          : 'bg-emerald-500/18 text-emerald-200'
+                      isFinalStage
+                        ? 'bg-rose-500/25 text-rose-100'
+                        : canCollect
+                          ? 'bg-[#F59E0B]/25 text-[#FEF3C7]'
+                          : isAdult
+                            ? 'bg-[#38BDF8]/15 text-[#BAE6FD]'
+                            : 'bg-emerald-500/18 text-emerald-200'
                     }`}
                   >
-                    {canCollect ? '可收集' : `${pct}%`}
+                    {isFinalStage ? '可出栏' : canCollect ? '可收集' : `${pct}%`}
                   </span>
                 </div>
 
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#070B16]">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      canCollect ? 'bg-[#F59E0B]' : isAdult ? 'bg-[#38BDF8]' : 'bg-emerald-400'
+                      isFinalStage
+                        ? 'bg-gradient-to-r from-rose-400 to-amber-400'
+                        : canCollect
+                          ? 'bg-[#F59E0B]'
+                          : isAdult
+                            ? 'bg-[#38BDF8]'
+                            : 'bg-emerald-400'
                     }`}
                     style={{ width: `${Math.max(4, pct)}%` }}
                   />
@@ -222,13 +270,23 @@ export function PasturePanel() {
                       setFeedback({
                         ok: res.ok,
                         text: res.ok
-                          ? `${prodDef?.icon ?? '🥛'} 已收集 +${res.stored}「${prodDef?.name}」存入物产库！`
+                          ? res.isFinalHarvest
+                            ? `${res.itemIcon ?? '🥩'} 已出栏收获 +${res.stored}「${res.itemName}」并腾出 1 个畜栏！`
+                            : res.reachedFinalStage
+                              ? `${res.itemIcon ?? '🥛'} 收集最后一次 +${res.stored}「${res.itemName}」，现在可收获肉类出栏或先繁育！`
+                              : `${res.itemIcon ?? '🥛'} 已收集 +${res.stored}「${res.itemName}」存入物产库！`
                           : res.reason ?? '收集失败',
                       });
                     }}
-                    className="mt-2.5 w-full rounded-xl bg-[#F59E0B]/25 py-1.5 text-xs font-bold text-[#FEF3C7] ring-1 ring-[#F59E0B]/45 transition hover:bg-[#F59E0B]/35"
+                    className={`mt-2.5 w-full rounded-xl py-1.5 text-xs font-bold transition ${
+                      isFinalStage
+                        ? 'bg-gradient-to-r from-rose-500/35 to-amber-500/35 text-rose-100 ring-1 ring-rose-400/55 hover:brightness-110'
+                        : 'bg-[#F59E0B]/25 text-[#FEF3C7] ring-1 ring-[#F59E0B]/45 hover:bg-[#F59E0B]/35'
+                    }`}
                   >
-                    收集 {prodDef?.icon ?? ''}{prodDef?.name} ×{spDef?.productYield ?? 1}
+                    {isFinalStage
+                      ? `收获 ${finalDef?.icon ?? '🥩'}${finalDef?.name ?? '肉类'} ×${spDef?.finalHarvestYield ?? 2}（出栏腾栏）`
+                      : `收集 ${prodDef?.icon ?? ''}${prodDef?.name} ×${spDef?.productYield ?? 1}（余 ${remainingCycles} 次）`}
                   </button>
                 )}
               </div>

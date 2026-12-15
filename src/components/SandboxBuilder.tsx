@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Hammer, Lock, Moon, RotateCw, Sparkles, Sun, X } from 'lucide-react';
+import {
+  Lock,
+  Moon,
+  MousePointerSquareDashed,
+  RotateCw,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
 import {
   BUILDING_CATALOG,
   canAffordCost,
@@ -45,9 +53,9 @@ function formatCompactCost(def: BuildingBlueprintDef): string {
 const EMPTY_CLEARED_CONTINENTS: readonly never[] = [];
 
 export function SandboxBuilder() {
-  const [collapsed, setCollapsed] = useState(false);
   const [activeCategory, setActiveCategory] = useState<BuilderCategory>('all');
 
+  const homelandDockMode = useWorldStore((s) => s.homelandDockMode);
   const resources = useWorldStore((s) => s.habitState.resources);
   const buildings = useWorldStore((s) => s.buildings);
   const unlockedBlueprints = useWorldStore((s) => s.unlockedBlueprints);
@@ -57,6 +65,7 @@ export function SandboxBuilder() {
   const isNightMode = useWorldStore((s) => s.isNightMode);
   const lastBuildFeedback = useWorldStore((s) => s.lastBuildFeedback);
 
+  const setHomelandDockMode = useWorldStore((s) => s.setHomelandDockMode);
   const setActiveBuildBrush = useWorldStore((s) => s.setActiveBuildBrush);
   const setBuildFeedback = useWorldStore((s) => s.setBuildFeedback);
   const cycleBuildRotation = useWorldStore((s) => s.cycleBuildRotation);
@@ -149,19 +158,9 @@ export function SandboxBuilder() {
     }
   };
 
-  if (collapsed) {
-    return (
-      <div className="pointer-events-auto flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setCollapsed(false)}
-          className="flex items-center gap-2 rounded-full border border-[#F4EFE6]/18 bg-[#0F1729]/86 px-4 py-2 text-xs font-medium text-[#F4EFE6] backdrop-blur-xl shadow-lg transition hover:border-[#38BDF8]/45"
-        >
-          <Hammer className="h-3.5 w-3.5 text-[#38BDF8]" />
-          <span>展开模块化建造</span>
-        </button>
-      </div>
-    );
+  // 互斥控制：仅在 homelandDockMode === 'build' 时展开模块化建造栏（收起态和 RTS 态由同级底部胶囊栏承载）
+  if (homelandDockMode !== 'build') {
+    return null;
   }
 
   return (
@@ -242,10 +241,17 @@ export function SandboxBuilder() {
 
             <button
               type="button"
-              onClick={() => {
-                setActiveBuildBrush(null);
-                setCollapsed(true);
-              }}
+              onClick={() => setHomelandDockMode('rts')}
+              title="切换至 RTS 框选指挥栏（自动收起建造栏）"
+              className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#BAE6FD] transition hover:bg-[#38BDF8]/22 sm:px-2 sm:text-[10.5px]"
+            >
+              <MousePointerSquareDashed className="h-3 w-3 text-[#38BDF8]" />
+              <span className="hidden sm:inline">RTS指挥</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHomelandDockMode('none')}
               className="rounded-md p-1 text-[#F4EFE6]/70 transition hover:bg-[#F4EFE6]/14 hover:text-white"
               title="收起建造栏"
             >

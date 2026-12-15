@@ -61,6 +61,7 @@ export function computeMeaningfulWorldHash(snapshot: WorldSnapshot): string {
     lastMealName: c.lastMealName ?? null,
     pastDepartureCount: c.pastDepartureCount ?? 0,
     assignedFarmId: c.assignedFarmId ?? null,
+    assignedBuildId: c.assignedBuildId ?? null,
   }));
 
   const gs = snapshot.granaryState;
@@ -75,6 +76,7 @@ export function computeMeaningfulWorldHash(snapshot: WorldSnapshot): string {
           name: a.name,
           stage: a.stage,
           produceReady: a.produceProgress >= 100,
+          produceCyclesDone: a.produceCyclesDone ?? 0,
           createdAt: a.createdAt,
         })),
         unlockedAgroIds: gs.unlockedAgroIds ?? [],
