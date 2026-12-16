@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   CalendarDays,
+  MessageSquareHeart,
   ScrollText,
   Settings,
   X,
@@ -21,6 +22,7 @@ import {
   HomelandRtsBar,
   ModularBuildDock,
   ParchmentClipboard,
+  ResidentDialogueDrawer,
   ResourcePill,
   SettingsModal,
   WorldTitleHeader,
@@ -62,8 +64,11 @@ export function App() {
   const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
   const bounties = useWorldStore((s) => s.bounties);
   const nodes = useWorldStore((s) => s.nodes);
+  const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
+  const hasTodayBriefing = dailyBriefingCache?.dateYmd === getLocalDateString();
 
   const [session, setSession] = useState<Session | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
@@ -330,6 +335,20 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => openResidentDialogue()}
+            className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/35 bg-[#12192E]/84 px-3.5 py-2.5 text-xs font-medium text-[#FEF3C7] backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#F59E0B]/70 hover:bg-[#1D243C]/92 hover:text-white"
+            title="打开居民伴读对话（每日早报 / 辅助提灯塔 / 水课划重点 / 一句话排期 / 顺延拆小 / Obsidian 笔记上下文）"
+            aria-label="打开居民伴读对话"
+          >
+            <MessageSquareHeart className="h-4 w-4 text-[#F59E0B]" />
+            <span>伴读对话</span>
+            {!hasTodayBriefing && (
+              <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_8px_#F59E0B]" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#38BDF8]/45 hover:bg-[#16233E]/90 hover:text-white"
             title="打开设置（科目与章节 / 习惯设置 / 账号云同步 / 防干扰与权限）"
@@ -447,6 +466,21 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => {
+              setMobileDrawer(null);
+              openResidentDialogue();
+            }}
+            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/45 bg-[#12192E]/88 px-3 py-2 text-[11px] font-semibold text-[#FEF3C7] backdrop-blur-xl shadow-lg transition active:scale-95"
+          >
+            <MessageSquareHeart className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>伴读</span>
+            {!hasTodayBriefing && (
+              <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'))
             }
@@ -545,6 +579,9 @@ export function App() {
 
       {/* 主城功能建筑交互面板（博物院/观象台/炼金温室/时光邮局/荣光纪念厅/悬赏公会/蓝图藏经阁） */}
       <HomelandBuildingModal />
+
+      {/* 居民 AI 伴读对话抽屉（支持零 API 本地模式 + OpenAI 兼容模型 + Obsidian 笔记上下文） */}
+      <ResidentDialogueDrawer />
 
       {/* 每日 24:00 后首次打开弹出的星露谷风一日结算手账 */}
       {!isInSanctum && <DailySummaryModal />}

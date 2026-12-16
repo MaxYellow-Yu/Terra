@@ -4,6 +4,7 @@ import {
   GraduationCap,
   Hammer,
   Heart,
+  MessageSquareHeart,
   MousePointerSquareDashed,
   Users,
   Wheat,
@@ -50,6 +51,7 @@ export function HomelandRtsBar() {
   const issueRtsCommand = useWorldStore((s) => s.issueRtsCommand);
   const openFunctionalBuilding = useWorldStore((s) => s.openFunctionalBuilding);
   const recallPioneerAtHarbor = useWorldStore((s) => s.recallPioneerAtHarbor);
+  const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
 
   if (
     worldView.kind !== 'homeland' ||
@@ -300,6 +302,21 @@ export function HomelandRtsBar() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                openResidentDialogue({ citizenId: selectedCitizens[0]!.id })
+              }
+              className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#F59E0B]/28 to-[#38BDF8]/24 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] ring-1 ring-[#F59E0B]/50 transition hover:brightness-110"
+            >
+              <MessageSquareHeart className="h-3.5 w-3.5 text-[#F59E0B]" />
+              <span>
+                {selectedCitizens.length === 1
+                  ? `与 ${selectedCitizens[0]!.name} 对话`
+                  : '与领队对话'}
+              </span>
+            </button>
+
             {activeSites.length > 0 && (
               <button
                 type="button"

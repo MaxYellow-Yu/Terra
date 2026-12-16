@@ -79,6 +79,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
   const startCustomSubtaskFocusSession = useWorldStore(
     (s) => s.startCustomSubtaskFocusSession,
   );
+  const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
   const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
   const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
@@ -1011,6 +1012,23 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                         ) : null
                       ) : (
                         <>
+                          {isRolledOver && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                openResidentDialogue({
+                                  action: 'rollover',
+                                  targetBountyId: bounty.id,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-400/55 bg-fuchsia-500/24 px-2.5 py-1 text-[11px] font-semibold text-fuchsia-100 transition hover:bg-fuchsia-500/38"
+                              title="让伴读居民把这个顺延任务拆成 15 分钟微步骤，一键写回子任务"
+                            >
+                              <Sparkles className="h-3 w-3 text-fuchsia-300" />
+                              请居民拆小
+                            </button>
+                          )}
                           {allSubtasksDone && (
                             <button
                               type="button"

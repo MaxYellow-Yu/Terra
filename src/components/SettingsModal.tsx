@@ -78,6 +78,7 @@ import {
   type CivilizationStyle,
   type HabitCategory,
 } from '@/types/world';
+import { AiObsidianSettingsTab } from './AiObsidianSettingsTab';
 
 export type UnifiedSettingsTab = SettingsModalTab;
 type MobileCourseAccordion = 'subject' | 'chapter';
@@ -1040,8 +1041,8 @@ export function SettingsModal({
           </button>
         </header>
 
-        {/* 四大分栏切换栏 */}
-        <div className="grid grid-cols-4 gap-1 border-b border-[#F4EFE6]/10 bg-[#080D1A]/80 p-1.5 sm:gap-1.5 sm:p-2">
+        {/* 五大分栏切换栏 */}
+        <div className="grid grid-cols-5 gap-1 border-b border-[#F4EFE6]/10 bg-[#080D1A]/80 p-1.5 sm:gap-1.5 sm:p-2">
           <button
             type="button"
             onClick={() => setActiveTab('courses')}
@@ -1069,6 +1070,20 @@ export function SettingsModal({
             <Activity className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
             <span className="hidden sm:inline">习惯事件设置</span>
             <span className="whitespace-nowrap sm:hidden">习惯设置</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ai')}
+            className={`flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-2 sm:text-xs ${
+              activeTab === 'ai'
+                ? 'bg-violet-500/22 text-violet-100 ring-1 ring-violet-400/45'
+                : 'text-[#94A3B8] hover:bg-[#F4EFE6]/6 hover:text-white'
+            }`}
+          >
+            <Sparkles className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
+            <span className="hidden sm:inline">AI 与笔记</span>
+            <span className="whitespace-nowrap sm:hidden">AI笔记</span>
           </button>
 
           <button
@@ -1578,6 +1593,9 @@ export function SettingsModal({
         })()}
 
         {/* ==================== 分栏 3：账号与云同步 ==================== */}
+        {/* ==================== 分栏 3：AI 居民与 Obsidian 笔记配置 ==================== */}
+        {activeTab === 'ai' && <AiObsidianSettingsTab />}
+
         {activeTab === 'auth' && (() => {
           const syncBadge =
             syncState === 'synced'

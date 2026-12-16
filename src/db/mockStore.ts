@@ -8,6 +8,7 @@ import {
   type ActiveScene,
   type AhaBuildingVariant,
   type AhaNote,
+  type AiResidentSettings,
   type BiomeType,
   type BountyCustomSubtask,
   type BountyDifficulty,
@@ -22,6 +23,7 @@ import {
   type CourseChapter,
   type CustomHabitItem,
   type DailyActivityRecord,
+  type DailyBriefingCache,
   type DailyCompletedBountyEntry,
   type DailyCompletedHabitEntry,
   type DailyLitNodeEntry,
@@ -316,7 +318,7 @@ export interface InspectedTerrainInfo {
   readonly elevation: number;
 }
 
-export type SettingsModalTab = 'courses' | 'habits' | 'auth' | 'guard';
+export type SettingsModalTab = 'courses' | 'habits' | 'ai' | 'auth' | 'guard';
 
 export interface HomelandRtsCommand {
   readonly seq: number;
@@ -351,6 +353,10 @@ export interface WorldUIState {
   readonly isNightMode: boolean;
   readonly isSettingsOpen: boolean;
   readonly settingsTab: SettingsModalTab;
+  readonly residentDialogueOpen: boolean;
+  readonly residentDialogueCitizenId: EntityId | null;
+  readonly residentDialogueInitialAction: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | null;
+  readonly residentDialogueTargetBountyId: EntityId | null;
   readonly activeFunctionalBuildingId: EntityId | null;
   readonly pendingChapterToPlaceId: EntityId | null;
   readonly activeSpirits: readonly HomelandSpirit[];
@@ -439,6 +445,15 @@ export interface WorldActions {
   cycleBuildRotation(): void;
   toggleNightMode(): void;
   setSettingsOpen(open: boolean, tab?: SettingsModalTab): void;
+  updateAiSettings(patch: Partial<AiResidentSettings>): void;
+  setContinentObsidianFolder(continentId: EntityId, folderPath: string): void;
+  setDailyBriefingCache(cache: DailyBriefingCache | null): void;
+  openResidentDialogue(options?: {
+    readonly citizenId?: EntityId | null;
+    readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | null;
+    readonly targetBountyId?: EntityId | null;
+  }): void;
+  closeResidentDialogue(): void;
   startPlacingChapter(continentId: EntityId, chapterId: EntityId): void;
   clearPendingChapterToPlace(): void;
   clearBuildFeedback(): void;
@@ -1558,6 +1573,8 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     lastActiveDate: state.lastActiveDate ?? null,
     lastDailySummaryDate: state.lastDailySummaryDate ?? null,
     lastObservatoryEchoDate: state.lastObservatoryEchoDate ?? null,
+    aiSettings: state.aiSettings,
+    dailyBriefingCache: state.dailyBriefingCache ?? null,
     activeFocusSession: normalizeFocusSessionForSync(state.focusSession),
     worldEditedAtMs: state.worldEditedAtMs,
     lastSyncedAt: state.lastSyncedAt,
@@ -1602,6 +1619,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       isNightMode: true,
       isSettingsOpen: false,
       settingsTab: 'courses',
+      residentDialogueOpen: false,
+      residentDialogueCitizenId: null,
+      residentDialogueInitialAction: null,
+      residentDialogueTargetBountyId: null,
       activeFunctionalBuildingId: null,
       pendingChapterToPlaceId: null,
       activeSpirits: [],
@@ -2004,6 +2025,87 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           isSettingsOpen: open,
           settingsTab: tab ?? state.settingsTab,
         }));
+      },
+
+      updateAiSettings: (patch) => {
+        set((state) => {
+          const prev: AiResidentSettings = state.aiSettings ?? {
+            providerPreset: 'siliconflow',
+            baseUrl: 'https://api.siliconflow.cn/v1',
+            apiKey: '',
+            model: 'deepseek-ai/DeepSeek-V3',
+            obsidianRepo: '',
+            obsidianBranch: 'main',
+            obsidianToken: '',
+            obsidianApiBase: '',
+            continentFolders: {},
+          };
+          return {
+            aiSettings: {
+              ...prev,
+              ...patch,
+              continentFolders: patch.continentFolders ?? prev.continentFolders ?? {},
+            },
+            worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          };
+        });
+      },
+
+      setContinentObsidianFolder: (continentId, folderPath) => {
+        const trimmed = folderPath.trim().replace(/^\/+|\/+$/g, '');
+        set((state) => {
+          const prev: AiResidentSettings = state.aiSettings ?? {
+            providerPreset: 'siliconflow',
+            baseUrl: 'https://api.siliconflow.cn/v1',
+            apiKey: '',
+            model: 'deepseek-ai/DeepSeek-V3',
+            obsidianRepo: '',
+            obsidianBranch: 'main',
+            obsidianToken: '',
+            obsidianApiBase: '',
+            continentFolders: {},
+          };
+          const nextFolders: Record<EntityId, string> = { ...(prev.continentFolders ?? {}) };
+          if (!trimmed) {
+            delete nextFolders[continentId];
+          } else {
+            nextFolders[continentId] = trimmed;
+          }
+          return {
+            aiSettings: {
+              ...prev,
+              continentFolders: nextFolders,
+            },
+            worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          };
+        });
+      },
+
+      setDailyBriefingCache: (cache) => {
+        set({ dailyBriefingCache: cache });
+      },
+
+      openResidentDialogue: (options) => {
+        const state = get();
+        const fallbackCitizenId =
+          options?.citizenId ??
+          state.studyCompanionId ??
+          (state.citizens ?? [])[0]?.id ??
+          null;
+        set({
+          residentDialogueOpen: true,
+          residentDialogueCitizenId: fallbackCitizenId,
+          residentDialogueInitialAction: options?.action ?? 'chat',
+          residentDialogueTargetBountyId: options?.targetBountyId ?? null,
+        });
+      },
+
+      closeResidentDialogue: () => {
+        set({
+          residentDialogueOpen: false,
+          residentDialogueInitialAction: null,
+          residentDialogueTargetBountyId: null,
+        });
       },
 
       startPlacingChapter: (continentId, chapterId) => {
@@ -7950,6 +8052,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 ? null
                 : curr.pendingDailySummaryDate,
             lastObservatoryEchoDate: snapshot.lastObservatoryEchoDate ?? null,
+            aiSettings: snapshot.aiSettings ?? curr.aiSettings,
+            dailyBriefingCache:
+              snapshot.dailyBriefingCache !== undefined
+                ? snapshot.dailyBriefingCache
+                : (curr.dailyBriefingCache ?? null),
             worldEditedAtMs: getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt),
             focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
             selectedNodeId:
@@ -8033,6 +8140,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             persisted.lastDailySummaryDate ?? currentState.lastDailySummaryDate ?? null,
           lastObservatoryEchoDate:
             persisted.lastObservatoryEchoDate ?? currentState.lastObservatoryEchoDate ?? null,
+          aiSettings: persisted.aiSettings ?? currentState.aiSettings,
+          dailyBriefingCache:
+            persisted.dailyBriefingCache !== undefined
+              ? persisted.dailyBriefingCache
+              : (currentState.dailyBriefingCache ?? null),
           worldEditedAtMs:
             typeof persisted.worldEditedAtMs === 'number'
               ? persisted.worldEditedAtMs

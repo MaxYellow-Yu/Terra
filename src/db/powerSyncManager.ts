@@ -2,6 +2,7 @@ import { PowerSyncDatabase } from '@powersync/web';
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import type {
   AhaNote,
+  AiResidentSettings,
   BiomeType,
   BountyCustomSubtask,
   BountyDifficulty,
@@ -16,6 +17,7 @@ import type {
   CourseChapter,
   CustomHabitItem,
   DailyActivityRecord,
+  DailyBriefingCache,
   FleetStatus,
   FocusSession,
   HabitLog,
@@ -233,6 +235,8 @@ interface ExtraSyncEnvelope {
   readonly citizens?: readonly HomelandCitizen[];
   readonly studyCompanionId?: string | null;
   readonly granaryState?: HomelandGranaryState;
+  readonly aiSettings?: AiResidentSettings;
+  readonly dailyBriefingCache?: DailyBriefingCache | null;
   readonly insightShards?: number;
   readonly worldEditedAtMs?: number;
   readonly buildingExtras?: Readonly<
@@ -422,6 +426,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     citizens: snapshot.citizens ?? [],
     studyCompanionId: snapshot.studyCompanionId ?? null,
     granaryState: snapshot.granaryState,
+    aiSettings: snapshot.aiSettings,
+    dailyBriefingCache: snapshot.dailyBriefingCache ?? null,
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
     worldEditedAtMs: snapshot.worldEditedAtMs,
     buildingExtras,
@@ -1013,6 +1019,11 @@ function assembleSnapshotFromTables(
         ? extraEnvelope.studyCompanionId
         : (fallback.studyCompanionId ?? null),
     granaryState: extraEnvelope?.granaryState ?? fallback.granaryState,
+    aiSettings: extraEnvelope?.aiSettings ?? fallback.aiSettings,
+    dailyBriefingCache:
+      extraEnvelope?.dailyBriefingCache !== undefined
+        ? extraEnvelope.dailyBriefingCache
+        : (fallback.dailyBriefingCache ?? null),
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,

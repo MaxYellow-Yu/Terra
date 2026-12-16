@@ -1,0 +1,1129 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  CalendarPlus,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  FileText,
+  Flame,
+  FolderGit2,
+  Heart,
+  ListChecks,
+  Paperclip,
+  RefreshCw,
+  Send,
+  Settings,
+  Sparkles,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  getCitizenAffinityInfo,
+  getCitizenLevelInfo,
+  getCitizenOutfitMeta,
+} from '@/db/buildingCatalog';
+import { getLocalDateString } from '@/db/mockStore';
+import { generateUUID } from '@/db/seedData';
+import {
+  clearCitizenChatHistory,
+  DEFAULT_AI_SETTINGS,
+  generateDailyBriefing,
+  isAiApiConfigured,
+  loadCitizenChatHistory,
+  saveCitizenChatHistory,
+  sendResidentDialogue,
+  type AiBeaconSuggestion,
+  type AiKeypointSuggestion,
+  type AiRolloverBreakdown,
+  type AiScheduleProposal,
+  type AttachedNotePayload,
+  type ResidentActionIntent,
+  type ResidentChatMessage,
+} from '@/services/aiResidentService';
+import {
+  fetchObsidianNoteContent,
+  fetchObsidianTree,
+  getCachedObsidianFiles,
+  isObsidianConfigured,
+  searchObsidianNotes,
+  type ObsidianFileEntry,
+} from '@/services/obsidianGitHubService';
+import { useWorldStore } from '@/store/useWorldStore';
+import { CITIZEN_PROFESSION_META, type DailyActivityRecord } from '@/types/world';
+
+const EMPTY_CITIZENS: readonly never[] = [];
+const EMPTY_DAILY_STATS: Readonly<Record<string, DailyActivityRecord>> = {};
+
+const INTENT_CHIPS: readonly {
+  readonly id: ResidentActionIntent;
+  readonly label: string;
+  readonly placeholder: string;
+}[] = [
+  {
+    id: 'chat',
+    label: '💬 自由对话',
+    placeholder: '和居民聊聊学习困惑、主城日常，或直接说想做什么...',
+  },
+  {
+    id: 'beacon',
+    label: '🏮 辅助提灯塔',
+    placeholder: '输入你模糊的疑问/章节主题（或 @ 引用 Obsidian 笔记），我帮你拆成灯塔问题...',
+  },
+  {
+    id: 'keypoints',
+    label: '⚡ 水课划重点',
+    placeholder: '粘贴水课 PPT / 讲义文字，或在上方 @ 勾选 Obsidian 笔记，我帮你提炼核心考点...',
+  },
+  {
+    id: 'schedule',
+    label: '📅 一句话排期',
+    placeholder: '例如：下周三考计网，还有 3 章没看 + 1 份实验，帮我排期拆解...',
+  },
+  {
+    id: 'rollover',
+    label: '🩹 顺延拆小',
+    placeholder: '可直接点击发送，帮我把顺延任务切成 3 个 15 分钟微小第一步...',
+  },
+];
+
+export function ResidentDialogueDrawer() {
+  const isOpen = useWorldStore((s) => s.residentDialogueOpen);
+  if (!isOpen) {
+    return null;
+  }
+  return <ResidentDialogueDrawerInner />;
+}
+
+function ResidentDialogueDrawerInner() {
+  const isOpen = true;
+  const initialCitizenId = useWorldStore((s) => s.residentDialogueCitizenId);
+  const initialAction = useWorldStore((s) => s.residentDialogueInitialAction);
+  const targetBountyId = useWorldStore((s) => s.residentDialogueTargetBountyId);
+
+  const citizens = useWorldStore((s) => s.citizens ?? EMPTY_CITIZENS);
+  const studyCompanionId = useWorldStore((s) => s.studyCompanionId ?? null);
+  const continents = useWorldStore((s) => s.continents);
+  const nodes = useWorldStore((s) => s.nodes);
+  const bounties = useWorldStore((s) => s.bounties);
+  const worldView = useWorldStore((s) => s.worldView);
+  const selectedNodeId = useWorldStore((s) => s.selectedNodeId);
+  const dailyStatsByDate = useWorldStore((s) => s.dailyStatsByDate ?? EMPTY_DAILY_STATS);
+  const granaryState = useWorldStore((s) => s.granaryState);
+  const aiSettings = useWorldStore((s) => s.aiSettings ?? DEFAULT_AI_SETTINGS);
+  const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache ?? null);
+
+  const closeResidentDialogue = useWorldStore((s) => s.closeResidentDialogue);
+  const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const setDailyBriefingCache = useWorldStore((s) => s.setDailyBriefingCache);
+  const createNode = useWorldStore((s) => s.createNode);
+  const addAhaNote = useWorldStore((s) => s.addAhaNote);
+  const createBounty = useWorldStore((s) => s.createBounty);
+  const setBountyScheduledDates = useWorldStore((s) => s.setBountyScheduledDates);
+  const updateBounty = useWorldStore((s) => s.updateBounty);
+  const setBuildFeedback = useWorldStore((s) => s.setBuildFeedback);
+
+  const activeContinents = useMemo(
+    () => continents.filter((c) => !c.isDeleted),
+    [continents],
+  );
+
+  const [activeCitizenId, setActiveCitizenId] = useState<string>('');
+  const [targetContinentId, setTargetContinentId] = useState<string>('');
+  const [intent, setIntent] = useState<ResidentActionIntent>('chat');
+  const [inputText, setInputText] = useState('');
+  const [messages, setMessages] = useState<ResidentChatMessage[]>([]);
+  const [sending, setSending] = useState(false);
+  const [briefingCollapsed, setBriefingCollapsed] = useState(false);
+  const [loadingBriefing, setLoadingBriefing] = useState(false);
+  const [appliedKeys, setAppliedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [actionToast, setActionToast] = useState<string | null>(null);
+
+  // Obsidian @ 笔记引用状态
+  const [obsidianPickerOpen, setObsidianPickerOpen] = useState(false);
+  const [obsidianSearch, setObsidianSearch] = useState('');
+  const [obsidianFiles, setObsidianFiles] = useState<readonly ObsidianFileEntry[]>([]);
+  const [loadingObsidianTree, setLoadingObsidianTree] = useState(false);
+  const [selectedObsidianFiles, setSelectedObsidianFiles] = useState<readonly ObsidianFileEntry[]>(
+    [],
+  );
+
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeCitizen = useMemo(() => {
+    if (citizens.length === 0) return null;
+    return (
+      citizens.find((c) => c.id === activeCitizenId) ??
+      citizens.find((c) => c.id === initialCitizenId) ??
+      citizens.find((c) => c.id === studyCompanionId) ??
+      citizens[0]!
+    );
+  }, [citizens, activeCitizenId, initialCitizenId, studyCompanionId]);
+
+  const activeContinent = useMemo(() => {
+    return (
+      activeContinents.find((c) => c.id === targetContinentId) ??
+      (worldView.kind === 'continent'
+        ? activeContinents.find((c) => c.id === worldView.continentId)
+        : undefined) ??
+      activeContinents[0] ??
+      null
+    );
+  }, [activeContinents, targetContinentId, worldView]);
+
+  const rolledOverBounties = useMemo(() => {
+    const activeContinentIds = new Set(activeContinents.map((c) => c.id));
+    return bounties.filter(
+      (b) =>
+        !b.isDeleted &&
+        b.status === 'active' &&
+        (!b.continentId || activeContinentIds.has(b.continentId)) &&
+        (b.rolledOverFromDates ?? []).length > 0,
+    );
+  }, [bounties, activeContinents]);
+
+  const targetBounty = useMemo(() => {
+    if (targetBountyId) {
+      return bounties.find((b) => b.id === targetBountyId && !b.isDeleted) ?? null;
+    }
+    return rolledOverBounties[0] ?? null;
+  }, [bounties, targetBountyId, rolledOverBounties]);
+
+  const aiReady = isAiApiConfigured(aiSettings);
+  const obsidianReady = isObsidianConfigured(aiSettings);
+  const boundFolder = activeContinent
+    ? aiSettings.continentFolders?.[activeContinent.id] ?? ''
+    : '';
+
+  // 打开抽屉时同步目标居民、大陆、意图与历史消息
+  useEffect(() => {
+    if (!isOpen) return;
+    const chosenId =
+      initialCitizenId ?? studyCompanionId ?? citizens[0]?.id ?? '';
+    setActiveCitizenId(chosenId);
+    if (worldView.kind === 'continent') {
+      setTargetContinentId(worldView.continentId);
+    } else if (!targetContinentId && activeContinents[0]) {
+      setTargetContinentId(activeContinents[0].id);
+    }
+    if (initialAction) {
+      setIntent(initialAction);
+    } else {
+      setIntent('chat');
+    }
+    if (obsidianReady) {
+      const cached = getCachedObsidianFiles(aiSettings);
+      if (cached.length > 0) {
+        setObsidianFiles(cached);
+      } else {
+        setLoadingObsidianTree(true);
+        void fetchObsidianTree(aiSettings)
+          .then((res) => {
+            if (res.ok) setObsidianFiles(res.files);
+          })
+          .finally(() => setLoadingObsidianTree(false));
+      }
+    }
+  }, [isOpen, initialCitizenId, initialAction]);
+
+  // 切换居民时载入对应对话历史
+  useEffect(() => {
+    if (!isOpen || !activeCitizen) return;
+    setMessages(loadCitizenChatHistory(activeCitizen.id));
+  }, [isOpen, activeCitizen?.id]);
+
+  // 自动滚动至最新消息
+  useEffect(() => {
+    if (!isOpen) return;
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, sending, isOpen]);
+
+  // 当日伴读纪要提醒（按天缓存，无 API Key 自动走本地引擎）
+  useEffect(() => {
+    if (!isOpen || !activeCitizen) return;
+    const todayYmd = getLocalDateString();
+    if (dailyBriefingCache && dailyBriefingCache.dateYmd === todayYmd) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingBriefing(true);
+    void generateDailyBriefing({
+      settings: aiSettings,
+      ctx: {
+        citizen: activeCitizen,
+        activeContinent,
+        continents: activeContinents,
+        nodes,
+        bounties,
+        dailyStatsByDate,
+        granaryState,
+        targetBounty,
+      },
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setDailyBriefingCache(res);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBriefing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeCitizen?.id, dailyBriefingCache?.dateYmd]);
+
+  // 如果是从日程司「拆小顺延任务」直达，自动触发一次顺延拆解
+  const autoTriggeredRolloverRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isOpen || !activeCitizen) {
+      autoTriggeredRolloverRef.current = null;
+      return;
+    }
+    if (
+      initialAction === 'rollover' &&
+      targetBounty &&
+      autoTriggeredRolloverRef.current !== targetBounty.id
+    ) {
+      autoTriggeredRolloverRef.current = targetBounty.id;
+      void handleSend(
+        `请帮我把顺延任务「${targetBounty.title}」拆成 3 个 15 分钟即可开始的微小步骤`,
+        'rollover',
+      );
+    }
+  }, [isOpen, initialAction, targetBounty?.id, activeCitizen?.id]);
+
+  const filteredObsidianNotes = searchObsidianNotes(
+    obsidianFiles,
+    obsidianSearch,
+    boundFolder,
+    14,
+  );
+
+  const showToast = (msg: string) => {
+    setActionToast(msg);
+    setBuildFeedback(msg);
+    window.setTimeout(() => {
+      setActionToast((prev) => (prev === msg ? null : prev));
+    }, 3400);
+  };
+
+  const handleRefreshBriefing = async () => {
+    if (!activeCitizen || loadingBriefing) return;
+    setLoadingBriefing(true);
+    try {
+      const fresh = await generateDailyBriefing({
+        settings: aiSettings,
+        ctx: {
+          citizen: activeCitizen,
+          activeContinent,
+          continents: activeContinents,
+          nodes,
+          bounties,
+          dailyStatsByDate,
+          granaryState,
+          targetBounty,
+        },
+      });
+      setDailyBriefingCache(fresh);
+    } finally {
+      setLoadingBriefing(false);
+    }
+  };
+
+  const handleToggleAttachNote = (file: ObsidianFileEntry) => {
+    setSelectedObsidianFiles((prev) => {
+      if (prev.some((f) => f.path === file.path)) {
+        return prev.filter((f) => f.path !== file.path);
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), file];
+      }
+      return [...prev, file];
+    });
+  };
+
+  const handleSend = async (overrideText?: string, overrideIntent?: ResidentActionIntent) => {
+    if (!activeCitizen || sending) return;
+    const effectiveIntent = overrideIntent ?? intent;
+    const rawText = (overrideText ?? inputText).trim();
+    const defaultByIntent: Record<ResidentActionIntent, string> = {
+      chat: '帮我看看今天的学习节奏吧！',
+      beacon:
+        selectedObsidianFiles.length > 0
+          ? `请结合我引用的笔记帮我提炼 3 个观测灯塔问题`
+          : `帮我为「${activeContinent?.name ?? '当前科目'}」提出 3 个启发式观测灯塔问题`,
+      keypoints:
+        selectedObsidianFiles.length > 0
+          ? `请帮我为引用的水课笔记划出核心考点和速通灯塔`
+          : '请帮我总结本节内容的核心考点与必做灯塔',
+      schedule: '帮我把这周待办均匀排进日程司',
+      rollover: targetBounty
+        ? `请帮我把顺延任务「${targetBounty.title}」拆成 3 个 15 分钟微小第一步`
+        : '帮我看看有没有顺延任务需要拆小',
+    };
+    const finalInput = rawText || defaultByIntent[effectiveIntent];
+
+    const userMsg: ResidentChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      content: finalInput,
+      mode: aiReady ? 'ai' : 'local',
+      attachedNotes: selectedObsidianFiles.map((f) => f.name),
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
+    saveCitizenChatHistory(activeCitizen.id, nextMessages);
+    if (!overrideText) setInputText('');
+    setSending(true);
+
+    try {
+      const attachedPayloads: AttachedNotePayload[] = [];
+      if (obsidianReady && selectedObsidianFiles.length > 0) {
+        for (const f of selectedObsidianFiles) {
+          const res = await fetchObsidianNoteContent(aiSettings, f);
+          if (res.ok && res.content) {
+            attachedPayloads.push({
+              path: f.path,
+              name: f.name,
+              content: res.content,
+            });
+          }
+        }
+      }
+
+      const reply = await sendResidentDialogue({
+        settings: aiSettings,
+        intent: effectiveIntent,
+        userInput: finalInput,
+        history: nextMessages.slice(0, -1),
+        ctx: {
+          citizen: activeCitizen,
+          activeContinent,
+          continents: activeContinents,
+          nodes,
+          bounties,
+          dailyStatsByDate,
+          granaryState,
+          targetBounty,
+        },
+        attachedNotes: attachedPayloads,
+      });
+
+      const updated = [...nextMessages, reply];
+      setMessages(updated);
+      saveCitizenChatHistory(activeCitizen.id, updated);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // --- 一键落盘动作处理器 ---
+  const handlePlantBeacon = (key: string, beacon: AiBeaconSuggestion) => {
+    if (!activeContinent) {
+      showToast('请先在「设置 → 科目与章节」创建至少一片科目大陆');
+      return;
+    }
+    const existingInCont = nodes.filter(
+      (n) => !n.isDeleted && n.continentId === activeContinent.id,
+    );
+    const angle = (existingInCont.length * 2.39996 + 0.5) % (Math.PI * 2);
+    const radius = 75 + (existingInCont.length % 4) * 34;
+    const x = Math.round(Math.cos(angle) * radius);
+    const y = Math.round(Math.sin(angle) * radius * 0.72);
+    createNode({
+      continentId: activeContinent.id,
+      nodeType: 'beacon',
+      title: beacon.title.slice(0, 32),
+      description: beacon.description,
+      x,
+      y,
+      fogRadius: 195,
+    });
+    setAppliedKeys((prev) => new Set([...prev, key]));
+    showToast(`🏮 已在「${activeContinent.name}」种下观测灯塔「${beacon.title}」！`);
+  };
+
+  const handleSaveKeypointsToAha = (key: string, keypoints: readonly AiKeypointSuggestion[]) => {
+    const summaryText = keypoints.map((kp, i) => `${i + 1}. ${kp.title}：${kp.summary}`).join('\n');
+    const targetNode =
+      (selectedNodeId ? nodes.find((n) => n.id === selectedNodeId && !n.isDeleted) : null) ??
+      (activeContinent
+        ? nodes.find((n) => !n.isDeleted && n.continentId === activeContinent.id)
+        : null) ??
+      nodes.find((n) => !n.isDeleted) ??
+      null;
+
+    if (targetNode) {
+      addAhaNote(targetNode.id, `【水课核心考点】\n${summaryText}`);
+      setAppliedKeys((prev) => new Set([...prev, key]));
+      showToast(`✨ 已将 ${keypoints.length} 条考点存入节点「${targetNode.title}」的 Aha 笔记！`);
+    } else if (navigator.clipboard) {
+      void navigator.clipboard.writeText(summaryText);
+      setAppliedKeys((prev) => new Set([...prev, key]));
+      showToast('📋 已复制核心考点至剪贴板！');
+    }
+  };
+
+  const handleApplySchedule = (key: string, proposal: AiScheduleProposal) => {
+    const deadlineIso = `${proposal.deadlineYmd}T23:59:59`;
+    const created = createBounty({
+      bountyKind: 'study_plan',
+      studySubKind: 'review',
+      continentId: activeContinent?.id ?? null,
+      cityNodeId: '',
+      title: proposal.title.slice(0, 36),
+      description: proposal.description,
+      deadline: deadlineIso,
+      difficulty: proposal.difficulty,
+      customSubtasks: proposal.subtasks.map((st) => ({
+        id: generateUUID(),
+        title: st.slice(0, 48),
+        completed: false,
+      })),
+    });
+    if (proposal.scheduledDates.length > 0) {
+      setBountyScheduledDates(created.id, proposal.scheduledDates);
+    }
+    setAppliedKeys((prev) => new Set([...prev, key]));
+    showToast(
+      `📅 已创建赏金「${created.title}」（含 ${proposal.subtasks.length} 步）并写入星历日程司！`,
+    );
+  };
+
+  const handleApplyRolloverSteps = (key: string, breakdown: AiRolloverBreakdown) => {
+    const existing = bounties.find((b) => b.id === breakdown.bountyId && !b.isDeleted);
+    if (!existing) {
+      showToast('未找到对应的顺延赏金任务');
+      return;
+    }
+    const existingSubs = existing.customSubtasks ?? [];
+    const newSubs = breakdown.microSteps.map((step) => ({
+      id: generateUUID(),
+      title: step.slice(0, 56),
+      completed: false,
+    }));
+    updateBounty(existing.id, {
+      customSubtasks: [...existingSubs, ...newSubs],
+    });
+    setAppliedKeys((prev) => new Set([...prev, key]));
+    showToast(`🩹 已为「${existing.title}」写入 ${newSubs.length} 个 15 分钟微小启动步骤！`);
+  };
+
+  const activeChip = INTENT_CHIPS.find((c) => c.id === intent) ?? INTENT_CHIPS[0]!;
+  const cMeta = activeCitizen ? getCitizenOutfitMeta(activeCitizen.outfit) : null;
+  const cLvl = activeCitizen ? getCitizenLevelInfo(activeCitizen.exp) : null;
+  const cAff = activeCitizen ? getCitizenAffinityInfo(activeCitizen.affinity) : null;
+  const cProf = activeCitizen
+    ? CITIZEN_PROFESSION_META[activeCitizen.profession ?? 'novice']
+    : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[#040712]/65 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeResidentDialogue();
+      }}
+    >
+      <aside className="flex h-full w-full max-w-xl flex-col border-l border-[#F4EFE6]/16 bg-gradient-to-b from-[#0D1426] via-[#0A1020] to-[#080D1B] text-[#F4EFE6] shadow-[0_0_60px_rgba(0,0,0,0.75)]">
+        {/* 顶部居民档案与模式状态栏 */}
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[#F4EFE6]/12 bg-[#0B1224]/95 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {cMeta && activeCitizen && (
+              <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#F59E0B]/45 bg-[#070B16]">
+                <img
+                  src={cMeta.avatarPath}
+                  alt={activeCitizen.name}
+                  className="h-9 w-9 object-contain"
+                />
+                {cLvl && (
+                  <span className="absolute -bottom-1 -right-1 rounded-full bg-[#F59E0B] px-1.5 py-0.2 text-[9px] font-bold text-[#070B16]">
+                    Lv.{cLvl.level}
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {citizens.length > 1 ? (
+                  <select
+                    value={activeCitizen?.id ?? ''}
+                    onChange={(e) => setActiveCitizenId(e.target.value)}
+                    className="rounded-lg border border-[#F4EFE6]/16 bg-[#070B16] px-2 py-0.5 text-sm font-bold text-white focus:border-[#38BDF8] focus:outline-none"
+                  >
+                    {citizens.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} · {CITIZEN_PROFESSION_META[c.profession ?? 'novice'].label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-sm font-bold text-white">
+                    {activeCitizen?.name ?? '伴读伙伴'}
+                  </span>
+                )}
+                {cProf && (
+                  <span className={`rounded-full border px-1.5 py-0.5 text-[9.5px] ${cProf.accentClass}`}>
+                    {cProf.icon} {cProf.label}
+                  </span>
+                )}
+                {cAff && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-rose-300">
+                    <Heart className="h-2.5 w-2.5 fill-rose-400" />
+                    {cAff.affinity}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeResidentDialogue();
+                    setSettingsOpen(true, 'ai');
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold transition ${
+                    aiReady
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                      : 'border-[#38BDF8]/40 bg-[#38BDF8]/12 text-[#BAE6FD] hover:bg-[#38BDF8]/22'
+                  }`}
+                >
+                  {aiReady ? <Sparkles className="h-2.5 w-2.5" /> : <Zap className="h-2.5 w-2.5" />}
+                  <span>
+                    {aiReady ? `AI 伴学 · ${aiSettings.model.split('/').pop()}` : '本地零费用模式 · 点此配 AI'}
+                  </span>
+                </button>
+                {activeContinents.length > 0 && (
+                  <select
+                    value={activeContinent?.id ?? ''}
+                    onChange={(e) => setTargetContinentId(e.target.value)}
+                    title="选择生成灯塔/归属赏金的目标科目大陆"
+                    className="max-w-[130px] rounded-full border border-[#F4EFE6]/16 bg-[#070B16] px-2 py-0.5 text-[10px] text-[#CBD5E1] focus:border-[#38BDF8] focus:outline-none"
+                  >
+                    {activeContinents.map((cont) => (
+                      <option key={cont.id} value={cont.id}>
+                        大陆：{cont.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {messages.length > 0 && activeCitizen && (
+              <button
+                type="button"
+                title="清空与当前居民的本地对话记录"
+                onClick={() => {
+                  clearCitizenChatHistory(activeCitizen.id);
+                  setMessages([]);
+                }}
+                className="rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-white/10 hover:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="打开 AI 与 Obsidian 笔记设置"
+              onClick={() => {
+                closeResidentDialogue();
+                setSettingsOpen(true, 'ai');
+              }}
+              className="rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-white/10 hover:text-white"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={closeResidentDialogue}
+              aria-label="关闭居民对话"
+              className="rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* 伴读每日纪要提醒卡片（按天缓存） */}
+        <div className="shrink-0 border-b border-[#F4EFE6]/10 bg-[#0F1830]/75 px-4 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setBriefingCollapsed((v) => !v)}
+              className="flex min-w-0 items-center gap-1.5 text-left text-[11.5px] font-bold text-[#FDE68A]"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+              <span className="truncate">
+                {dailyBriefingCache?.headline ?? `${activeCitizen?.name ?? '伴读'}的今日纪要提醒`}
+              </span>
+              {dailyBriefingCache && (
+                <span className="rounded bg-white/10 px-1.5 py-0.2 text-[9px] font-normal text-[#CBD5E1]">
+                  {dailyBriefingCache.mode === 'ai' ? 'AI' : '本地'}
+                </span>
+              )}
+              {briefingCollapsed ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
+              ) : (
+                <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={loadingBriefing}
+              onClick={() => void handleRefreshBriefing()}
+              title="重新生成今日纪要提醒"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#F4EFE6]/12 bg-white/5 px-2 py-0.5 text-[10px] text-[#CBD5E1] transition hover:bg-white/12 disabled:opacity-45"
+            >
+              <RefreshCw className={`h-2.5 w-2.5 ${loadingBriefing ? 'animate-spin' : ''}`} />
+              <span>刷新</span>
+            </button>
+          </div>
+
+          {!briefingCollapsed && (
+            <div className="mt-2 space-y-1 text-[11px] leading-relaxed text-[#CBD5E1]">
+              {loadingBriefing && !dailyBriefingCache ? (
+                <div className="text-[#94A3B8]">正在为你翻阅昨日顿悟与今日星历排期...</div>
+              ) : (
+                (dailyBriefingCache?.bullets ?? []).map((b, idx) => (
+                  <div key={idx} className="flex items-start gap-1.5">
+                    <span className="mt-0.5 text-[#F59E0B]">•</span>
+                    <span>{b}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 操作反馈提示条 */}
+        {actionToast && (
+          <div className="shrink-0 border-b border-emerald-400/30 bg-emerald-500/15 px-4 py-1.5 text-[11px] font-medium text-emerald-100">
+            {actionToast}
+          </div>
+        )}
+
+        {/* 对话消息流 */}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 text-xs">
+          {messages.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#F4EFE6]/16 bg-[#0B1224]/70 p-4 text-center">
+              <div className="text-sm font-bold text-white">
+                {activeCitizen?.name ?? '伴读伙伴'} 正在主城灯火下等你聊天
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#94A3B8]">
+                {aiReady
+                  ? '已连接 AI 大模型，可直接问概念、引用 Obsidian 笔记提灯塔、粘贴水课讲义划重点，或一句话安排日程！'
+                  : '当前为零费用本地伴学模式（无需 API Key）：点下方快捷工具即可从文本/Obsidian 笔记自动提取灯塔与水课考点、解析中文排期、拆解顺延任务！'}
+              </p>
+              {rolledOverBounties.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIntent('rollover');
+                    void handleSend(
+                      `请帮我把顺延任务「${rolledOverBounties[0]!.title}」拆成 3 个 15 分钟微小第一步`,
+                      'rollover',
+                    );
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-400/45 bg-fuchsia-500/18 px-3 py-1.5 text-[11px] font-semibold text-fuchsia-100 transition hover:bg-fuchsia-500/28"
+                >
+                  <span>🩹 发现 {rolledOverBounties.length} 项顺延任务，一键让 TA 帮你切小</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 leading-relaxed ${
+                      isUser
+                        ? 'bg-[#38BDF8]/22 text-[#E0F2FE] ring-1 ring-[#38BDF8]/40'
+                        : 'border border-[#F4EFE6]/12 bg-[#111B33]/90 text-[#F4EFE6]'
+                    }`}
+                  >
+                    {msg.attachedNotes && msg.attachedNotes.length > 0 && (
+                      <div className="mb-1.5 flex flex-wrap gap-1">
+                        {msg.attachedNotes.map((n) => (
+                          <span
+                            key={n}
+                            className="inline-flex items-center gap-1 rounded-md bg-violet-500/25 px-1.5 py-0.5 text-[10px] text-violet-100"
+                          >
+                            <FileText className="h-2.5 w-2.5" />@{n}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="whitespace-pre-wrap break-words text-[12px]">{msg.content}</div>
+                    {msg.fallbackNotice && (
+                      <div className="mt-1.5 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2 py-1 text-[10px] text-amber-200">
+                        ⚠️ {msg.fallbackNotice}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 结构化可执行动作卡片 */}
+                  {!isUser && msg.actions && (
+                    <div className="w-full max-w-[95%] space-y-2">
+                      {/* 1. 灯塔问题建议卡片 */}
+                      {msg.actions.beacons && msg.actions.beacons.length > 0 && (
+                        <div className="space-y-1.5 rounded-2xl border border-[#38BDF8]/30 bg-[#0A1428]/90 p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7DD3FC]">
+                            <Compass className="h-3.5 w-3.5" />
+                            <span>推荐观测灯塔（一键种到「{activeContinent?.name ?? '当前大陆'}」）</span>
+                          </div>
+                          {msg.actions.beacons.map((b, idx) => {
+                            const k = `${msg.id}-beacon-${idx}`;
+                            const done = appliedKeys.has(k);
+                            return (
+                              <div
+                                key={k}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#101C36]/90 px-2.5 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-white">{b.title}</div>
+                                  <div className="mt-0.5 text-[10.5px] text-[#94A3B8]">
+                                    {b.description}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={done}
+                                  onClick={() => handlePlantBeacon(k, b)}
+                                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold transition ${
+                                    done
+                                      ? 'bg-emerald-500/20 text-emerald-200'
+                                      : 'bg-[#38BDF8]/25 text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 hover:bg-[#38BDF8]/35'
+                                  }`}
+                                >
+                                  {done ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Check className="h-3 w-3" /> 已种下
+                                    </span>
+                                  ) : (
+                                    '+ 种为灯塔'
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* 2. 水课核心考点卡片 */}
+                      {msg.actions.keypoints && msg.actions.keypoints.length > 0 && (
+                        <div className="space-y-1.5 rounded-2xl border border-[#F59E0B]/35 bg-[#191426]/90 p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#FDE68A]">
+                              <Flame className="h-3.5 w-3.5 text-[#F59E0B]" />
+                              <span>核心考点提炼（{msg.actions.keypoints.length} 条）</span>
+                            </div>
+                            {(() => {
+                              const k = `${msg.id}-kp`;
+                              const done = appliedKeys.has(k);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={done}
+                                  onClick={() =>
+                                    handleSaveKeypointsToAha(k, msg.actions!.keypoints!)
+                                  }
+                                  className={`rounded-lg px-2.5 py-1 text-[10.5px] font-bold transition ${
+                                    done
+                                      ? 'bg-emerald-500/20 text-emerald-200'
+                                      : 'bg-[#F59E0B]/25 text-[#FEF3C7] ring-1 ring-[#F59E0B]/45 hover:bg-[#F59E0B]/35'
+                                  }`}
+                                >
+                                  {done ? '✓ 已存入 Aha' : '存入 Aha 笔记'}
+                                </button>
+                              );
+                            })()}
+                          </div>
+                          <div className="space-y-1">
+                            {msg.actions.keypoints.map((kp, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-lg bg-[#0B1020]/80 px-2.5 py-1.5 text-[11px]"
+                              >
+                                <strong className="text-[#FEF3C7]">{idx + 1}. {kp.title}：</strong>
+                                <span className="text-[#CBD5E1]">{kp.summary}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 3. 一句话排期与赏金提案卡片 */}
+                      {msg.actions.schedule && (() => {
+                        const sc = msg.actions.schedule;
+                        const k = `${msg.id}-schedule`;
+                        const done = appliedKeys.has(k);
+                        return (
+                          <div className="space-y-2 rounded-2xl border border-emerald-400/35 bg-[#0C1D24]/90 p-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-200">
+                                <CalendarPlus className="h-3.5 w-3.5" />
+                                <span>排期提案：{sc.title}</span>
+                              </div>
+                              <span className="font-mono text-[10px] text-[#FDE68A]">
+                                截止 {sc.deadlineYmd}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {sc.scheduledDates.map((d) => (
+                                <span
+                                  key={d}
+                                  className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-emerald-200"
+                                >
+                                  {d}
+                                </span>
+                              ))}
+                            </div>
+                            <div className="space-y-1 text-[11px] text-[#CBD5E1]">
+                              {sc.subtasks.map((st, idx) => (
+                                <div key={idx}>• {st}</div>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={done}
+                              onClick={() => handleApplySchedule(k, sc)}
+                              className={`w-full rounded-xl py-1.5 text-xs font-bold transition ${
+                                done
+                                  ? 'bg-emerald-500/20 text-emerald-200'
+                                  : 'bg-gradient-to-r from-emerald-400 to-teal-500 text-[#052018] hover:brightness-110'
+                              }`}
+                            >
+                              {done ? '✓ 已建赏金并写入星历日程司' : '一键建赏金并写入星历日程司'}
+                            </button>
+                          </div>
+                        );
+                      })()}
+
+                      {/* 4. 顺延任务微小步骤拆解卡片 */}
+                      {msg.actions.rolloverBreakdown && (() => {
+                        const rb = msg.actions.rolloverBreakdown;
+                        const k = `${msg.id}-rollover`;
+                        const done = appliedKeys.has(k);
+                        return (
+                          <div className="space-y-2 rounded-2xl border border-fuchsia-400/40 bg-[#1D1229]/90 p-3">
+                            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-fuchsia-200">
+                              <ListChecks className="h-3.5 w-3.5" />
+                              <span>微小启动步骤：{rb.bountyTitle}</span>
+                            </div>
+                            <div className="space-y-1 text-[11px] text-[#E2E8F0]">
+                              {rb.microSteps.map((s, idx) => (
+                                <div
+                                  key={idx}
+                                  className="rounded-lg bg-[#0D0A18]/80 px-2.5 py-1.5"
+                                >
+                                  {idx + 1}. {s}
+                                </div>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={done}
+                              onClick={() => handleApplyRolloverSteps(k, rb)}
+                              className={`w-full rounded-xl py-1.5 text-xs font-bold transition ${
+                                done
+                                  ? 'bg-emerald-500/20 text-emerald-200'
+                                  : 'bg-gradient-to-r from-fuchsia-400 to-pink-500 text-[#1D0720] hover:brightness-110'
+                              }`}
+                            >
+                              {done ? '✓ 已写入赏金自定义子步骤' : '一键写入该赏金的子步骤'}
+                            </button>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+          {sending && (
+            <div className="inline-flex items-center gap-2 rounded-2xl border border-[#F4EFE6]/12 bg-[#111B33]/85 px-3.5 py-2 text-[11px] text-[#BAE6FD]">
+              <Sparkles className="h-3.5 w-3.5 animate-pulse text-[#F59E0B]" />
+              <span>{activeCitizen?.name ?? '居民'} 正在思考整理中...</span>
+            </div>
+          )}
+          <div ref={scrollEndRef} />
+        </div>
+
+        {/* 底部工具栏：4 大意图切换 + Obsidian @ 笔记引用 + 输入发送 */}
+        <div className="shrink-0 space-y-2 border-t border-[#F4EFE6]/12 bg-[#0A1122]/96 px-3.5 py-3">
+          {/* 意图快捷胶囊 */}
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {INTENT_CHIPS.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setIntent(chip.id)}
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition ${
+                  intent === chip.id
+                    ? 'border-[#38BDF8]/75 bg-[#38BDF8]/22 text-white'
+                    : 'border-[#F4EFE6]/12 bg-[#0F172A]/80 text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Obsidian 笔记引用栏 */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {obsidianReady ? (
+              <button
+                type="button"
+                onClick={() => setObsidianPickerOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition ${
+                  obsidianPickerOpen || selectedObsidianFiles.length > 0
+                    ? 'border-violet-400/60 bg-violet-500/20 text-violet-100'
+                    : 'border-[#F4EFE6]/14 bg-[#0F172A] text-[#CBD5E1] hover:border-violet-400/45'
+                }`}
+              >
+                <FolderGit2 className="h-3 w-3 text-violet-300" />
+                <span>
+                  @ 引用 Obsidian 笔记
+                  {selectedObsidianFiles.length > 0 ? ` (${selectedObsidianFiles.length}/3)` : ''}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  closeResidentDialogue();
+                  setSettingsOpen(true, 'ai');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-dashed border-violet-400/35 bg-violet-500/8 px-2 py-1 text-[10.5px] text-violet-200 transition hover:bg-violet-500/18"
+              >
+                <Paperclip className="h-3 w-3" />
+                <span>接入 Obsidian 私人仓库</span>
+              </button>
+            )}
+
+            {selectedObsidianFiles.map((f) => (
+              <span
+                key={f.path}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/18 px-2 py-0.5 text-[10px] text-violet-100"
+              >
+                <span className="max-w-[110px] truncate">@{f.name}</span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAttachNote(f)}
+                  className="text-violet-200 hover:text-white"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+
+          {/* 展开的 Obsidian 搜索选择器 */}
+          {obsidianReady && obsidianPickerOpen && (
+            <div className="space-y-1.5 rounded-xl border border-violet-400/35 bg-[#0C1226] p-2.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={obsidianSearch}
+                  onChange={(e) => setObsidianSearch(e.target.value)}
+                  placeholder={
+                    boundFolder
+                      ? `搜索笔记（优先显示 ${boundFolder}/）...`
+                      : '输入笔记标题或文件夹关键词搜索...'
+                  }
+                  className="flex-1 rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] px-2.5 py-1.5 text-[11px] text-white placeholder-[#64748B] focus:border-violet-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={loadingObsidianTree}
+                  onClick={() => {
+                    setLoadingObsidianTree(true);
+                    void fetchObsidianTree(aiSettings, { forceRefresh: true })
+                      .then((res) => {
+                        if (res.ok) setObsidianFiles(res.files);
+                      })
+                      .finally(() => setLoadingObsidianTree(false));
+                  }}
+                  title="刷新 Obsidian 笔记目录"
+                  className="rounded-lg border border-[#F4EFE6]/14 bg-white/5 p-1.5 text-[#CBD5E1] hover:bg-white/10"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingObsidianTree ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+              <div className="max-h-36 space-y-1 overflow-y-auto">
+                {filteredObsidianNotes.length === 0 ? (
+                  <div className="py-2 text-center text-[10.5px] text-[#94A3B8]">
+                    {loadingObsidianTree ? '正在索引仓库笔记...' : '暂无匹配笔记，可点右侧刷新'}
+                  </div>
+                ) : (
+                  filteredObsidianNotes.map((f) => {
+                    const picked = selectedObsidianFiles.some((x) => x.path === f.path);
+                    return (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => handleToggleAttachNote(f)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] transition ${
+                          picked
+                            ? 'bg-violet-500/25 text-white ring-1 ring-violet-400/50'
+                            : 'bg-white/[0.03] text-[#CBD5E1] hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span className="truncate font-medium">{f.name}</span>
+                        <span className="shrink-0 truncate text-[9.5px] text-[#94A3B8]">
+                          {f.folder || '/'}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 输入框与发送按钮 */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="flex items-end gap-2"
+          >
+            <textarea
+              rows={intent === 'keypoints' ? 3 : 2}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={activeChip.placeholder}
+              className="min-h-[42px] flex-1 resize-none rounded-xl border border-[#F4EFE6]/16 bg-[#070B16] px-3 py-2 text-xs text-white placeholder-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sending}
+              className="inline-flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#38BDF8] to-indigo-400 px-3.5 text-xs font-bold text-[#070B16] shadow transition hover:brightness-110 disabled:opacity-45"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>发送</span>
+            </button>
+          </form>
+        </div>
+      </aside>
+    </div>
+  );
+}

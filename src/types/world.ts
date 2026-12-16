@@ -1090,6 +1090,44 @@ export interface HomelandGranaryState {
   readonly departedCitizens?: readonly DepartedCitizenRecord[];
 }
 
+/** AI 模型服务商一键预设编码（均走标准 OpenAI Chat Completions 兼容协议） */
+export type AiProviderPresetId =
+  | 'siliconflow'
+  | 'deepseek'
+  | 'zhipu'
+  | 'gemini'
+  | 'ollama'
+  | 'custom';
+
+/** AI 居民助手与 Obsidian GitHub 私人仓库配置（仅存本机与当前登录账号的私有云存档，绝不进入 Git） */
+export interface AiResidentSettings {
+  readonly providerPreset: AiProviderPresetId;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly model: string;
+  /** Obsidian GitHub 私人仓库，如 "owner/my-obsidian-vault" */
+  readonly obsidianRepo: string;
+  /** 分支名（默认 main） */
+  readonly obsidianBranch: string;
+  /** GitHub Fine-grained Personal Access Token（仅需该仓库 Contents 只读权限） */
+  readonly obsidianToken: string;
+  /** 可选 GitHub API 基础地址/代理（留空默认 https://api.github.com） */
+  readonly obsidianApiBase?: string;
+  /** 科目大陆 ID → Obsidian 文件夹路径映射 */
+  readonly continentFolders?: Readonly<Record<EntityId, string>>;
+}
+
+/** 伴读伙伴每日纪要提醒缓存（按自然日缓存，每天最多调用 1 次 AI；未配 API 时自动使用本地引擎生成） */
+export interface DailyBriefingCache {
+  readonly dateYmd: string;
+  readonly citizenId: EntityId;
+  readonly mode: 'ai' | 'local';
+  readonly headline: string;
+  readonly bullets: readonly string[];
+  readonly obsidianHighlights?: readonly string[];
+  readonly updatedAt: ISODateString;
+}
+
 /** 可完整持久化与同步的世界状态快照 */
 export interface WorldSnapshot {
   readonly schemaVersion: number;
@@ -1126,6 +1164,10 @@ export interface WorldSnapshot {
   readonly lastObservatoryEchoDate?: string | null;
   /** 正在进行中的跨端实时专注会话（空闲或已结算时为 null） */
   readonly activeFocusSession?: FocusSession | null;
+  /** AI 居民模型与 Obsidian 私人仓库配置（随私有账号云同步，未配 API Key 时自动走本地离线伴学引擎） */
+  readonly aiSettings?: AiResidentSettings;
+  /** 当日伴读纪要提醒缓存（按自然日缓存，防止重复消耗 Token） */
+  readonly dailyBriefingCache?: DailyBriefingCache | null;
   /** 最近一次「必要业务改动」的时间戳（毫秒纪元，用于多端同步“时间戳靠后覆盖靠前”仲裁） */
   readonly worldEditedAtMs?: number;
   readonly lastSyncedAt: ISODateString | null;
