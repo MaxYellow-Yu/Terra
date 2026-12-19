@@ -953,10 +953,10 @@ class FocusGuardForegroundService : Service() {
         var activeFocus: JSONObject? = null
         var fetchedOk = false
 
-        // 优先通道：terra_world_snapshots 的 JSON 路径裁剪查询（约 300B，零 42703 风险）
+        // 优先通道：terra_world_snapshots 的 JSON 路径裁剪查询（同步专注态 + 智能提醒列表，零 42703 风险）
         if (snapshotTableAvailable != false) {
             val snapEndpoint =
-                "$supaUrl/rest/v1/terra_world_snapshots?user_id=eq.$encUid&select=active_focus:snapshot_json-%3EactiveFocusSession,updated_at&limit=1"
+                "$supaUrl/rest/v1/terra_world_snapshots?user_id=eq.$encUid&select=active_focus:snapshot_json-%3EactiveFocusSession,reminders:snapshot_json-%3EsmartReminders,updated_at&limit=1"
             val snapResp = getWithAutoRefresh(snapEndpoint)
             if (snapResp.first in 200..299 && snapResp.second.isNotBlank()) {
                 snapshotTableAvailable = true
@@ -970,6 +970,12 @@ class FocusGuardForegroundService : Service() {
                                 activeFocus = row.optJSONObject("active_focus")
                             } else if (!row.isNull("activeFocusSession")) {
                                 activeFocus = row.optJSONObject("activeFocusSession")
+                            }
+                            if (!row.isNull("reminders")) {
+                                val remArr = row.optJSONArray("reminders")
+                                if (remArr != null) {
+                                    TerraReminderManager.saveAndReschedule(applicationContext, remArr.toString())
+                                }
                             }
                         }
                     }
@@ -1042,6 +1048,12 @@ class FocusGuardForegroundService : Service() {
         }
         if (!fetchedOk) {
             return
+        }
+
+        // 兜底检查已到期的智能提醒，确保在极端省电 ROM 下仍能准时推送手机通知
+        try {
+            TerraReminderManager.fireDueRemindersIfAny(applicationContext)
+        } catch (_: Throwable) {
         }
 
         val remotePhase = activeFocus?.optString("phase", "") ?: ""

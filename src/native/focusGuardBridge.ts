@@ -14,6 +14,7 @@ export interface DistractionEventPayload {
 export interface AndroidPermissionStatus {
   readonly usageStatsGranted: boolean;
   readonly overlayGranted: boolean;
+  readonly notificationsGranted?: boolean;
   readonly batteryOptimizationIgnored?: boolean;
   readonly accessibilityEnabled?: boolean;
   readonly guardRunning?: boolean;
@@ -95,6 +96,9 @@ interface TerraAndroidGuardNative {
   getNativeRefreshedAuthTokens?(): string;
   syncWebViewAuthTokens?(accessToken: string, refreshToken: string): string;
   getInstalledApps?(): string;
+  syncSmartReminders?(remindersJson: string): string;
+  sendTestReminderNotification?(): string;
+  requestNotificationPermission?(): string;
   previewBreathingOverlay(anchorTitle: string, targetLabel: string): string;
   setKeepScreenOn?(enabled: boolean): string;
 }
@@ -373,6 +377,8 @@ export async function checkAndroidGuardPermissions(): Promise<AndroidPermissionS
       return {
         usageStatsGranted: Boolean(parsed.usageStatsGranted),
         overlayGranted: Boolean(parsed.overlayGranted),
+        notificationsGranted:
+          typeof parsed.notificationsGranted === 'boolean' ? parsed.notificationsGranted : true,
         batteryOptimizationIgnored: Boolean(parsed.batteryOptimizationIgnored),
         accessibilityEnabled: Boolean(parsed.accessibilityEnabled),
         guardRunning: Boolean(parsed.guardRunning),
@@ -565,6 +571,59 @@ export async function requestAndroidAutoStartSettings(): Promise<PermissionReque
     }
   }
   return { ok: false, message: '当前环境无需配置应用启动管理。' };
+}
+
+/** 将最新智能提醒列表下发至 Android 原生 AlarmManager + 通知中心 */
+export function syncAndroidSmartReminders(remindersJson: string): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.syncSmartReminders) {
+    return false;
+  }
+  try {
+    return bridge.syncSmartReminders(remindersJson).startsWith('ok');
+  } catch (err) {
+    console.warn('[TerraReminder] syncSmartReminders failed:', err);
+    return false;
+  }
+}
+
+/** 在手机端立即发送一条测试通知，验证系统通知渠道已开启 */
+export function sendAndroidTestReminderNotification(): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.sendTestReminderNotification) {
+    return false;
+  }
+  try {
+    return bridge.sendTestReminderNotification() === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+/** 请求 Android 通知权限并跳转系统通知设置页 */
+export async function requestAndroidNotificationPermission(): Promise<PermissionRequestResult> {
+  const bridge = getAndroidNativeBridge();
+  if (bridge?.requestNotificationPermission) {
+    try {
+      const res = bridge.requestNotificationPermission();
+      if (res === 'ok') {
+        return {
+          ok: true,
+          message: '已打开系统通知权限设置，请确保允许「拓荒 · Terra」发送锁屏与横幅通知。',
+        };
+      }
+      return {
+        ok: false,
+        message: `无法直接打开通知设置（${res}），请在系统设置 → 通知管理中开启 拓荒 · Terra。`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `打开通知设置失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+  return { ok: false, message: '当前为非 Android 环境，提醒已同步至云端并将在手机端推送。' };
 }
 
 /**

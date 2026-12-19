@@ -55,6 +55,7 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
         val obj = JSONObject().apply {
             put("usageStatsGranted", hasUsageStatsPermission())
             put("overlayGranted", hasOverlayPermission())
+            put("notificationsGranted", TerraReminderManager.hasNotificationPermission(activity.applicationContext))
             put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations())
             put("accessibilityEnabled", TerraGuardAccessibilityService.isServiceEnabled(activity.applicationContext))
             put("guardRunning", FocusGuardForegroundService.isRunning)
@@ -238,6 +239,53 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             Log.w(TAG, "configureCloudFocusSync error", t)
             "error"
         }
+    }
+
+    @JavascriptInterface
+    fun syncSmartReminders(remindersJson: String?): String {
+        return try {
+            val count = TerraReminderManager.saveAndReschedule(activity.applicationContext, remindersJson)
+            "ok:$count"
+        } catch (t: Throwable) {
+            Log.w(TAG, "syncSmartReminders error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
+    fun sendTestReminderNotification(): String {
+        return try {
+            if (TerraReminderManager.sendTestNotification(activity.applicationContext)) "ok" else "failed"
+        } catch (t: Throwable) {
+            Log.w(TAG, "sendTestReminderNotification error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission(): String {
+        Log.i(TAG, "requestNotificationPermission invoked")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !TerraReminderManager.hasNotificationPermission(activity.applicationContext)
+        ) {
+            activity.runOnUiThread {
+                try {
+                    activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 20270)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val pkgUri = Uri.parse("package:${activity.packageName}")
+        val candidates = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            candidates.add(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                },
+            )
+        }
+        candidates.add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
+        return launchFirstAvailableIntent(candidates, "notifications")
     }
 
     @JavascriptInterface

@@ -32,6 +32,7 @@ import type {
   NodeFogStatus,
   ResidentChatMessage,
   ResourceInventory,
+  SmartReminder,
   StudyPlanSubKind,
   TeleportObelisk,
   TimeCapsuleLetter,
@@ -239,6 +240,7 @@ interface ExtraSyncEnvelope {
   readonly aiSettings?: AiResidentSettings;
   readonly dailyBriefingCache?: DailyBriefingCache | null;
   readonly residentChatHistories?: Readonly<Record<string, readonly ResidentChatMessage[]>>;
+  readonly smartReminders?: readonly SmartReminder[];
   readonly insightShards?: number;
   readonly worldEditedAtMs?: number;
   readonly buildingExtras?: Readonly<
@@ -431,6 +433,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     aiSettings: snapshot.aiSettings,
     dailyBriefingCache: snapshot.dailyBriefingCache ?? null,
     residentChatHistories: snapshot.residentChatHistories ?? {},
+    smartReminders: snapshot.smartReminders ?? [],
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
     worldEditedAtMs: snapshot.worldEditedAtMs,
     buildingExtras,
@@ -1046,6 +1049,8 @@ function assembleSnapshotFromTables(
         : (fallback.dailyBriefingCache ?? null),
     residentChatHistories:
       extraEnvelope?.residentChatHistories ?? fallback.residentChatHistories ?? {},
+    smartReminders:
+      extraEnvelope?.smartReminders ?? fallback.smartReminders ?? [],
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,

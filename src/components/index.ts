@@ -21,3 +21,4 @@ export * from './PasturePanel';
 export * from './KitchenPanel';
 export * from './TavernPanel';
 export * from './ResidentDialogueDrawer';
+export * from './SmartRemindersModal';

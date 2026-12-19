@@ -1147,6 +1147,52 @@ export interface AiScheduleProposal {
   readonly subtasks: readonly string[];
 }
 
+export type SmartReminderKind = 'daily' | 'deadline' | 'event';
+
+export interface SmartReminder {
+  readonly id: EntityId;
+  readonly title: string;
+  readonly note?: string;
+  readonly kind: SmartReminderKind;
+  readonly enabled: boolean;
+  /** 'daily' 每日固定提醒时刻（HH:mm，如 "22:00"） */
+  readonly dailyTime?: string;
+  /** 'daily' 重复星期（0=周日..6=周六，空数组或省略代表每天） */
+  readonly repeatWeekdays?: readonly number[];
+  /** 'deadline' 截止时间（本地日期时间字符串，如 "2026-12-20T23:59"） */
+  readonly deadlineAt?: string;
+  /** 'deadline' 截止前低频提醒间隔（小时，默认 12，夜间 23:00-08:00 静默） */
+  readonly intervalHours?: number;
+  /** 'event' 会议/活动开始时间（本地日期时间字符串，如 "2026-12-20T14:00"） */
+  readonly eventStartAt?: string;
+  /** 'event' 可选结束时间（本地日期时间字符串，如 "2026-12-20T15:30"） */
+  readonly eventEndAt?: string;
+  /** 'event' 会议开始前提前提醒的分钟数列表（默认 [30, 10]） */
+  readonly leadMinutes?: readonly number[];
+  readonly createdBy?: 'user' | 'ai';
+  readonly createdAt: ISODateString;
+  readonly updatedAt: ISODateString;
+}
+
+export type AiReminderOpAction = 'create' | 'update' | 'delete';
+
+export interface AiReminderOperation {
+  readonly action: AiReminderOpAction;
+  readonly reminderId?: string;
+  readonly matchTitle?: string;
+  readonly title?: string;
+  readonly note?: string;
+  readonly kind?: SmartReminderKind;
+  readonly enabled?: boolean;
+  readonly dailyTime?: string;
+  readonly repeatWeekdays?: readonly number[];
+  readonly deadlineAt?: string;
+  readonly intervalHours?: number;
+  readonly eventStartAt?: string;
+  readonly eventEndAt?: string;
+  readonly leadMinutes?: readonly number[];
+}
+
 export interface AiRolloverBreakdown {
   readonly bountyId: string;
   readonly bountyTitle: string;
@@ -1158,6 +1204,7 @@ export interface ResidentActionBundle {
   readonly keypoints?: readonly AiKeypointSuggestion[];
   readonly schedule?: AiScheduleProposal | null;
   readonly rolloverBreakdown?: AiRolloverBreakdown | null;
+  readonly reminderOps?: readonly AiReminderOperation[];
 }
 
 export interface ResidentChatMessage {
@@ -1167,6 +1214,10 @@ export interface ResidentChatMessage {
   readonly mode: 'ai' | 'local';
   readonly attachedNotes?: readonly string[];
   readonly actions?: ResidentActionBundle;
+  /** 已经落盘执行过的结构化动作键（跨重开与跨端防重种植） */
+  readonly appliedActionKeys?: readonly string[];
+  /** AI 自动执行提醒增删改后的执行摘要 */
+  readonly executedReminderSummary?: readonly string[];
   readonly fallbackNotice?: string;
   /** 发起该轮提问时锁定的科目大陆 ID 与名称（确保一键种灯塔严格落在提问时的目标大陆） */
   readonly contextContinentId?: EntityId | null;
@@ -1216,6 +1267,8 @@ export interface WorldSnapshot {
   readonly dailyBriefingCache?: DailyBriefingCache | null;
   /** 居民伴读多端同步聊天记录（按居民 ID 索引，每位居民保留最近 60 条，随云端快照多端实时同步） */
   readonly residentChatHistories?: Readonly<Record<EntityId, readonly ResidentChatMessage[]>>;
+  /** 智能手机通知提醒列表（不预设任何默认项，支持手动或 AI 自动增删改，多端云同步至手机端原生推送） */
+  readonly smartReminders?: readonly SmartReminder[];
   /** 最近一次「必要业务改动」的时间戳（毫秒纪元，用于多端同步“时间戳靠后覆盖靠前”仲裁） */
   readonly worldEditedAtMs?: number;
   readonly lastSyncedAt: ISODateString | null;

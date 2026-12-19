@@ -5,6 +5,7 @@ import {
   type AiBeaconSuggestion,
   type AiKeypointSuggestion,
   type AiProviderPresetId,
+  type AiReminderOperation,
   type AiResidentSettings,
   type AiRolloverBreakdown,
   type AiScheduleProposal,
@@ -16,12 +17,14 @@ import {
   type HomelandGranaryState,
   type ResidentActionBundle,
   type ResidentChatMessage,
+  type SmartReminder,
   type WorldNode,
 } from '@/types/world';
 
 export type {
   AiBeaconSuggestion,
   AiKeypointSuggestion,
+  AiReminderOperation,
   AiRolloverBreakdown,
   AiScheduleProposal,
   ResidentActionBundle,
@@ -151,7 +154,13 @@ export function isAiApiConfigured(settings: AiResidentSettings | undefined): boo
   return settings.apiKey.trim().length >= 6;
 }
 
-export type ResidentActionIntent = 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover';
+export type ResidentActionIntent =
+  | 'chat'
+  | 'beacon'
+  | 'keypoints'
+  | 'schedule'
+  | 'rollover'
+  | 'reminder';
 
 export interface AttachedNotePayload {
   readonly path: string;
@@ -168,6 +177,7 @@ export interface ResidentWorldContext {
   readonly dailyStatsByDate: Readonly<Record<string, DailyActivityRecord>>;
   readonly granaryState?: HomelandGranaryState;
   readonly targetBounty?: CityBounty | null;
+  readonly smartReminders?: readonly SmartReminder[];
 }
 
 const CHAT_HISTORY_STORAGE_KEY = 'terra-citizen-chats-v1';
@@ -287,11 +297,28 @@ function summarizeWorldContextForPrompt(
     0,
   );
 
+  const nowDate = new Date();
+  const weekdayLabel = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][nowDate.getDay()] ?? '';
+  const nowHm = `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`;
+  const reminderLines = (ctx.smartReminders ?? [])
+    .slice(0, 15)
+    .map((r) => {
+      const rule =
+        r.kind === 'daily'
+          ? `每日 ${r.dailyTime ?? '22:00'}`
+          : r.kind === 'deadline'
+            ? `截止 ${r.deadlineAt ?? ''}（每${r.intervalHours ?? 12}h低频）`
+            : `活动 ${r.eventStartAt ?? ''}${r.eventEndAt ? `-${r.eventEndAt.slice(11, 16)}` : ''}（提前${(r.leadMinutes ?? [30, 10]).join('/')}分）`;
+      return `[id:${r.id}] ${r.title} (${rule}${r.enabled ? '' : ',已暂停'})`;
+    })
+    .join('；');
+
   const lines: string[] = [
-    `【当前日期】${todayYmd}`,
+    `【当前时间】${todayYmd} ${nowHm}（${weekdayLabel}）`,
     `【你的身份】${ctx.citizen.name}（职业：${profMeta.label} · Lv.${lvl.level} ${lvl.title} · 亲密值 ${aff.affinity} ${aff.label} · 当前幸福度 ${Math.round(ctx.citizen.happiness ?? 80)}/100）`,
     `【性格风格】${getPersonaVoice(ctx.citizen).toneDesc}`,
     `【当前科目大陆】${ctx.activeContinent ? `${ctx.activeContinent.name}（共 ${continentNodes.length} 个节点，已点亮 ${continentNodes.filter((n) => n.status === 'lit').length} 个）` : `总览/母港（共 ${ctx.continents.filter((c) => !c.isDeleted).length} 片大陆）`}`,
+    `【当前手机提醒列表(${(ctx.smartReminders ?? []).length})】${reminderLines || '暂无任何提醒事件'}`,
     `【今日排期任务(${todayBounties.length})】${todayBounties.slice(0, 5).map((b) => b.title).join('；') || '今日暂无排期赏金'}`,
     `【连续顺延未完成任务(${rolledOverBounties.length})】${rolledOverBounties.slice(0, 4).map((b) => `${b.title}(id:${b.id})`).join('；') || '无'}`,
     `【近期 Aha 顿悟笔记】${recentAhas.map((a) => `[${a.nodeTitle}] ${a.content.slice(0, 60)}`).join(' | ') || '暂无'}`,
@@ -759,6 +786,190 @@ function runLocalResidentEngine(params: {
       ? `\n\n我已经读到你附上的 **${attachedNotes.map((n) => `《${n.name}》`).join('、')}**${extracted.headings.length > 0 ? `，里面包含章节：**${extracted.headings.slice(0, 4).join(' / ')}**` : ''}。你可以直接点上方「🏮 帮我提灯塔」或「⚡ 水课划重点」把它们一键转成灯塔与考点！`
       : '';
 
+  // 本地中文自然语言提醒解析（支持每日定时 / 截止前低频 / 会议前提醒的增删改）
+  const parseLocalReminderOps = (raw: string): readonly AiReminderOperation[] => {
+    const clean = raw.trim();
+    if (!clean) return [];
+    const existing = ctx.smartReminders ?? [];
+    const now = new Date();
+    const curYear = now.getFullYear();
+
+    const findMatchedReminder = (text: string): SmartReminder | null => {
+      const lower = text.toLowerCase();
+      for (const r of existing) {
+        if (lower.includes(r.title.toLowerCase())) return r;
+      }
+      const keywords = text
+        .replace(/删除|取消|删掉|移除|关掉|修改|更改|改成|改到|调整|提醒我|提醒|把|的|吧|一下/g, ' ')
+        .split(/\s+/)
+        .filter((k) => k.length >= 2);
+      for (const r of existing) {
+        if (keywords.some((k) => r.title.toLowerCase().includes(k.toLowerCase()))) return r;
+      }
+      return null;
+    };
+
+    const parseTimeHm = (text: string): string | null => {
+      const m = /(早上|上午|中午|下午|傍晚|晚上|今晚|明晚|每晚)?\s*(\d{1,2})\s*(?:[:：](\d{1,2})|点半|点(\d{1,2})分?|点)/i.exec(
+        text,
+      );
+      if (!m) return null;
+      const period = m[1] ?? '';
+      let h = Number(m[2]);
+      let min = 0;
+      if (m[0].includes('点半')) {
+        min = 30;
+      } else if (m[3]) {
+        min = Number(m[3]);
+      } else if (m[4]) {
+        min = Number(m[4]);
+      }
+      if (h === 24) return '23:59';
+      if (/下午|傍晚|晚上|今晚|明晚|每晚/.test(period) && h >= 1 && h <= 11) {
+        h += 12;
+      }
+      if (h > 23) h = 23;
+      if (min > 59) min = 59;
+      return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+    };
+
+    const parseTargetDateYmd = (text: string): string => {
+      const md = /(\d{1,2})\s*[月./-]\s*(\d{1,2})\s*日?/.exec(text);
+      if (md) {
+        const mo = Number(md[1]);
+        const da = Number(md[2]);
+        if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+          let y = curYear;
+          const candidate = new Date(y, mo - 1, da, 23, 59);
+          if (candidate.getTime() < now.getTime() - 24 * 3600_000) {
+            y += 1;
+          }
+          return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+        }
+      }
+      if (/后天/.test(text)) return addDaysYmd(todayYmd, 2);
+      if (/明天|明早|明晚/.test(text)) return addDaysYmd(todayYmd, 1);
+      return todayYmd;
+    };
+
+    // 1. 删除提醒
+    if (/(删除|删掉|取消|移除|不要).*提醒|把.*提醒.*(删|取消|去掉)/.test(clean)) {
+      const target = findMatchedReminder(clean);
+      if (target) {
+        return [{ action: 'delete', reminderId: target.id, matchTitle: target.title }];
+      }
+      return [];
+    }
+
+    // 2. 修改提醒
+    if (/(修改|改成|改到|调整|更新|改为|暂停|开启).*提醒|把.*提醒.*(改|调|暂停|开启)/.test(clean)) {
+      const target = findMatchedReminder(clean);
+      if (target) {
+        const nextHm = parseTimeHm(clean);
+        const leadM = /提前\s*(\d+)\s*(?:分钟|分)/.exec(clean);
+        const enabled = /暂停|关闭/.test(clean) ? false : /开启|启用|恢复/.test(clean) ? true : undefined;
+        return [
+          {
+            action: 'update',
+            reminderId: target.id,
+            matchTitle: target.title,
+            ...(enabled !== undefined ? { enabled } : {}),
+            ...(target.kind === 'daily' && nextHm ? { dailyTime: nextHm } : {}),
+            ...(target.kind === 'deadline' && nextHm
+              ? { deadlineAt: `${parseTargetDateYmd(clean)}T${nextHm}` }
+              : {}),
+            ...(target.kind === 'event' && nextHm
+              ? { eventStartAt: `${parseTargetDateYmd(clean)}T${nextHm}` }
+              : {}),
+            ...(leadM ? { leadMinutes: [Number(leadM[1])] } : {}),
+          },
+        ];
+      }
+    }
+
+    // 3. 新建每日定时提醒
+    if (/每天|每晚|每早|每日/.test(clean)) {
+      const hm = parseTimeHm(clean) ?? '22:00';
+      const title =
+        clean
+          .replace(/每天|每晚|每早|每日|晚上|早上|上午|下午|提醒我|提醒|帮我|加一个|新增|设置/g, '')
+          .replace(/\d{1,2}\s*(?:[:：]\d{1,2}|点半|点\d{0,2}分?)/g, '')
+          .replace(/[，。！？、,.\s]+/g, ' ')
+          .trim()
+          .slice(0, 28) || '每日定时事项';
+      return [{ action: 'create', kind: 'daily', title, dailyTime: hm, enabled: true }];
+    }
+
+    // 4. 新建截止前低频提醒（如 "12.20 24点前要交某个报名"）
+    if (/前要|之前|截止|DDL|报名|提交|上交|交作业|24点前/i.test(clean)) {
+      const ymd = parseTargetDateYmd(clean);
+      const hm = parseTimeHm(clean) ?? '23:59';
+      const title =
+        clean
+          .replace(/帮我|提醒我|提醒|一下|加一个|新增|设置/g, '')
+          .replace(/\d{1,2}\s*[月./-]\s*\d{1,2}\s*日?/g, '')
+          .replace(/(?:今天|明天|后天)?\s*(?:晚上|下午|上午|早上)?\s*\d{1,2}\s*(?:[:：]\d{1,2}|点半|点\d{0,2}分?)\s*(?:之前|前|截止)?/g, '')
+          .replace(/^要/, '')
+          .trim()
+          .slice(0, 32) || '截止待办提醒';
+      return [
+        {
+          action: 'create',
+          kind: 'deadline',
+          title,
+          deadlineAt: `${ymd}T${hm}`,
+          intervalHours: 12,
+          enabled: true,
+        },
+      ];
+    }
+
+    // 5. 新建会议/活动前提醒
+    const ymd = parseTargetDateYmd(clean);
+    const hm = parseTimeHm(clean) ?? '14:00';
+    const title =
+      clean
+        .replace(/帮我|提醒我|提醒|加一个|新增|设置|参加|有个|有一个/g, '')
+        .replace(/\d{1,2}\s*[月./-]\s*\d{1,2}\s*日?/g, '')
+        .replace(/(?:今天|明天|后天|今晚|明晚)?\s*(?:晚上|下午|上午|早上)?\s*\d{1,2}\s*(?:[:：]\d{1,2}|点半|点\d{0,2}分?)\s*(?:到|-|~)?\s*(?:\d{1,2}\s*(?:[:：]\d{1,2}|点半|点\d{0,2}分?))?/g, '')
+        .trim()
+        .slice(0, 32) || '会议日程提醒';
+    return [
+      {
+        action: 'create',
+        kind: 'event',
+        title,
+        eventStartAt: `${ymd}T${hm}`,
+        leadMinutes: [30, 10],
+        enabled: true,
+      },
+    ];
+  };
+
+  if (intent === 'reminder') {
+    const ops = parseLocalReminderOps(userInput);
+    if (ops.length > 0) {
+      return {
+        text: `${voice.greetingPrefix}！我已经帮你把这条手机提醒安排妥当并同步到云端，手机端会按时给你发通知消息：`,
+        actions: { reminderOps: ops },
+      };
+    }
+    return {
+      text: `请告诉我你想添加、修改还是删除哪条提醒呀～例如：\n- **每日定时**：「每天晚上10点提醒我洗澡」\n- **截止前低频**：「12.20 24点前提醒我交竞赛报名」\n- **会议前提醒**：「明天下午3点到4点有个组会提醒我」\n- **修改/删除**：「把洗澡提醒改成晚上10点半」或「删除报名提醒」`,
+    };
+  }
+
+  // 若用户在普通聊天里提到了设置/修改/删除提醒，自动识别并执行提醒操作
+  if (/提醒我|加.*提醒|设.*提醒|删.*提醒|取消.*提醒|改.*提醒|每天.*点|每晚.*点|24点前/.test(userInput)) {
+    const ops = parseLocalReminderOps(userInput);
+    if (ops.length > 0) {
+      return {
+        text: `${voice.greetingPrefix}！收到，我已经帮你自动更新了手机提醒列表，到点会在手机上发消息通知你：`,
+        actions: { reminderOps: ops },
+      };
+    }
+  }
+
   // 若用户在普通聊天里提到了排期/灯塔/划重点，主动给建议卡片
   if (/排期|安排|下周|明天|后天|截止/.test(userInput)) {
     const proposal = parseChineseScheduleRequest(userInput, todayYmd, ctx.bounties);
@@ -800,7 +1011,7 @@ export async function sendResidentDialogue(params: {
 
   const worldContext = summarizeWorldContextForPrompt(ctx, attachedNotes);
   const intentGuide: Record<ResidentActionIntent, string> = {
-    chat: '用自然温暖、符合居民身份的口吻简短回复用户（控制在 220 字以内）。如果用户的需求适合生成灯塔、考点、排期或拆解顺延任务，请在回复末尾附上 ```terra-actions JSON```。',
+    chat: '用自然温暖、符合居民身份的口吻简短回复用户（控制在 260 字以内）。如果用户想添加/修改/删除手机提醒（如每天几点、某截止日前低频提醒、某会议前提醒），或适合生成灯塔、考点、排期、拆解顺延任务，请在回复末尾附上 ```terra-actions JSON```。',
     beacon:
       '帮助用户提出 2~4 个精准、启发式的「观测灯塔」问题（每个标题 ≤24 字，附简短探索指引），务必在回复末尾附上包含 "beacons" 数组的 ```terra-actions``` JSON 块。',
     keypoints:
@@ -808,14 +1019,16 @@ export async function sendResidentDialogue(params: {
     schedule:
       '根据用户的自然语言描述与当前日程，拆解为 1 个包含 2~5 个可执行子任务的赏金计划并分配今日至截止日之间的排期日期（YYYY-MM-DD），务必在回复末尾附上包含 "schedule" 对象的 ```terra-actions``` JSON 块。',
     rollover: `针对顺延未完成任务${ctx.targetBounty ? `「${ctx.targetBounty.title}」(id:${ctx.targetBounty.id})` : ''}，先给一句温柔减压鼓励，再拆成 3 个 15 分钟即可启动的微小步骤，务必在回复末尾附上包含 "rolloverBreakdown" 对象的 \`\`\`terra-actions\`\`\` JSON 块。`,
+    reminder:
+      '用户正在管理手机通知提醒。结合【当前时间】和【当前手机提醒列表】，严格按用户需求生成 "reminderOps" 数组来自动添加(create)、修改(update)或删除(delete)提醒：每日定时用 kind="daily"+dailyTime("HH:mm")；截止前低频提醒用 kind="deadline"+deadlineAt("YYYY-MM-DDTHH:mm"，24点写23:59)+intervalHours(默认12)；会议/活动前提醒用 kind="event"+eventStartAt("YYYY-MM-DDTHH:mm")+可选eventEndAt+leadMinutes(默认[30,10])；修改/删除时务必填对应 reminderId 或 matchTitle。务必在回复末尾附上包含 "reminderOps" 的 ```terra-actions``` JSON 块。',
   };
 
   const systemPrompt = [
     `你是《拓荒 Terra》学习世界里的主城居民，正在与开拓者（用户）对话。`,
     worldContext,
     `【本次任务指令】${intentGuide[intent]}`,
-    `【结构化动作格式】仅当需要提供可一键点击的 Terra 卡片时，在回复最末尾附加一个 \`\`\`terra-actions 代码块，严格使用合法 JSON（不要注释），可选字段：`,
-    `{"beacons":[{"title":"灯塔问题","description":"探索提示"}],"keypoints":[{"title":"考点标题","summary":"核心结论"}],"schedule":{"title":"任务名","description":"简介","deadlineYmd":"YYYY-MM-DD","difficulty":"medium","scheduledDates":["YYYY-MM-DD"],"subtasks":["步骤1","步骤2"]},"rolloverBreakdown":{"bountyId":"任务ID","bountyTitle":"任务名","microSteps":["15分钟步骤1","15分钟步骤2","15分钟步骤3"]}}`,
+    `【结构化动作格式】当需要提供可一键点击的卡片，或需要自动增删改手机提醒时，在回复最末尾附加一个 \`\`\`terra-actions 代码块，严格使用合法 JSON（不要注释），可选字段：`,
+    `{"beacons":[{"title":"灯塔问题","description":"探索提示"}],"keypoints":[{"title":"考点标题","summary":"核心结论"}],"schedule":{"title":"任务名","description":"简介","deadlineYmd":"YYYY-MM-DD","difficulty":"medium","scheduledDates":["YYYY-MM-DD"],"subtasks":["步骤1","步骤2"]},"rolloverBreakdown":{"bountyId":"任务ID","bountyTitle":"任务名","microSteps":["15分钟步骤1","15分钟步骤2","15分钟步骤3"]},"reminderOps":[{"action":"create|update|delete","reminderId":"修改或删除时填现有ID","matchTitle":"修改或删除时可填标题关键词","kind":"daily|deadline|event","title":"提醒标题","note":"可选备注","enabled":true,"dailyTime":"22:00","repeatWeekdays":[],"deadlineAt":"2026-12-20T23:59","intervalHours":12,"eventStartAt":"2026-12-20T14:00","eventEndAt":"2026-12-20T15:30","leadMinutes":[30,10]}]}`,
   ].join('\n\n');
 
   const trimmedHistory = history.slice(-6).map((m) => ({
@@ -834,8 +1047,9 @@ export async function sendResidentDialogue(params: {
       ],
       {
         maxTokens: isFlashModel ? 4096 : 6144,
-        // 日常闲聊/排期在 flash 上关闭思考更秒回且省 token；提灯塔/划重点保留思考质量更高
-        disableThinking: isFlashModel && (intent === 'chat' || intent === 'schedule'),
+        // 日常闲聊/排期/提醒在 flash 上关闭思考更秒回且省 token；提灯塔/划重点保留思考质量更高
+        disableThinking:
+          isFlashModel && (intent === 'chat' || intent === 'schedule' || intent === 'reminder'),
       },
     );
     const parsed = parseStructuredAiReply(rawReply);

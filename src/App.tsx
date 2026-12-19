@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   CalendarDays,
   MessageSquareHeart,
   ScrollText,
@@ -25,6 +26,7 @@ import {
   ResidentDialogueDrawer,
   ResourcePill,
   SettingsModal,
+  SmartRemindersModal,
   WorldTitleHeader,
 } from '@/components';
 import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
@@ -45,6 +47,7 @@ import {
   startNativeFocusGuard,
   stopNativeFocusGuard,
   syncAndroidCloudFocusConfig,
+  syncAndroidSmartReminders,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
@@ -65,11 +68,15 @@ export function App() {
   const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
   const bounties = useWorldStore((s) => s.bounties);
   const nodes = useWorldStore((s) => s.nodes);
+  const smartReminders = useWorldStore((s) => s.smartReminders);
+  const hasHydrated = useWorldStore((s) => s.hasHydrated);
   const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const setSmartRemindersModalOpen = useWorldStore((s) => s.setSmartRemindersModalOpen);
   const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
   const hasTodayBriefing = dailyBriefingCache?.dateYmd === getLocalDateString();
+  const activeReminderCount = (smartReminders ?? []).filter((r) => r.enabled).length;
 
   const [session, setSession] = useState<Session | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
@@ -193,6 +200,21 @@ export function App() {
       window.removeEventListener('terra:guard-rules-updated', syncNativeGuard);
     };
   }, [isInSanctum, focusAnchorTitle, session, sessionChecked]);
+
+  // 2.1 智能手机提醒列表变更或水合完成后，自动下发至 Android 原生 AlarmManager 通知调度器
+  useEffect(() => {
+    if (!hasHydrated) return;
+    if (detectRuntimePlatform() !== 'android') return;
+    const syncReminders = () => {
+      const list = useWorldStore.getState().smartReminders ?? [];
+      syncAndroidSmartReminders(JSON.stringify(list));
+    };
+    syncReminders();
+    window.addEventListener('terra:android-resume', syncReminders);
+    return () => {
+      window.removeEventListener('terra:android-resume', syncReminders);
+    };
+  }, [hasHydrated, smartReminders]);
 
   // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，执行安全同步（优先同步专注态，绝不覆盖未上传的本地世界改动）
   useEffect(() => {
@@ -340,13 +362,29 @@ export function App() {
             type="button"
             onClick={() => openResidentDialogue()}
             className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/35 bg-[#12192E]/84 px-3.5 py-2.5 text-xs font-medium text-[#FEF3C7] backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#F59E0B]/70 hover:bg-[#1D243C]/92 hover:text-white"
-            title="打开居民伴读对话（每日早报 / 辅助提灯塔 / 水课划重点 / 一句话排期 / 顺延拆小 / Obsidian 笔记上下文）"
+            title="打开居民伴读对话（每日早报 / 辅助提灯塔 / 水课划重点 / 一句话排期 / 顺延拆小 / AI 提醒管理 / Obsidian 笔记上下文）"
             aria-label="打开居民伴读对话"
           >
             <MessageSquareHeart className="h-4 w-4 text-[#F59E0B]" />
             <span>伴读对话</span>
             {!hasTodayBriefing && (
               <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_8px_#F59E0B]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSmartRemindersModalOpen(true)}
+            className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#F59E0B]/55 hover:bg-[#16233E]/90 hover:text-white"
+            title="打开手机智能提醒中心（手动或让 AI 自动增删改提醒事件）"
+            aria-label="打开手机智能提醒中心"
+          >
+            <Bell className="h-4 w-4 text-[#F59E0B]" />
+            <span>提醒</span>
+            {activeReminderCount > 0 && (
+              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                {activeReminderCount}
+              </span>
             )}
           </button>
 
@@ -484,6 +522,23 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => {
+              setMobileDrawer(null);
+              setSmartRemindersModalOpen(true);
+            }}
+            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/18 bg-[#0F1729]/84 px-3 py-2 text-[11px] font-semibold text-[#F4EFE6]/90 backdrop-blur-xl shadow-lg transition active:scale-95"
+          >
+            <Bell className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>提醒</span>
+            {activeReminderCount > 0 && (
+              <span className="rounded-full bg-[#F59E0B]/28 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-[#FDE68A]">
+                {activeReminderCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'))
             }
@@ -585,6 +640,9 @@ export function App() {
 
       {/* 居民 AI 伴读对话抽屉（支持零 API 本地模式 + OpenAI 兼容模型 + Obsidian 笔记上下文） */}
       <ResidentDialogueDrawer />
+
+      {/* 手机智能提醒管理中心（支持手动 + AI 自动增删改，同步至 Android 原生系统通知推送） */}
+      <SmartRemindersModal />
 
       {/* 每日 24:00 后首次打开弹出的星露谷风一日结算手账 */}
       {!isInSanctum && <DailySummaryModal />}

@@ -117,6 +117,7 @@ export function computeMeaningfulWorldHash(snapshot: WorldSnapshot): string {
     gs: normalizedGranary,
     ai: snapshot.aiSettings ?? null,
     rc: snapshot.residentChatHistories ?? {},
+    sr: snapshot.smartReminders ?? [],
   });
 }
 

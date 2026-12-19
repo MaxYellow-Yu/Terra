@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   CalendarPlus,
+  Castle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -55,14 +57,56 @@ import {
   type ObsidianFileEntry,
 } from '@/services/obsidianGitHubService';
 import { useWorldStore } from '@/store/useWorldStore';
-import { CITIZEN_PROFESSION_META, type DailyActivityRecord } from '@/types/world';
+import {
+  CITIZEN_PROFESSION_META,
+  type AiReminderOperation,
+  type DailyActivityRecord,
+  type SmartReminder,
+  type WorldNode,
+} from '@/types/world';
 import { ChatMarkdownContent } from './ChatMarkdownContent';
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const EMPTY_DAILY_STATS: Readonly<Record<string, DailyActivityRecord>> = {};
 const EMPTY_CHAT_HISTORIES: Readonly<Record<string, readonly ResidentChatMessage[]>> = {};
 const EMPTY_MESSAGES: readonly ResidentChatMessage[] = [];
+const EMPTY_REMINDERS: readonly SmartReminder[] = [];
 const MAX_ATTACHED_NOTES = 10;
+
+function normalizeNodeTitleKey(title: string): string {
+  return title.trim().slice(0, 32).toLowerCase().replace(/[\s，。！？、,.!?：:「」《》""'']+/g, '');
+}
+
+/** 计算紧邻指定城邦（或大陆中心）且不与既有节点重叠的灯塔落位坐标 */
+function computeBeaconSpot(
+  continentNodes: readonly WorldNode[],
+  anchorCity: WorldNode | null,
+): { readonly x: number; readonly y: number } {
+  const cx = anchorCity ? anchorCity.x : 0;
+  const cy = anchorCity ? anchorCity.y : 0;
+  const rings = anchorCity ? [118, 154, 192, 232] : [88, 132, 176, 224];
+  const minGap = 68;
+  const seedOffset = (continentNodes.length * 1.15) % (Math.PI * 2);
+
+  for (const r of rings) {
+    const steps = 12;
+    for (let i = 0; i < steps; i += 1) {
+      const angle = seedOffset + (i * Math.PI * 2) / steps;
+      const x = Math.round(cx + Math.cos(angle) * r);
+      const y = Math.round(cy + Math.sin(angle) * r * (anchorCity ? 0.78 : 0.72));
+      const overlaps = continentNodes.some((n) => Math.hypot(n.x - x, n.y - y) < minGap);
+      if (!overlaps) {
+        return { x, y };
+      }
+    }
+  }
+  const fallbackAngle = (continentNodes.length * 2.39996 + 0.5) % (Math.PI * 2);
+  const fallbackR = anchorCity ? 140 : 110;
+  return {
+    x: Math.round(cx + Math.cos(fallbackAngle) * fallbackR),
+    y: Math.round(cy + Math.sin(fallbackAngle) * fallbackR * 0.76),
+  };
+}
 
 const INTENT_CHIPS: readonly {
   readonly id: ResidentActionIntent;
@@ -94,6 +138,11 @@ const INTENT_CHIPS: readonly {
     label: '🩹 顺延拆小',
     placeholder: '可直接点击发送，帮我把顺延任务切成 3 个 15 分钟微小第一步...',
   },
+  {
+    id: 'reminder',
+    label: '🔔 手机提醒',
+    placeholder: '如：每天晚上10点提醒我洗澡 / 12.20 24点前交报名 / 明天下午3点开会 / 删掉洗澡提醒...',
+  },
 ];
 
 export function ResidentDialogueDrawer() {
@@ -124,12 +173,18 @@ function ResidentDialogueDrawerInner() {
   const residentChatHistories = useWorldStore(
     (s) => s.residentChatHistories ?? EMPTY_CHAT_HISTORIES,
   );
+  const smartReminders = useWorldStore((s) => s.smartReminders ?? EMPTY_REMINDERS);
 
   const closeResidentDialogue = useWorldStore((s) => s.closeResidentDialogue);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
+  const setSmartRemindersModalOpen = useWorldStore((s) => s.setSmartRemindersModalOpen);
   const setDailyBriefingCache = useWorldStore((s) => s.setDailyBriefingCache);
   const setResidentChatHistory = useWorldStore((s) => s.setResidentChatHistory);
   const clearSyncedChatHistory = useWorldStore((s) => s.clearResidentChatHistory);
+  const markChatMessageActionApplied = useWorldStore((s) => s.markChatMessageActionApplied);
+  const addSmartReminder = useWorldStore((s) => s.addSmartReminder);
+  const updateSmartReminder = useWorldStore((s) => s.updateSmartReminder);
+  const deleteSmartReminder = useWorldStore((s) => s.deleteSmartReminder);
   const createNode = useWorldStore((s) => s.createNode);
   const addAhaNote = useWorldStore((s) => s.addAhaNote);
   const createBounty = useWorldStore((s) => s.createBounty);
@@ -150,6 +205,7 @@ function ResidentDialogueDrawerInner() {
   const [briefingCollapsed, setBriefingCollapsed] = useState(false);
   const [loadingBriefing, setLoadingBriefing] = useState(false);
   const [appliedKeys, setAppliedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [linkedCityByMsgId, setLinkedCityByMsgId] = useState<Readonly<Record<string, string>>>({});
   const [actionToast, setActionToast] = useState<string | null>(null);
 
   // Obsidian @ 笔记引用状态
@@ -412,6 +468,7 @@ function ResidentDialogueDrawerInner() {
       rollover: targetBounty
         ? `请帮我把顺延任务「${targetBounty.title}」拆成 3 个 15 分钟微小第一步`
         : '帮我看看有没有顺延任务需要拆小',
+      reminder: '帮我看看我目前的手机提醒列表',
     };
     const finalInput = rawText || defaultByIntent[effectiveIntent];
 
@@ -462,14 +519,105 @@ function ResidentDialogueDrawerInner() {
           dailyStatsByDate,
           granaryState,
           targetBounty,
+          smartReminders,
         },
         attachedNotes: attachedPayloads,
       });
+
+      // 自动执行 AI 返回的手机提醒增删改操作
+      const executedReminderSummary: string[] = [];
+      if (reply.actions?.reminderOps && reply.actions.reminderOps.length > 0) {
+        const executeOp = (op: AiReminderOperation) => {
+          const latestReminders = useWorldStore.getState().smartReminders ?? [];
+          const findTarget = (): SmartReminder | null => {
+            if (op.reminderId) {
+              const byId = latestReminders.find((r) => r.id === op.reminderId);
+              if (byId) return byId;
+            }
+            const kw = (op.matchTitle || op.title || '').trim().toLowerCase();
+            if (!kw) return null;
+            return (
+              latestReminders.find((r) => r.title.toLowerCase() === kw) ??
+              latestReminders.find((r) => r.title.toLowerCase().includes(kw)) ??
+              latestReminders.find((r) => kw.includes(r.title.toLowerCase())) ??
+              null
+            );
+          };
+
+          if (op.action === 'create') {
+            const title = (op.title ?? '').trim();
+            if (!title) return;
+            const kind =
+              op.kind ??
+              (op.deadlineAt ? 'deadline' : op.eventStartAt ? 'event' : 'daily');
+            const created = addSmartReminder({
+              title,
+              note: op.note,
+              kind,
+              enabled: op.enabled ?? true,
+              dailyTime: op.dailyTime,
+              repeatWeekdays: op.repeatWeekdays,
+              deadlineAt: op.deadlineAt,
+              intervalHours: op.intervalHours,
+              eventStartAt: op.eventStartAt,
+              eventEndAt: op.eventEndAt,
+              leadMinutes: op.leadMinutes,
+              createdBy: 'ai',
+            });
+            const detail =
+              created.kind === 'daily'
+                ? `每日 ${created.dailyTime ?? '22:00'}`
+                : created.kind === 'deadline'
+                  ? `截止 ${(created.deadlineAt ?? '').replace('T', ' ')}（每${created.intervalHours ?? 12}h低频）`
+                  : `${(created.eventStartAt ?? '').replace('T', ' ')} 前 ${(created.leadMinutes ?? [30, 10]).join('/')} 分钟`;
+            executedReminderSummary.push(`+ 新增提醒「${created.title}」（${detail}）`);
+          } else if (op.action === 'update') {
+            const target = findTarget();
+            if (!target) {
+              executedReminderSummary.push(`未找到待修改的提醒「${op.matchTitle ?? op.title ?? ''}」`);
+              return;
+            }
+            const updated = updateSmartReminder(target.id, {
+              ...(op.title ? { title: op.title } : {}),
+              ...(op.note !== undefined ? { note: op.note } : {}),
+              ...(op.kind ? { kind: op.kind } : {}),
+              ...(op.enabled !== undefined ? { enabled: op.enabled } : {}),
+              ...(op.dailyTime ? { dailyTime: op.dailyTime } : {}),
+              ...(op.repeatWeekdays !== undefined ? { repeatWeekdays: op.repeatWeekdays } : {}),
+              ...(op.deadlineAt ? { deadlineAt: op.deadlineAt } : {}),
+              ...(op.intervalHours !== undefined ? { intervalHours: op.intervalHours } : {}),
+              ...(op.eventStartAt ? { eventStartAt: op.eventStartAt } : {}),
+              ...(op.eventEndAt !== undefined ? { eventEndAt: op.eventEndAt } : {}),
+              ...(op.leadMinutes !== undefined ? { leadMinutes: op.leadMinutes } : {}),
+            });
+            if (updated) {
+              executedReminderSummary.push(`✎ 已修改提醒「${updated.title}」`);
+            }
+          } else if (op.action === 'delete') {
+            const target = findTarget();
+            if (!target) {
+              executedReminderSummary.push(`未找到待删除的提醒「${op.matchTitle ?? op.title ?? ''}」`);
+              return;
+            }
+            if (deleteSmartReminder(target.id)) {
+              executedReminderSummary.push(`× 已删除提醒「${target.title}」`);
+            }
+          }
+        };
+
+        for (const op of reply.actions.reminderOps) {
+          executeOp(op);
+        }
+        if (executedReminderSummary.length > 0) {
+          showToast(`🔔 ${executedReminderSummary[0]}${executedReminderSummary.length > 1 ? ` 等 ${executedReminderSummary.length} 项` : ''}`);
+        }
+      }
 
       const stampedReply: ResidentChatMessage = {
         ...reply,
         contextContinentId: askContinent?.id ?? null,
         contextContinentName: askContinent?.name,
+        ...(executedReminderSummary.length > 0 ? { executedReminderSummary } : {}),
       };
       const updated = [...nextMessages, stampedReply];
       setResidentChatHistory(activeCitizen.id, updated);
@@ -479,46 +627,113 @@ function ResidentDialogueDrawerInner() {
     }
   };
 
-  // --- 一键落盘动作处理器 ---
+  // --- 一键落盘动作处理器（严格锁定提问大陆 + 关联城邦环绕落位 + 持久防重复种植） ---
+  const resolveLockedContinentForMsg = (msg: ResidentChatMessage) =>
+    msg.contextContinentId !== undefined
+      ? msg.contextContinentId
+        ? activeContinents.find((c) => c.id === msg.contextContinentId) ?? null
+        : null
+      : activeContinent;
+
   const handlePlantBeacon = (
     key: string,
     beacon: AiBeaconSuggestion,
     msg: ResidentChatMessage,
-  ) => {
-    // 严格锁定到提问时所在的大陆：绝不因后续切换视图或大陆而种错位置
-    const targetContinent =
-      msg.contextContinentId !== undefined
-        ? msg.contextContinentId
-          ? activeContinents.find((c) => c.id === msg.contextContinentId) ?? null
-          : null
-        : activeContinent;
-
+    linkedCityId?: string,
+    silent = false,
+  ): boolean => {
+    const targetContinent = resolveLockedContinentForMsg(msg);
     if (!targetContinent) {
-      showToast(
-        msg.contextContinentName
-          ? `提问时所在的大陆「${msg.contextContinentName}」已不存在，请先在目标大陆重新提问`
-          : '请先选定目标科目大陆后再种灯塔',
-      );
-      return;
+      if (!silent) {
+        showToast(
+          msg.contextContinentName
+            ? `提问时所在的大陆「${msg.contextContinentName}」已不存在，请先在目标大陆重新提问`
+            : '请先选定目标科目大陆后再种灯塔',
+        );
+      }
+      return false;
     }
-    const existingInCont = nodes.filter(
+
+    // 实时读取最新 store 节点列表，防止连点、重开抽屉或跨端重复种植
+    const latestNodes = useWorldStore.getState().nodes;
+    const existingInCont = latestNodes.filter(
       (n) => !n.isDeleted && n.continentId === targetContinent.id,
     );
-    const angle = (existingInCont.length * 2.39996 + 0.5) % (Math.PI * 2);
-    const radius = 75 + (existingInCont.length % 4) * 34;
-    const x = Math.round(Math.cos(angle) * radius);
-    const y = Math.round(Math.sin(angle) * radius * 0.72);
+    const titleKey = normalizeNodeTitleKey(beacon.title);
+    const alreadyExists = existingInCont.some(
+      (n) => normalizeNodeTitleKey(n.title) === titleKey,
+    );
+    if (alreadyExists || appliedKeys.has(key) || msg.appliedActionKeys?.includes(key)) {
+      setAppliedKeys((prev) => new Set([...prev, key]));
+      if (activeCitizen) {
+        markChatMessageActionApplied(activeCitizen.id, msg.id, key);
+      }
+      if (!silent) {
+        showToast(`「${targetContinent.name}」已存在同名灯塔「${beacon.title.slice(0, 32)}」，已自动防重跳过`);
+      }
+      return false;
+    }
+
+    const anchorCity = linkedCityId
+      ? existingInCont.find((n) => n.id === linkedCityId && n.nodeType === 'city') ?? null
+      : null;
+    const spot = computeBeaconSpot(existingInCont, anchorCity);
+
     createNode({
       continentId: targetContinent.id,
       nodeType: 'beacon',
       title: beacon.title.slice(0, 32),
       description: beacon.description,
-      x,
-      y,
+      x: spot.x,
+      y: spot.y,
       fogRadius: 195,
     });
     setAppliedKeys((prev) => new Set([...prev, key]));
-    showToast(`🏮 已在提问大陆「${targetContinent.name}」种下观测灯塔「${beacon.title}」！`);
+    if (activeCitizen) {
+      markChatMessageActionApplied(activeCitizen.id, msg.id, key);
+    }
+    if (!silent) {
+      showToast(
+        anchorCity
+          ? `🏮 已在「${targetContinent.name} › ${anchorCity.title}」周围种下灯塔「${beacon.title}」！`
+          : `🏮 已在提问大陆「${targetContinent.name}」种下观测灯塔「${beacon.title}」！`,
+      );
+    }
+    return true;
+  };
+
+  const handlePlantAllBeacons = (
+    msg: ResidentChatMessage,
+    beacons: readonly AiBeaconSuggestion[],
+    linkedCityId?: string,
+  ) => {
+    const targetContinent = resolveLockedContinentForMsg(msg);
+    if (!targetContinent) {
+      showToast('目标大陆不存在，无法一键种植');
+      return;
+    }
+    let plantedCount = 0;
+    let skippedCount = 0;
+    beacons.forEach((b, idx) => {
+      const k = `${msg.id}-beacon-${idx}`;
+      const ok = handlePlantBeacon(k, b, msg, linkedCityId, true);
+      if (ok) plantedCount += 1;
+      else skippedCount += 1;
+    });
+    const anchorCity = linkedCityId
+      ? useWorldStore
+          .getState()
+          .nodes.find((n) => n.id === linkedCityId && !n.isDeleted && n.nodeType === 'city') ?? null
+      : null;
+    if (plantedCount > 0) {
+      showToast(
+        anchorCity
+          ? `🏮 已在「${targetContinent.name} › ${anchorCity.title}」周围一键种下 ${plantedCount} 座灯塔${skippedCount > 0 ? `（跳过 ${skippedCount} 座已存在）` : ''}！`
+          : `🏮 已在「${targetContinent.name}」一键种下 ${plantedCount} 座灯塔${skippedCount > 0 ? `（跳过 ${skippedCount} 座已存在）` : ''}！`,
+      );
+    } else {
+      showToast('这组推荐灯塔均已种下，未重复种植');
+    }
   };
 
   const handleSaveKeypointsToAha = (key: string, keypoints: readonly AiKeypointSuggestion[]) => {
@@ -688,6 +903,19 @@ function ResidentDialogueDrawerInner() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              title="管理手机提醒事件（手动或由 AI 自动增删改）"
+              onClick={() => setSmartRemindersModalOpen(true)}
+              className="relative rounded-lg p-1.5 text-[#FDE68A] transition hover:bg-white/10 hover:text-white"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {smartReminders.filter((r) => r.enabled).length > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#F59E0B] px-1 font-mono text-[8.5px] font-bold text-[#070B16]">
+                  {smartReminders.filter((r) => r.enabled).length}
+                </span>
+              )}
+            </button>
             {messages.length > 0 && activeCitizen && (
               <button
                 type="button"
@@ -844,31 +1072,142 @@ function ResidentDialogueDrawerInner() {
                     )}
                   </div>
 
+                  {/* AI 自动执行手机提醒增删改结果卡片 */}
+                  {!isUser &&
+                    msg.executedReminderSummary &&
+                    msg.executedReminderSummary.length > 0 && (
+                      <div className="w-full max-w-[95%] space-y-1.5 rounded-2xl border border-[#F59E0B]/40 bg-[#1B1526]/92 p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#FDE68A]">
+                            <Bell className="h-3.5 w-3.5 text-[#F59E0B]" />
+                            <span>已自动更新手机提醒（同步至手机端推送）</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSmartRemindersModalOpen(true)}
+                            className="shrink-0 rounded-lg bg-[#F59E0B]/20 px-2 py-0.5 text-[10px] font-semibold text-[#FEF3C7] ring-1 ring-[#F59E0B]/45 hover:bg-[#F59E0B]/35"
+                          >
+                            管理全部提醒
+                          </button>
+                        </div>
+                        <div className="space-y-1 text-[11px] text-[#E2E8F0]">
+                          {msg.executedReminderSummary.map((line, i) => (
+                            <div
+                              key={i}
+                              className="rounded-lg bg-[#0D0A18]/75 px-2 py-1"
+                            >
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                   {/* 结构化可执行动作卡片 */}
                   {!isUser && msg.actions && (
                     <div className="w-full max-w-[95%] space-y-2">
-                      {/* 1. 灯塔问题建议卡片 */}
+                      {/* 1. 灯塔问题建议卡片（锁定提问大陆 + 关联城邦环绕落位 + 持久防重复种植） */}
                       {msg.actions.beacons && msg.actions.beacons.length > 0 && (() => {
-                        const lockedContinent =
-                          msg.contextContinentId !== undefined
-                            ? msg.contextContinentId
-                              ? activeContinents.find((c) => c.id === msg.contextContinentId) ?? null
-                              : null
-                            : activeContinent;
+                        const lockedContinent = resolveLockedContinentForMsg(msg);
                         const lockedName =
                           lockedContinent?.name ??
                           msg.contextContinentName ??
                           activeContinent?.name ??
                           '当前大陆';
+                        const continentNodes = lockedContinent
+                          ? nodes.filter(
+                              (n) => !n.isDeleted && n.continentId === lockedContinent.id,
+                            )
+                          : [];
+                        const continentCities = continentNodes.filter(
+                          (n) => n.nodeType === 'city',
+                        );
+                        const existingTitleKeys = new Set(
+                          continentNodes.map((n) => normalizeNodeTitleKey(n.title)),
+                        );
+                        const selectedCityForMsg =
+                          linkedCityByMsgId[msg.id] !== undefined
+                            ? linkedCityByMsgId[msg.id]!
+                            : selectedNodeId &&
+                                continentCities.some((c) => c.id === selectedNodeId)
+                              ? selectedNodeId
+                              : '';
+                        const unplantedCount = msg.actions.beacons.filter((b, idx) => {
+                          const k = `${msg.id}-beacon-${idx}`;
+                          return (
+                            !appliedKeys.has(k) &&
+                            !msg.appliedActionKeys?.includes(k) &&
+                            !existingTitleKeys.has(normalizeNodeTitleKey(b.title))
+                          );
+                        }).length;
+
                         return (
-                          <div className="space-y-1.5 rounded-2xl border border-[#38BDF8]/30 bg-[#0A1428]/90 p-2.5">
-                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7DD3FC]">
-                              <Compass className="h-3.5 w-3.5" />
-                              <span>推荐观测灯塔（锁定种至提问大陆「{lockedName}」）</span>
+                          <div className="space-y-2 rounded-2xl border border-[#38BDF8]/30 bg-[#0A1428]/90 p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7DD3FC]">
+                                <Compass className="h-3.5 w-3.5 shrink-0" />
+                                <span>推荐观测灯塔（锁定大陆「{lockedName}」）</span>
+                              </div>
+                              {lockedContinent && msg.actions.beacons.length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={unplantedCount === 0}
+                                  onClick={() =>
+                                    handlePlantAllBeacons(
+                                      msg,
+                                      msg.actions!.beacons!,
+                                      selectedCityForMsg || undefined,
+                                    )
+                                  }
+                                  className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                                    unplantedCount === 0
+                                      ? 'bg-emerald-500/20 text-emerald-200'
+                                      : 'bg-gradient-to-r from-[#38BDF8] to-sky-400 text-[#061224] hover:brightness-110'
+                                  }`}
+                                >
+                                  {unplantedCount === 0
+                                    ? '✓ 全部已种下'
+                                    : `一键全部种植 (${unplantedCount})`}
+                                </button>
+                              )}
                             </div>
+
+                            {/* 关联城邦选择器：选定后自动将灯塔环绕种在该城邦周围 */}
+                            {lockedContinent && continentCities.length > 0 && (
+                              <div className="flex items-center gap-1.5 rounded-xl border border-[#F59E0B]/28 bg-[#0E1830]/90 px-2 py-1.5">
+                                <Castle className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                                <span className="shrink-0 text-[10.5px] font-semibold text-[#FDE68A]">
+                                  关联城邦：
+                                </span>
+                                <select
+                                  value={selectedCityForMsg}
+                                  onChange={(e) =>
+                                    setLinkedCityByMsgId((prev) => ({
+                                      ...prev,
+                                      [msg.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="min-w-0 flex-1 rounded-lg border border-[#F4EFE6]/15 bg-[#070B16] px-2 py-0.5 text-[10.5px] text-white focus:border-[#F59E0B] focus:outline-none"
+                                >
+                                  <option value="">自由分布（大陆中心附近）</option>
+                                  {continentCities.map((city) => (
+                                    <option key={city.id} value={city.id}>
+                                      种在「{city.title}」周围
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
                             {msg.actions.beacons.map((b, idx) => {
                               const k = `${msg.id}-beacon-${idx}`;
-                              const done = appliedKeys.has(k);
+                              const alreadyOnMap = existingTitleKeys.has(
+                                normalizeNodeTitleKey(b.title),
+                              );
+                              const done =
+                                appliedKeys.has(k) ||
+                                Boolean(msg.appliedActionKeys?.includes(k)) ||
+                                alreadyOnMap;
                               return (
                                 <div
                                   key={k}
@@ -883,8 +1222,15 @@ function ResidentDialogueDrawerInner() {
                                   <button
                                     type="button"
                                     disabled={done || !lockedContinent}
-                                    onClick={() => handlePlantBeacon(k, b, msg)}
-                                    className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                                    onClick={() =>
+                                      handlePlantBeacon(
+                                        k,
+                                        b,
+                                        msg,
+                                        selectedCityForMsg || undefined,
+                                      )
+                                    }
+                                    className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold transition disabled:cursor-not-allowed disabled:opacity-55 ${
                                       done
                                         ? 'bg-emerald-500/20 text-emerald-200'
                                         : 'bg-[#38BDF8]/25 text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 hover:bg-[#38BDF8]/35'
@@ -892,7 +1238,8 @@ function ResidentDialogueDrawerInner() {
                                   >
                                     {done ? (
                                       <span className="inline-flex items-center gap-1">
-                                        <Check className="h-3 w-3" /> 已种下
+                                        <Check className="h-3 w-3" />{' '}
+                                        {alreadyOnMap ? '已有同名灯塔' : '已种下'}
                                       </span>
                                     ) : (
                                       '+ 种为灯塔'

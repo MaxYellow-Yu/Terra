@@ -46,6 +46,8 @@ import {
   type PastureAnimal,
   type ResidentChatMessage,
   type ResourceInventory,
+  type SmartReminder,
+  type SmartReminderKind,
   type StudyPlanSubKind,
   type TavernServingMode,
   type TeleportObelisk,
@@ -357,8 +359,9 @@ export interface WorldUIState {
   readonly settingsTab: SettingsModalTab;
   readonly residentDialogueOpen: boolean;
   readonly residentDialogueCitizenId: EntityId | null;
-  readonly residentDialogueInitialAction: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | null;
+  readonly residentDialogueInitialAction: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | null;
   readonly residentDialogueTargetBountyId: EntityId | null;
+  readonly smartRemindersModalOpen: boolean;
   readonly activeFunctionalBuildingId: EntityId | null;
   readonly pendingChapterToPlaceId: EntityId | null;
   readonly activeSpirits: readonly HomelandSpirit[];
@@ -453,9 +456,30 @@ export interface WorldActions {
   setDailyBriefingCache(cache: DailyBriefingCache | null): void;
   setResidentChatHistory(citizenId: EntityId, messages: readonly ResidentChatMessage[]): void;
   clearResidentChatHistory(citizenId: EntityId): void;
+  markChatMessageActionApplied(citizenId: EntityId, messageId: string, actionKey: string): void;
+  setSmartRemindersModalOpen(open: boolean): void;
+  addSmartReminder(input: {
+    readonly title: string;
+    readonly note?: string;
+    readonly kind: SmartReminderKind;
+    readonly enabled?: boolean;
+    readonly dailyTime?: string;
+    readonly repeatWeekdays?: readonly number[];
+    readonly deadlineAt?: string;
+    readonly intervalHours?: number;
+    readonly eventStartAt?: string;
+    readonly eventEndAt?: string;
+    readonly leadMinutes?: readonly number[];
+    readonly createdBy?: 'user' | 'ai';
+  }): SmartReminder;
+  updateSmartReminder(
+    id: EntityId,
+    patch: Partial<Omit<SmartReminder, 'id' | 'createdAt'>>,
+  ): SmartReminder | null;
+  deleteSmartReminder(id: EntityId): boolean;
   openResidentDialogue(options?: {
     readonly citizenId?: EntityId | null;
-    readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | null;
+    readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | null;
     readonly targetBountyId?: EntityId | null;
   }): void;
   closeResidentDialogue(): void;
@@ -1591,6 +1615,7 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     aiSettings: state.aiSettings,
     dailyBriefingCache: state.dailyBriefingCache ?? null,
     residentChatHistories: state.residentChatHistories ?? {},
+    smartReminders: state.smartReminders ?? [],
     activeFocusSession: normalizeFocusSessionForSync(state.focusSession),
     worldEditedAtMs: state.worldEditedAtMs,
     lastSyncedAt: state.lastSyncedAt,
@@ -1640,6 +1665,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       residentDialogueCitizenId: null,
       residentDialogueInitialAction: null,
       residentDialogueTargetBountyId: null,
+      smartRemindersModalOpen: false,
+      smartReminders: [],
       activeFunctionalBuildingId: null,
       pendingChapterToPlaceId: null,
       activeSpirits: [],
@@ -2141,6 +2168,153 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
           };
         });
+      },
+
+      markChatMessageActionApplied: (citizenId, messageId, actionKey) => {
+        if (!citizenId || !messageId || !actionKey) return;
+        set((state) => {
+          const prevList = (state.residentChatHistories ?? {})[citizenId];
+          if (!prevList) return state;
+          let changed = false;
+          const nextList = prevList.map((m) => {
+            if (m.id !== messageId) return m;
+            const prevKeys = m.appliedActionKeys ?? [];
+            if (prevKeys.includes(actionKey)) return m;
+            changed = true;
+            return {
+              ...m,
+              appliedActionKeys: [...prevKeys, actionKey],
+            };
+          });
+          if (!changed) return state;
+          return {
+            residentChatHistories: {
+              ...(state.residentChatHistories ?? {}),
+              [citizenId]: nextList,
+            },
+            worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          };
+        });
+      },
+
+      setSmartRemindersModalOpen: (open) => {
+        set({ smartRemindersModalOpen: open });
+      },
+
+      addSmartReminder: (input) => {
+        const nowIso = new Date().toISOString();
+        const reminder: SmartReminder = {
+          id: generateUUID(),
+          title: input.title.trim() || '未命名提醒',
+          note: input.note?.trim() || undefined,
+          kind: input.kind,
+          enabled: input.enabled ?? true,
+          dailyTime: input.kind === 'daily' ? (input.dailyTime || '22:00') : undefined,
+          repeatWeekdays:
+            input.kind === 'daily' && input.repeatWeekdays && input.repeatWeekdays.length > 0
+              ? Array.from(new Set(input.repeatWeekdays.filter((d) => d >= 0 && d <= 6))).sort()
+              : undefined,
+          deadlineAt: input.kind === 'deadline' ? input.deadlineAt : undefined,
+          intervalHours:
+            input.kind === 'deadline'
+              ? Math.max(2, Math.min(72, Math.round(input.intervalHours ?? 12)))
+              : undefined,
+          eventStartAt: input.kind === 'event' ? input.eventStartAt : undefined,
+          eventEndAt: input.kind === 'event' ? input.eventEndAt : undefined,
+          leadMinutes:
+            input.kind === 'event'
+              ? (input.leadMinutes && input.leadMinutes.length > 0
+                  ? Array.from(
+                      new Set(
+                        input.leadMinutes
+                          .map((m) => Math.max(1, Math.min(1440, Math.round(m))))
+                          .filter(Number.isFinite),
+                      ),
+                    ).sort((a, b) => b - a)
+                  : [30, 10])
+              : undefined,
+          createdBy: input.createdBy ?? 'user',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        set((state) => ({
+          smartReminders: [reminder, ...(state.smartReminders ?? [])],
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+        return reminder;
+      },
+
+      updateSmartReminder: (id, patch) => {
+        const state = get();
+        const existing = (state.smartReminders ?? []).find((r) => r.id === id);
+        if (!existing) return null;
+        const nextKind = patch.kind ?? existing.kind;
+        const updated: SmartReminder = {
+          ...existing,
+          ...patch,
+          title: patch.title !== undefined ? patch.title.trim() || existing.title : existing.title,
+          note: patch.note !== undefined ? patch.note.trim() || undefined : existing.note,
+          kind: nextKind,
+          dailyTime:
+            nextKind === 'daily'
+              ? (patch.dailyTime ?? existing.dailyTime ?? '22:00')
+              : undefined,
+          repeatWeekdays:
+            nextKind === 'daily'
+              ? (patch.repeatWeekdays !== undefined
+                  ? patch.repeatWeekdays.length > 0
+                    ? Array.from(new Set(patch.repeatWeekdays.filter((d) => d >= 0 && d <= 6))).sort()
+                    : undefined
+                  : existing.repeatWeekdays)
+              : undefined,
+          deadlineAt:
+            nextKind === 'deadline'
+              ? (patch.deadlineAt ?? existing.deadlineAt)
+              : undefined,
+          intervalHours:
+            nextKind === 'deadline'
+              ? Math.max(2, Math.min(72, Math.round(patch.intervalHours ?? existing.intervalHours ?? 12)))
+              : undefined,
+          eventStartAt:
+            nextKind === 'event'
+              ? (patch.eventStartAt ?? existing.eventStartAt)
+              : undefined,
+          eventEndAt:
+            nextKind === 'event'
+              ? (patch.eventEndAt !== undefined ? patch.eventEndAt : existing.eventEndAt)
+              : undefined,
+          leadMinutes:
+            nextKind === 'event'
+              ? (() => {
+                  const raw = patch.leadMinutes ?? existing.leadMinutes ?? [30, 10];
+                  return raw.length > 0
+                    ? Array.from(
+                        new Set(
+                          raw
+                            .map((m) => Math.max(1, Math.min(1440, Math.round(m))))
+                            .filter(Number.isFinite),
+                        ),
+                      ).sort((a, b) => b - a)
+                    : [30, 10];
+                })()
+              : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        set((curr) => ({
+          smartReminders: (curr.smartReminders ?? []).map((r) => (r.id === id ? updated : r)),
+          worldEditedAtMs: Math.max(Date.now(), (curr.worldEditedAtMs ?? 0) + 1),
+        }));
+        return updated;
+      },
+
+      deleteSmartReminder: (id) => {
+        const prev = get().smartReminders ?? [];
+        if (!prev.some((r) => r.id === id)) return false;
+        set((state) => ({
+          smartReminders: (state.smartReminders ?? []).filter((r) => r.id !== id),
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+        return true;
       },
 
       openResidentDialogue: (options) => {
@@ -8266,6 +8440,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               snapshot.residentChatHistories !== undefined
                 ? snapshot.residentChatHistories
                 : (curr.residentChatHistories ?? {}),
+            smartReminders:
+              snapshot.smartReminders !== undefined
+                ? snapshot.smartReminders
+                : (curr.smartReminders ?? []),
             worldEditedAtMs: getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt),
             focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
             selectedNodeId:
@@ -8357,6 +8535,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               : (currentState.dailyBriefingCache ?? null),
           residentChatHistories:
             persisted.residentChatHistories ?? currentState.residentChatHistories ?? {},
+          smartReminders:
+            persisted.smartReminders ?? currentState.smartReminders ?? [],
           worldEditedAtMs:
             typeof persisted.worldEditedAtMs === 'number'
               ? persisted.worldEditedAtMs
