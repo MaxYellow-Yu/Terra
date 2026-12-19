@@ -47,7 +47,10 @@ import {
   fetchObsidianNoteContent,
   fetchObsidianTree,
   getCachedObsidianFiles,
+  getContinentBoundFolders,
+  isNoteInFolders,
   isObsidianConfigured,
+  listObsidianFolders,
   searchObsidianNotes,
   type ObsidianFileEntry,
 } from '@/services/obsidianGitHubService';
@@ -56,6 +59,7 @@ import { CITIZEN_PROFESSION_META, type DailyActivityRecord } from '@/types/world
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const EMPTY_DAILY_STATS: Readonly<Record<string, DailyActivityRecord>> = {};
+const MAX_ATTACHED_NOTES = 10;
 
 const INTENT_CHIPS: readonly {
   readonly id: ResidentActionIntent;
@@ -193,9 +197,14 @@ function ResidentDialogueDrawerInner() {
 
   const aiReady = isAiApiConfigured(aiSettings);
   const obsidianReady = isObsidianConfigured(aiSettings);
-  const boundFolder = activeContinent
-    ? aiSettings.continentFolders?.[activeContinent.id] ?? ''
-    : '';
+  const boundFolders = useMemo(
+    () => getContinentBoundFolders(aiSettings, activeContinent?.id),
+    [aiSettings, activeContinent?.id],
+  );
+  const allVaultFolders = useMemo(
+    () => listObsidianFolders(obsidianFiles),
+    [obsidianFiles],
+  );
 
   // 打开抽屉时同步目标居民、大陆、意图与历史消息
   useEffect(() => {
@@ -295,12 +304,22 @@ function ResidentDialogueDrawerInner() {
     }
   }, [isOpen, initialAction, targetBounty?.id, activeCitizen?.id]);
 
-  const filteredObsidianNotes = searchObsidianNotes(
-    obsidianFiles,
-    obsidianSearch,
-    boundFolder,
-    14,
+  const filteredObsidianNotes = useMemo(
+    () => searchObsidianNotes(obsidianFiles, obsidianSearch, boundFolders, 40),
+    [obsidianFiles, obsidianSearch, boundFolders],
   );
+
+  const quickFolderChips = useMemo(() => {
+    const queryLower = obsidianSearch.trim().toLowerCase();
+    const otherFolders = allVaultFolders.filter((f) => !boundFolders.includes(f));
+    const ordered = [...boundFolders, ...otherFolders];
+    if (!queryLower) {
+      return ordered.slice(0, 12);
+    }
+    return ordered
+      .filter((f) => f.toLowerCase().includes(queryLower))
+      .slice(0, 10);
+  }, [boundFolders, allVaultFolders, obsidianSearch]);
 
   const showToast = (msg: string) => {
     setActionToast(msg);
@@ -338,8 +357,9 @@ function ResidentDialogueDrawerInner() {
       if (prev.some((f) => f.path === file.path)) {
         return prev.filter((f) => f.path !== file.path);
       }
-      if (prev.length >= 3) {
-        return [...prev.slice(1), file];
+      if (prev.length >= MAX_ATTACHED_NOTES) {
+        showToast(`最多可同时引用 ${MAX_ATTACHED_NOTES} 篇 Obsidian 笔记，可先取消不需要的文档`);
+        return prev;
       }
       return [...prev, file];
     });
@@ -995,7 +1015,9 @@ function ResidentDialogueDrawerInner() {
                 <FolderGit2 className="h-3 w-3 text-violet-300" />
                 <span>
                   @ 引用 Obsidian 笔记
-                  {selectedObsidianFiles.length > 0 ? ` (${selectedObsidianFiles.length}/3)` : ''}
+                  {selectedObsidianFiles.length > 0
+                    ? ` (${selectedObsidianFiles.length}/${MAX_ATTACHED_NOTES})`
+                    : ''}
                 </span>
               </button>
             ) : (
@@ -1015,6 +1037,7 @@ function ResidentDialogueDrawerInner() {
             {selectedObsidianFiles.map((f) => (
               <span
                 key={f.path}
+                title={f.path}
                 className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/18 px-2 py-0.5 text-[10px] text-violet-100"
               >
                 <span className="max-w-[110px] truncate">@{f.name}</span>
@@ -1027,23 +1050,45 @@ function ResidentDialogueDrawerInner() {
                 </button>
               </span>
             ))}
+
+            {selectedObsidianFiles.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setSelectedObsidianFiles([])}
+                className="rounded-lg border border-[#F4EFE6]/12 bg-white/5 px-1.5 py-0.5 text-[10px] text-[#94A3B8] hover:text-white"
+              >
+                清空已选
+              </button>
+            )}
           </div>
 
           {/* 展开的 Obsidian 搜索选择器 */}
           {obsidianReady && obsidianPickerOpen && (
             <div className="space-y-1.5 rounded-xl border border-violet-400/35 bg-[#0C1226] p-2.5">
               <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={obsidianSearch}
-                  onChange={(e) => setObsidianSearch(e.target.value)}
-                  placeholder={
-                    boundFolder
-                      ? `搜索笔记（优先显示 ${boundFolder}/）...`
-                      : '输入笔记标题或文件夹关键词搜索...'
-                  }
-                  className="flex-1 rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] px-2.5 py-1.5 text-[11px] text-white placeholder-[#64748B] focus:border-violet-400 focus:outline-none"
-                />
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    value={obsidianSearch}
+                    onChange={(e) => setObsidianSearch(e.target.value)}
+                    placeholder={
+                      boundFolders.length > 0
+                        ? `输入目录名或文档名检索全库（默认置顶关联的 ${boundFolders.length} 个目录）...`
+                        : '输入目录名或文档名检索全库（如 计网 / OS/实验）...'
+                    }
+                    className="w-full rounded-lg border border-[#F4EFE6]/14 bg-[#070B16] py-1.5 pl-2.5 pr-7 text-[11px] text-white placeholder-[#64748B] focus:border-violet-400 focus:outline-none"
+                  />
+                  {obsidianSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setObsidianSearch('')}
+                      aria-label="清空搜索"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={loadingObsidianTree}
@@ -1061,14 +1106,47 @@ function ResidentDialogueDrawerInner() {
                   <RefreshCw className={`h-3 w-3 ${loadingObsidianTree ? 'animate-spin' : ''}`} />
                 </button>
               </div>
-              <div className="max-h-36 space-y-1 overflow-y-auto">
+
+              {/* 快捷目录胶囊：优先展示本大陆关联目录，也可一键点击其他目录筛选 */}
+              {quickFolderChips.length > 0 && (
+                <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {quickFolderChips.map((folder) => {
+                    const isBound = boundFolders.includes(folder);
+                    const isActive =
+                      obsidianSearch.trim().toLowerCase() === folder.toLowerCase();
+                    return (
+                      <button
+                        key={folder}
+                        type="button"
+                        onClick={() => setObsidianSearch(isActive ? '' : folder)}
+                        className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] transition ${
+                          isActive
+                            ? 'border-violet-300 bg-violet-500/35 font-semibold text-white'
+                            : isBound
+                              ? 'border-violet-400/45 bg-violet-500/16 text-violet-200 hover:bg-violet-500/26'
+                              : 'border-[#F4EFE6]/10 bg-white/[0.04] text-[#94A3B8] hover:text-white'
+                        }`}
+                        title={isBound ? `本大陆关联目录：${folder}` : `点击筛选目录：${folder}`}
+                      >
+                        {isBound ? '★ ' : ''}
+                        {folder}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="max-h-48 space-y-1 overflow-y-auto">
                 {filteredObsidianNotes.length === 0 ? (
                   <div className="py-2 text-center text-[10.5px] text-[#94A3B8]">
-                    {loadingObsidianTree ? '正在索引仓库笔记...' : '暂无匹配笔记，可点右侧刷新'}
+                    {loadingObsidianTree
+                      ? '正在索引仓库笔记...'
+                      : '暂无匹配文档，可尝试输入其他目录名或点右侧刷新'}
                   </div>
                 ) : (
                   filteredObsidianNotes.map((f) => {
                     const picked = selectedObsidianFiles.some((x) => x.path === f.path);
+                    const inBound = isNoteInFolders(f, boundFolders);
                     return (
                       <button
                         key={f.path}
@@ -1080,8 +1158,15 @@ function ResidentDialogueDrawerInner() {
                             : 'bg-white/[0.03] text-[#CBD5E1] hover:bg-white/[0.08]'
                         }`}
                       >
-                        <span className="truncate font-medium">{f.name}</span>
-                        <span className="shrink-0 truncate text-[9.5px] text-[#94A3B8]">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium">{f.name}</span>
+                          {inBound && (
+                            <span className="shrink-0 rounded bg-violet-500/25 px-1 py-0.2 text-[9px] font-semibold text-violet-200">
+                              本大陆
+                            </span>
+                          )}
+                        </span>
+                        <span className="max-w-[45%] shrink-0 truncate text-[9.5px] text-[#94A3B8]">
                           {f.folder || '/'}
                         </span>
                       </button>

@@ -582,12 +582,29 @@ const lastPushedTableHashes = new Map<string, string>();
 
 // --- 通道 A：专注态零延迟快车道状态 ---
 let lastSyncedFocusHash = '';
+let lastObservedFocusHash = '';
 let lastAppliedFocusUpdatedAtMs = 0;
 let focusPushInFlight = false;
 let pendingFocusEnvelope: FocusLiveEnvelope | null = null;
+let unsyncedFocusEnvelope: FocusLiveEnvelope | null = null;
+let lastKnownFocusEnvelope: FocusLiveEnvelope | null = null;
 let focusPollTimer: ReturnType<typeof setInterval> | null = null;
 let liveBroadcastChannel: RealtimeChannel | null = null;
 let liveBroadcastReady = false;
+
+function parseFocusLiveEnvelope(raw: unknown): FocusLiveEnvelope | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<FocusLiveEnvelope>;
+  if (typeof candidate.updatedAtMs !== 'number' || !Number.isFinite(candidate.updatedAtMs)) {
+    return null;
+  }
+  return {
+    v: 1,
+    updatedAtMs: candidate.updatedAtMs,
+    deviceId: typeof candidate.deviceId === 'string' ? candidate.deviceId : '',
+    session: (candidate.session as FocusSession | null | undefined) ?? null,
+  };
+}
 
 // --- 全局会话与生命周期 ---
 let realtimeChannel: RealtimeChannel | null = null;
@@ -1060,17 +1077,23 @@ function assembleSnapshotFromTables(
 async function fetchRemoteWorldMeta(
   client: SupabaseClient,
   userId: string,
-): Promise<{ readonly updatedAt: string | null; readonly editedAtMs: number }> {
+): Promise<{
+  readonly updatedAt: string | null;
+  readonly editedAtMs: number;
+  readonly focusEnvelope: FocusLiveEnvelope | null;
+}> {
   if (snapshotTableMode !== 'missing') {
     const res = await client
       .from('terra_world_snapshots')
-      .select('edited_ms:snapshot_json->worldEditedAtMs, updated_at')
+      .select(
+        'edited_ms:snapshot_json->worldEditedAtMs, focus_env:snapshot_json->focusLiveEnvelope, updated_at',
+      )
       .eq('user_id', userId)
       .maybeSingle();
     if (!res.error) {
       snapshotTableMode = 'available';
       if (!res.data) {
-        return { updatedAt: null, editedAtMs: 0 };
+        return { updatedAt: null, editedAtMs: 0, focusEnvelope: null };
       }
       const row = res.data as Record<string, unknown>;
       const updatedAt = asNullableStr(row.updated_at);
@@ -1081,7 +1104,11 @@ async function fetchRemoteWorldMeta(
           : typeof rawEdited === 'string' && Number.isFinite(Number(rawEdited))
             ? Math.max(0, Math.round(Number(rawEdited)))
             : parseWatermarkMs(updatedAt);
-      return { updatedAt, editedAtMs: parsedEdited };
+      return {
+        updatedAt,
+        editedAtMs: parsedEdited,
+        focusEnvelope: parseFocusLiveEnvelope(row.focus_env),
+      };
     }
     if (isMissingTableError(res.error)) {
       snapshotTableMode = 'missing';
@@ -1095,9 +1122,9 @@ async function fetchRemoteWorldMeta(
     .maybeSingle();
   if (!res.error && res.data) {
     const updatedAt = asNullableStr((res.data as Record<string, unknown>).updated_at);
-    return { updatedAt, editedAtMs: parseWatermarkMs(updatedAt) };
+    return { updatedAt, editedAtMs: parseWatermarkMs(updatedAt), focusEnvelope: null };
   }
-  return { updatedAt: null, editedAtMs: 0 };
+  return { updatedAt: null, editedAtMs: 0, focusEnvelope: null };
 }
 
 async function pullFromSupabaseDirect(
@@ -1535,17 +1562,50 @@ async function pushToSupabaseDirect(
   client: SupabaseClient,
   snapshot: WorldSnapshot,
   userId: string,
-  options?: { readonly incremental?: boolean },
+  options?: {
+    readonly incremental?: boolean;
+    readonly remoteFocusEnvelope?: FocusLiveEnvelope | null;
+  },
 ): Promise<{ readonly syncIso: string; readonly channelLabel: string }> {
   const syncIso = new Date().toISOString();
   const incremental = options?.incremental !== false;
 
   if (snapshotTableMode !== 'missing') {
+    // 保护通道 A 的独立专注信封：世界数据推送绝不能抹掉或覆盖另一端更新的专注态！
+    let remoteFocusEnv = options?.remoteFocusEnvelope;
+    if (remoteFocusEnv === undefined) {
+      remoteFocusEnv = await pullFocusLiveRow(client, userId).catch(() => null);
+    }
+    const localFocusCandidate: FocusLiveEnvelope | null =
+      unsyncedFocusEnvelope ??
+      lastKnownFocusEnvelope ??
+      (snapshot.activeFocusSession
+        ? {
+            v: 1,
+            updatedAtMs: Math.max(lastAppliedFocusUpdatedAtMs, Date.now()),
+            deviceId: LOCAL_DEVICE_ID,
+            session: normalizeLiveFocus(snapshot.activeFocusSession),
+          }
+        : null);
+    const winningFocusEnv =
+      remoteFocusEnv &&
+      (!localFocusCandidate || remoteFocusEnv.updatedAtMs > localFocusCandidate.updatedAtMs)
+        ? remoteFocusEnv
+        : localFocusCandidate;
+
+    if (remoteFocusEnv && winningFocusEnv === remoteFocusEnv) {
+      applyIncomingFocusEnvelope(remoteFocusEnv);
+    }
+
     const snapRes = await client.from('terra_world_snapshots').upsert({
       user_id: userId,
       snapshot_json: {
         ...snapshot,
         userId,
+        activeFocusSession: winningFocusEnv
+          ? winningFocusEnv.session
+          : (snapshot.activeFocusSession ?? null),
+        ...(winningFocusEnv ? { focusLiveEnvelope: winningFocusEnv } : {}),
         lastSyncedAt: syncIso,
       },
       revision: Date.now(),
@@ -1553,6 +1613,9 @@ async function pushToSupabaseDirect(
     });
     if (!snapRes.error) {
       snapshotTableMode = 'available';
+      if (winningFocusEnv) {
+        lastKnownFocusEnvelope = winningFocusEnv;
+      }
       return { syncIso, channelLabel: 'Supabase 全量实时云同步' };
     }
     if (isMissingTableError(snapRes.error)) {
@@ -1643,13 +1706,13 @@ async function pushFocusLiveRow(
       snapshotTableMode = 'available';
       lastRemoteTimestamp = syncIso;
       lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, parseWatermarkMs(syncIso));
+      lastKnownFocusEnvelope = envelope;
       return;
     }
     if (isMissingTableError(snapRes.error)) {
       snapshotTableMode = 'missing';
     } else {
-      console.warn('[TerraFocusLive] Snapshot focus upsert warning:', snapRes.error.message);
-      return;
+      throw new Error(`Snapshot focus upsert failed: ${snapRes.error.message}`);
     }
   }
 
@@ -1671,9 +1734,10 @@ async function pushFocusLiveRow(
       unlockedBlueprintsNameMode = 'missing';
       return;
     }
-    console.warn('[TerraFocusLive] Row upsert warning:', res.error.message);
+    throw new Error(`Focus live row upsert failed: ${res.error.message}`);
   } else {
     unlockedBlueprintsNameMode = 'available';
+    lastKnownFocusEnvelope = envelope;
   }
 }
 
@@ -1794,14 +1858,21 @@ function applyIncomingFocusEnvelope(envelope: FocusLiveEnvelope): boolean {
   if (focusPushInFlight || pendingFocusEnvelope !== null) {
     return false;
   }
+  if (unsyncedFocusEnvelope && envelope.updatedAtMs <= unsyncedFocusEnvelope.updatedAtMs) {
+    return false;
+  }
   if (envelope.updatedAtMs <= lastAppliedFocusUpdatedAtMs) {
     return false;
   }
 
+  // 远端专注事件严格晚于本机未同步队列时，以更新的远端为准并清空旧待推队列
+  unsyncedFocusEnvelope = null;
+  lastKnownFocusEnvelope = envelope;
   lastAppliedFocusUpdatedAtMs = envelope.updatedAtMs;
   const normalized = normalizeLiveFocus(envelope.session);
   const nextHash = computeFocusCoreHash(normalized);
   lastSyncedFocusHash = nextHash;
+  lastObservedFocusHash = nextHash;
 
   const currHash = computeFocusCoreHash(useMockWorldStore.getState().focusSession);
   if (currHash === nextHash) {
@@ -1817,21 +1888,40 @@ function applyIncomingFocusEnvelope(envelope: FocusLiveEnvelope): boolean {
   return true;
 }
 
-async function flushFocusPush(envelope: FocusLiveEnvelope, userId: string): Promise<void> {
+async function flushFocusPush(envelope: FocusLiveEnvelope, userId: string): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client || activeUserId !== userId) {
-    return;
+    return false;
   }
   if (focusPushInFlight) {
     pendingFocusEnvelope = envelope;
-    return;
+    unsyncedFocusEnvelope = envelope;
+    return false;
   }
 
   focusPushInFlight = true;
+  let succeeded = false;
   try {
     await pushFocusLiveRow(client, userId, envelope);
+    succeeded = true;
+    lastSyncedFocusHash = computeFocusCoreHash(envelope.session);
+    lastKnownFocusEnvelope = envelope;
+    if (unsyncedFocusEnvelope && unsyncedFocusEnvelope.updatedAtMs <= envelope.updatedAtMs) {
+      unsyncedFocusEnvelope = null;
+    }
+    // 落盘成功后补发一次 Broadcast，确保断网恢复后另一端能瞬时收到专注态
+    broadcastLiveMessage('focus_state', {
+      v: envelope.v,
+      updatedAtMs: envelope.updatedAtMs,
+      deviceId: envelope.deviceId,
+      session: envelope.session,
+    });
   } catch (err) {
-    console.warn('[TerraFocusLive] Push failed:', err);
+    // 网络超时或离线失败：保留至重试队列，绝不丢失本次专注状态变更！
+    if (!unsyncedFocusEnvelope || unsyncedFocusEnvelope.updatedAtMs <= envelope.updatedAtMs) {
+      unsyncedFocusEnvelope = envelope;
+    }
+    console.warn('[TerraFocusLive] Push failed, queued for auto-retry:', err);
   } finally {
     focusPushInFlight = false;
     if (pendingFocusEnvelope && activeUserId === userId) {
@@ -1840,15 +1930,16 @@ async function flushFocusPush(envelope: FocusLiveEnvelope, userId: string): Prom
       void flushFocusPush(next, userId);
     }
   }
+  return succeeded;
 }
 
 function enqueueImmediateFocusPush(session: FocusSession, userId: string): void {
   const normalized = normalizeLiveFocus(session);
   const nextHash = computeFocusCoreHash(normalized);
-  if (nextHash === lastSyncedFocusHash) {
+  if (nextHash === lastObservedFocusHash && nextHash === lastSyncedFocusHash && !unsyncedFocusEnvelope) {
     return;
   }
-  lastSyncedFocusHash = nextHash;
+  lastObservedFocusHash = nextHash;
   const updatedAtMs = Math.max(Date.now(), lastAppliedFocusUpdatedAtMs + 1);
   lastAppliedFocusUpdatedAtMs = updatedAtMs;
 
@@ -1858,8 +1949,10 @@ function enqueueImmediateFocusPush(session: FocusSession, userId: string): void 
     deviceId: LOCAL_DEVICE_ID,
     session: normalized,
   };
+  unsyncedFocusEnvelope = envelope;
+  lastKnownFocusEnvelope = envelope;
 
-  // 0ms 零延迟：先通过 Realtime Broadcast 毫秒级通知另一端，再并行落盘至 300B 独立状态行
+  // 0ms 零延迟：先通过 Realtime Broadcast 毫秒级通知另一端，再并行落盘至独立状态行（失败自动入队重试）
   broadcastLiveMessage('focus_state', {
     v: envelope.v,
     updatedAtMs: envelope.updatedAtMs,
@@ -1874,6 +1967,16 @@ async function pullFocusLiveAndApply(userId: string): Promise<boolean> {
   if (!client || activeUserId !== userId || focusPushInFlight || pendingFocusEnvelope !== null) {
     return false;
   }
+
+  // 若本机存在因断网/超时尚未推上云端的专注状态变更，优先补推；补推成功前绝不用旧云端覆盖本机！
+  if (unsyncedFocusEnvelope) {
+    const flushed = await flushFocusPush(unsyncedFocusEnvelope, userId);
+    if (!flushed) {
+      return false;
+    }
+    return true;
+  }
+
   try {
     const remote = await pullFocusLiveRow(client, userId);
     if (!remote) {
@@ -2256,10 +2359,10 @@ function ensureStoreAutoPushSubscriber(): void {
     }
     const uid = activeUserId;
 
-    // 1. 通道 A：专注态变化 0ms 零延迟直推（Realtime Broadcast + 300B 独立状态行）
+    // 1. 通道 A：专注态变化 0ms 零延迟直推（Realtime Broadcast + 独立状态行 + 失败自动重试）
     if (!isApplyingRemoteFocus && !isApplyingRemoteToStore) {
       const focusHash = computeFocusCoreHash(state.focusSession);
-      if (focusHash !== lastSyncedFocusHash) {
+      if (focusHash !== lastObservedFocusHash) {
         enqueueImmediateFocusPush(state.focusSession, uid);
       }
     }
@@ -2324,7 +2427,10 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
       return;
     }
 
-    const res = await pushToSupabaseDirect(client, snapshot, userId, { incremental: true });
+    const res = await pushToSupabaseDirect(client, snapshot, userId, {
+      incremental: true,
+      remoteFocusEnvelope: remoteMeta.focusEnvelope,
+    });
     const pushedMs = parseWatermarkMs(res.syncIso);
     lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pushedMs);
     lastRemoteTimestamp = res.syncIso;
@@ -2605,7 +2711,18 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
         : parseWatermarkMs(lastRemoteTimestamp);
 
       lastAppliedFocusUpdatedAtMs = Math.max(lastAppliedFocusUpdatedAtMs, effectiveFocusTs);
-      lastSyncedFocusHash = computeFocusCoreHash(effectiveFocus);
+      const effectiveFocusHash = computeFocusCoreHash(effectiveFocus);
+      lastSyncedFocusHash = effectiveFocusHash;
+      lastObservedFocusHash = effectiveFocusHash;
+      unsyncedFocusEnvelope = null;
+      lastKnownFocusEnvelope = remoteFocusEnvelope ?? (effectiveFocus
+        ? {
+            v: 1,
+            updatedAtMs: effectiveFocusTs || Date.now(),
+            deviceId: '',
+            session: effectiveFocus,
+          }
+        : null);
       isApplyingRemoteFocus = true;
       try {
         useMockWorldStore.getState().applyRemoteFocusSession(effectiveFocus);
@@ -2641,14 +2758,18 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       // 同步初始化专注实时状态行
       const currentFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
       const initFocusMs = Date.now();
+      const initFocusHash = computeFocusCoreHash(currentFocus);
       lastAppliedFocusUpdatedAtMs = initFocusMs;
-      lastSyncedFocusHash = computeFocusCoreHash(currentFocus);
-      void pushFocusLiveRow(client, userId, {
+      lastObservedFocusHash = initFocusHash;
+      const initEnv: FocusLiveEnvelope = {
         v: 1,
         updatedAtMs: initFocusMs,
         deviceId: LOCAL_DEVICE_ID,
         session: currentFocus,
-      });
+      };
+      unsyncedFocusEnvelope = initEnv;
+      lastKnownFocusEnvelope = initEnv;
+      void flushFocusPush(initEnv, userId);
 
       useMockWorldStore.getState().setSyncStatus({
         syncState: 'synced',
@@ -2666,7 +2787,24 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
     const localSnap = useMockWorldStore.getState().extractSnapshot();
     const localHash = computeSnapshotContentHash(localSnap);
     lastObservedWorldHash = localHash;
-    lastSyncedFocusHash = computeFocusCoreHash(useMockWorldStore.getState().focusSession);
+    const offlineFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
+    const offlineFocusHash = computeFocusCoreHash(offlineFocus);
+    lastObservedFocusHash = offlineFocusHash;
+    if (offlineFocus) {
+      // 冷启动离线时若本机正在专注，入队待联网后自动补推
+      const offlineMs = Math.max(Date.now(), lastAppliedFocusUpdatedAtMs + 1);
+      lastAppliedFocusUpdatedAtMs = offlineMs;
+      unsyncedFocusEnvelope = {
+        v: 1,
+        updatedAtMs: offlineMs,
+        deviceId: LOCAL_DEVICE_ID,
+        session: offlineFocus,
+      };
+      lastKnownFocusEnvelope = unsyncedFocusEnvelope;
+      lastSyncedFocusHash = '';
+    } else {
+      lastSyncedFocusHash = offlineFocusHash;
+    }
     initialSyncReady = true;
     attachRealtimeAndPolling(client, userId);
     useMockWorldStore.getState().setSyncStatus({
@@ -2795,7 +2933,9 @@ export async function forcePushCloudSync(
     const normalizedFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
     const focusMs = Math.max(Date.now(), lastAppliedFocusUpdatedAtMs + 1);
     lastAppliedFocusUpdatedAtMs = focusMs;
-    lastSyncedFocusHash = computeFocusCoreHash(normalizedFocus);
+    const focusHash = computeFocusCoreHash(normalizedFocus);
+    lastSyncedFocusHash = focusHash;
+    lastObservedFocusHash = focusHash;
     const focusEnv: FocusLiveEnvelope = {
       v: 1,
       updatedAtMs: focusMs,
@@ -2803,6 +2943,8 @@ export async function forcePushCloudSync(
       session: normalizedFocus,
     };
     await pushFocusLiveRow(client, userId, focusEnv);
+    unsyncedFocusEnvelope = null;
+    lastKnownFocusEnvelope = focusEnv;
     broadcastLiveMessage('focus_state', { ...focusEnv });
     broadcastLiveMessage('world_updated', {
       deviceId: LOCAL_DEVICE_ID,
@@ -3017,8 +3159,11 @@ export async function stopPowerSyncBridge(): Promise<void> {
   pendingPushSnapshot = null;
   lastPushedTableHashes.clear();
   lastSyncedFocusHash = '';
+  lastObservedFocusHash = '';
   lastAppliedFocusUpdatedAtMs = 0;
   pendingFocusEnvelope = null;
+  unsyncedFocusEnvelope = null;
+  lastKnownFocusEnvelope = null;
   powerSyncAuthHint = null;
 
   if (pushDebounceTimer) {

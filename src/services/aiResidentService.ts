@@ -327,11 +327,15 @@ function summarizeWorldContextForPrompt(
   ];
 
   if (attachedNotes.length > 0) {
-    lines.push('【用户引用的 Obsidian 笔记原文】');
-    let budget = 3600;
-    for (const note of attachedNotes.slice(0, 3)) {
-      const slice = note.content.slice(0, Math.max(400, Math.floor(budget / attachedNotes.length)));
-      budget -= slice.length;
+    lines.push(`【用户引用的 Obsidian 笔记原文（共 ${Math.min(attachedNotes.length, 10)} 篇）】`);
+    const targetNotes = attachedNotes.slice(0, 10);
+    let remainingBudget = 24_000;
+    for (let i = 0; i < targetNotes.length; i += 1) {
+      const note = targetNotes[i]!;
+      const leftCount = targetNotes.length - i;
+      const perNoteCap = Math.max(1_200, Math.floor(remainingBudget / leftCount));
+      const slice = note.content.slice(0, perNoteCap);
+      remainingBudget = Math.max(0, remainingBudget - slice.length);
       lines.push(`--- 笔记《${note.name}》(${note.path}) ---\n${slice}`);
     }
   }

@@ -447,6 +447,7 @@ export interface WorldActions {
   setSettingsOpen(open: boolean, tab?: SettingsModalTab): void;
   updateAiSettings(patch: Partial<AiResidentSettings>): void;
   setContinentObsidianFolder(continentId: EntityId, folderPath: string): void;
+  setContinentObsidianFolders(continentId: EntityId, folders: readonly string[]): void;
   setDailyBriefingCache(cache: DailyBriefingCache | null): void;
   openResidentDialogue(options?: {
     readonly citizenId?: EntityId | null;
@@ -2053,6 +2054,17 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       setContinentObsidianFolder: (continentId, folderPath) => {
         const trimmed = folderPath.trim().replace(/^\/+|\/+$/g, '');
+        get().setContinentObsidianFolders(continentId, trimmed ? [trimmed] : []);
+      },
+
+      setContinentObsidianFolders: (continentId, folders) => {
+        const cleaned = Array.from(
+          new Set(
+            folders
+              .map((f) => f.trim().replace(/^\/+|\/+$/g, ''))
+              .filter((f) => f.length > 0),
+          ),
+        );
         set((state) => {
           const prev: AiResidentSettings = state.aiSettings ?? {
             providerPreset: 'siliconflow',
@@ -2065,11 +2077,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             obsidianApiBase: '',
             continentFolders: {},
           };
-          const nextFolders: Record<EntityId, string> = { ...(prev.continentFolders ?? {}) };
-          if (!trimmed) {
+          const nextFolders: Record<EntityId, string | readonly string[]> = {
+            ...(prev.continentFolders ?? {}),
+          };
+          if (cleaned.length === 0) {
             delete nextFolders[continentId];
           } else {
-            nextFolders[continentId] = trimmed;
+            nextFolders[continentId] = cleaned;
           }
           return {
             aiSettings: {

@@ -5,9 +5,11 @@ import {
   Eye,
   EyeOff,
   FolderGit2,
+  Plus,
   RefreshCw,
   Sparkles,
   Wifi,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -20,8 +22,10 @@ import {
 import {
   fetchObsidianTree,
   getCachedObsidianFiles,
+  getContinentBoundFolders,
   isObsidianConfigured,
   listObsidianFolders,
+  normalizeObsidianFolderPath,
 } from '@/services/obsidianGitHubService';
 import { useWorldStore } from '@/store/useWorldStore';
 import type { AiProviderPresetId } from '@/types/world';
@@ -30,7 +34,8 @@ export function AiObsidianSettingsTab() {
   const aiSettings = useWorldStore((s) => s.aiSettings ?? DEFAULT_AI_SETTINGS);
   const continents = useWorldStore((s) => s.continents);
   const updateAiSettings = useWorldStore((s) => s.updateAiSettings);
-  const setContinentObsidianFolder = useWorldStore((s) => s.setContinentObsidianFolder);
+  const setContinentObsidianFolders = useWorldStore((s) => s.setContinentObsidianFolders);
+  const [customFolderDrafts, setCustomFolderDrafts] = useState<Readonly<Record<string, string>>>({});
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [showGhToken, setShowGhToken] = useState(false);
@@ -401,43 +406,120 @@ export function AiObsidianSettingsTab() {
             </div>
           )}
 
-          {/* 科目大陆 ↔ Obsidian 文件夹映射 */}
+          {/* 科目大陆 ↔ Obsidian 多文件夹映射 */}
           {activeContinents.length > 0 && (
             <div className="space-y-2 border-t border-[#F4EFE6]/10 pt-3">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#E2E8F0]">
                 <BookOpen className="h-3.5 w-3.5 text-violet-300" />
-                <span>科目大陆 ↔ Obsidian 文件夹绑定（居民优先读取对应目录）</span>
+                <span>科目大陆 ↔ Obsidian 文件夹绑定（支持单大陆关联多个目录，居民优先展示）</span>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {activeContinents.map((cont) => {
-                  const bound = aiSettings.continentFolders?.[cont.id] ?? '';
+                  const boundFolders = getContinentBoundFolders(aiSettings, cont.id);
+                  const availableToAdd = obsidianFolders.filter(
+                    (folder) => !boundFolders.includes(folder),
+                  );
+                  const draft = customFolderDrafts[cont.id] ?? '';
+
+                  const handleAddFolder = (rawFolder: string) => {
+                    const clean = normalizeObsidianFolderPath(rawFolder);
+                    if (!clean) return;
+                    if (boundFolders.includes(clean)) return;
+                    setContinentObsidianFolders(cont.id, [...boundFolders, clean]);
+                    setCustomFolderDrafts((prev) => ({ ...prev, [cont.id]: '' }));
+                  };
+
+                  const handleRemoveFolder = (target: string) => {
+                    setContinentObsidianFolders(
+                      cont.id,
+                      boundFolders.filter((f) => f !== target),
+                    );
+                  };
+
                   return (
                     <div
                       key={cont.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#080E1E]/80 px-3 py-2"
+                      className="space-y-2 rounded-xl border border-[#F4EFE6]/10 bg-[#080E1E]/80 px-3 py-2.5"
                     >
-                      <span className="truncate font-medium text-white">{cont.name}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-white">{cont.name}</span>
+                        <span className="shrink-0 text-[10px] text-[#94A3B8]">
+                          {boundFolders.length > 0
+                            ? `已关联 ${boundFolders.length} 个目录`
+                            : '未限定目录'}
+                        </span>
+                      </div>
+
+                      {boundFolders.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {boundFolders.map((folder) => (
+                            <span
+                              key={folder}
+                              className="inline-flex max-w-full items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/18 px-2 py-0.5 text-[10.5px] text-violet-100"
+                            >
+                              <span className="truncate">{folder}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFolder(folder)}
+                                aria-label={`移除目录 ${folder}`}
+                                className="shrink-0 text-violet-200 hover:text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
                       {obsidianFolders.length > 0 ? (
                         <select
-                          value={bound}
-                          onChange={(e) => setContinentObsidianFolder(cont.id, e.target.value)}
-                          className="max-w-[165px] rounded-lg border border-[#F4EFE6]/15 bg-[#070B16] px-2 py-1 text-[11px] text-[#E2E8F0] focus:border-violet-400 focus:outline-none"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) handleAddFolder(e.target.value);
+                          }}
+                          className="w-full rounded-lg border border-[#F4EFE6]/15 bg-[#070B16] px-2 py-1.5 text-[11px] text-[#E2E8F0] focus:border-violet-400 focus:outline-none"
                         >
-                          <option value="">全部目录（不限定）</option>
-                          {obsidianFolders.map((folder) => (
+                          <option value="">
+                            {availableToAdd.length > 0
+                              ? '+ 添加关联的 Obsidian 文件夹...'
+                              : '已关联全部可选目录'}
+                          </option>
+                          {availableToAdd.map((folder) => (
                             <option key={folder} value={folder}>
                               {folder}
                             </option>
                           ))}
                         </select>
                       ) : (
-                        <input
-                          type="text"
-                          value={bound}
-                          onChange={(e) => setContinentObsidianFolder(cont.id, e.target.value)}
-                          placeholder="如 Courses/高数"
-                          className="w-36 rounded-lg border border-[#F4EFE6]/15 bg-[#070B16] px-2 py-1 text-[11px] text-white placeholder-[#64748B] focus:border-violet-400 focus:outline-none"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={draft}
+                            onChange={(e) =>
+                              setCustomFolderDrafts((prev) => ({
+                                ...prev,
+                                [cont.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddFolder(draft);
+                              }
+                            }}
+                            placeholder="如 Courses/高数（回车添加）"
+                            className="min-w-0 flex-1 rounded-lg border border-[#F4EFE6]/15 bg-[#070B16] px-2 py-1 text-[11px] text-white placeholder-[#64748B] focus:border-violet-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAddFolder(draft)}
+                            disabled={!draft.trim()}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-violet-500/25 px-2 py-1 text-[10.5px] font-semibold text-violet-100 ring-1 ring-violet-400/40 hover:bg-violet-500/35 disabled:opacity-40"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>添加</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   );

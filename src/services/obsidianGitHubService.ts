@@ -414,18 +414,66 @@ export async function fetchRecentObsidianChangedFiles(
   }
 }
 
-/** 本地检索与筛选最相关的 Obsidian `.md` 笔记（优先命中当前大陆绑定文件夹与标题关键词） */
+/** 规范化 Obsidian 目录路径（去首尾斜杠并统一正斜杠） */
+export function normalizeObsidianFolderPath(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/** 读取某个大陆绑定的全部 Obsidian 文件夹列表（兼容旧版单字符串与新版多目录数组） */
+export function getContinentBoundFolders(
+  settings: AiResidentSettings | undefined,
+  continentId: string | null | undefined,
+): readonly string[] {
+  if (!settings || !continentId) return [];
+  const raw = settings.continentFolders?.[continentId];
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  return Array.from(
+    new Set(list.map((item) => normalizeObsidianFolderPath(String(item))).filter(Boolean)),
+  );
+}
+
+/** 判断一篇笔记是否位于任意一个指定文件夹（含子目录）下 */
+export function isNoteInFolders(
+  file: Pick<ObsidianFileEntry, 'folder'>,
+  folders: readonly string[],
+): boolean {
+  if (folders.length === 0) return false;
+  const lowerFolder = file.folder.toLowerCase();
+  for (const raw of folders) {
+    const clean = normalizeObsidianFolderPath(raw).toLowerCase();
+    if (!clean) continue;
+    if (lowerFolder === clean || lowerFolder.startsWith(`${clean}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 本地检索与筛选最相关的 Obsidian `.md` 笔记：
+ * - 无搜索词时：优先展示当前大陆绑定的全部目录内文档，再补充其余文档；
+ * - 有搜索词时：支持键入目录名/路径片段或文件名在全库中检索（命中全部关键词），同相关度下优先排当前大陆关联文档。
+ */
 export function searchObsidianNotes(
   files: readonly ObsidianFileEntry[],
   query: string,
-  boundFolder?: string | null,
-  limit = 12,
+  boundFolders?: string | readonly string[] | null,
+  limit = 36,
 ): readonly ObsidianFileEntry[] {
-  const cleanFolder = (boundFolder ?? '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/[\s,，。！？、/\\]+/)
+  const folderList = (
+    Array.isArray(boundFolders)
+      ? boundFolders
+      : boundFolders
+        ? [boundFolders]
+        : []
+  )
+    .map((f) => normalizeObsidianFolderPath(String(f)).toLowerCase())
+    .filter(Boolean);
+
+  const rawTrimmed = query.trim().toLowerCase().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const tokens = rawTrimmed
+    .split(/[\s,，。！？、/]+/)
     .filter((t) => t.length >= 1);
 
   const scored: { readonly file: ObsidianFileEntry; readonly score: number }[] = [];
@@ -433,30 +481,54 @@ export function searchObsidianNotes(
     const lowerPath = file.path.toLowerCase();
     const lowerName = file.name.toLowerCase();
     const lowerFolder = file.folder.toLowerCase();
-    const inBound =
-      Boolean(cleanFolder) &&
-      (lowerFolder === cleanFolder || lowerFolder.startsWith(`${cleanFolder}/`));
+    const inBound = folderList.some(
+      (cf) => lowerFolder === cf || lowerFolder.startsWith(`${cf}/`),
+    );
 
-    let score = inBound ? 40 : 0;
     if (tokens.length === 0) {
-      if (inBound || !cleanFolder) {
-        score += 1;
+      // 无检索词时：大陆关联文档置顶（+100），其余文档保留在下方供浏览
+      scored.push({ file, score: inBound ? 100 : 1 });
+      continue;
+    }
+
+    let score = inBound ? 22 : 0;
+    let matchedCount = 0;
+
+    // 整段路径/目录前缀精确命中（如用户输入 "计网/实验" 或 "Courses/OS"）
+    if (rawTrimmed) {
+      if (lowerFolder === rawTrimmed || lowerFolder.startsWith(`${rawTrimmed}/`)) {
+        score += 85;
+      } else if (lowerFolder.includes(rawTrimmed)) {
+        score += 55;
+      } else if (lowerName === rawTrimmed) {
+        score += 80;
+      } else if (lowerPath.includes(rawTrimmed)) {
+        score += 42;
       }
-    } else {
-      let matched = 0;
-      for (const tok of tokens) {
-        if (lowerName === tok) {
-          score += 60;
-          matched += 1;
-        } else if (lowerName.includes(tok)) {
-          score += 30;
-          matched += 1;
-        } else if (lowerPath.includes(tok)) {
-          score += 14;
-          matched += 1;
-        }
+    }
+
+    for (const tok of tokens) {
+      if (lowerFolder === tok || lowerFolder.split('/').includes(tok)) {
+        score += 48;
+        matchedCount += 1;
+      } else if (lowerFolder.includes(tok)) {
+        score += 34;
+        matchedCount += 1;
+      } else if (lowerName === tok) {
+        score += 60;
+        matchedCount += 1;
+      } else if (lowerName.includes(tok)) {
+        score += 32;
+        matchedCount += 1;
+      } else if (lowerPath.includes(tok)) {
+        score += 18;
+        matchedCount += 1;
       }
-      if (matched === 0 && !inBound) continue;
+    }
+
+    // 必须命中全部检索词，确保键入其他目录名时精准列出该目录文档，不被不相关文档淹没
+    if (matchedCount < tokens.length) {
+      continue;
     }
     scored.push({ file, score });
   }

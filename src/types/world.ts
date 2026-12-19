@@ -1113,8 +1113,8 @@ export interface AiResidentSettings {
   readonly obsidianToken: string;
   /** 可选 GitHub API 基础地址/代理（留空默认 https://api.github.com） */
   readonly obsidianApiBase?: string;
-  /** 科目大陆 ID → Obsidian 文件夹路径映射 */
-  readonly continentFolders?: Readonly<Record<EntityId, string>>;
+  /** 科目大陆 ID → 关联的一个或多个 Obsidian 文件夹路径映射（兼容旧版单字符串与新版多目录数组） */
+  readonly continentFolders?: Readonly<Record<EntityId, string | readonly string[]>>;
 }
 
 /** 伴读伙伴每日纪要提醒缓存（按自然日缓存，每天最多调用 1 次 AI；未配 API 时自动使用本地引擎生成） */
