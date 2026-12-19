@@ -17,10 +17,15 @@
     "@powersync/web": "^2.7.0",
     "@supabase/supabase-js": "^2.119.2",
     "@tauri-apps/api": "^2.2.0",
+    "katex": "^0.19.1",
     "lucide-react": "^0.475.0",
     "pixi.js": "^8.8.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "zustand": "^5.0.3"
   },
   "devDependencies": {

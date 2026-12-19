@@ -56,9 +56,12 @@ import {
 } from '@/services/obsidianGitHubService';
 import { useWorldStore } from '@/store/useWorldStore';
 import { CITIZEN_PROFESSION_META, type DailyActivityRecord } from '@/types/world';
+import { ChatMarkdownContent } from './ChatMarkdownContent';
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const EMPTY_DAILY_STATS: Readonly<Record<string, DailyActivityRecord>> = {};
+const EMPTY_CHAT_HISTORIES: Readonly<Record<string, readonly ResidentChatMessage[]>> = {};
+const EMPTY_MESSAGES: readonly ResidentChatMessage[] = [];
 const MAX_ATTACHED_NOTES = 10;
 
 const INTENT_CHIPS: readonly {
@@ -118,10 +121,15 @@ function ResidentDialogueDrawerInner() {
   const granaryState = useWorldStore((s) => s.granaryState);
   const aiSettings = useWorldStore((s) => s.aiSettings ?? DEFAULT_AI_SETTINGS);
   const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache ?? null);
+  const residentChatHistories = useWorldStore(
+    (s) => s.residentChatHistories ?? EMPTY_CHAT_HISTORIES,
+  );
 
   const closeResidentDialogue = useWorldStore((s) => s.closeResidentDialogue);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const setDailyBriefingCache = useWorldStore((s) => s.setDailyBriefingCache);
+  const setResidentChatHistory = useWorldStore((s) => s.setResidentChatHistory);
+  const clearSyncedChatHistory = useWorldStore((s) => s.clearResidentChatHistory);
   const createNode = useWorldStore((s) => s.createNode);
   const addAhaNote = useWorldStore((s) => s.addAhaNote);
   const createBounty = useWorldStore((s) => s.createBounty);
@@ -138,7 +146,6 @@ function ResidentDialogueDrawerInner() {
   const [targetContinentId, setTargetContinentId] = useState<string>('');
   const [intent, setIntent] = useState<ResidentActionIntent>('chat');
   const [inputText, setInputText] = useState('');
-  const [messages, setMessages] = useState<ResidentChatMessage[]>([]);
   const [sending, setSending] = useState(false);
   const [briefingCollapsed, setBriefingCollapsed] = useState(false);
   const [loadingBriefing, setLoadingBriefing] = useState(false);
@@ -237,10 +244,24 @@ function ResidentDialogueDrawerInner() {
     }
   }, [isOpen, initialCitizenId, initialAction]);
 
-  // 切换居民时载入对应对话历史
+  // 绑定当前居民的多端同步聊天记录（直接订阅 store，另一端发送消息后自动实时刷新）
+  const messages = activeCitizen
+    ? (residentChatHistories[activeCitizen.id] ?? EMPTY_MESSAGES)
+    : EMPTY_MESSAGES;
+
+  // 一次性迁移旧版仅存于 localStorage 的聊天记录至云同步 Store（保留已有记录不丢失）
+  const migratedCitizenIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!isOpen || !activeCitizen) return;
-    setMessages(loadCitizenChatHistory(activeCitizen.id));
+    if (migratedCitizenIdsRef.current.has(activeCitizen.id)) return;
+    migratedCitizenIdsRef.current.add(activeCitizen.id);
+    const existingSynced = residentChatHistories[activeCitizen.id];
+    if (!existingSynced || existingSynced.length === 0) {
+      const legacyLocal = loadCitizenChatHistory(activeCitizen.id);
+      if (legacyLocal.length > 0) {
+        setResidentChatHistory(activeCitizen.id, legacyLocal);
+      }
+    }
   }, [isOpen, activeCitizen?.id]);
 
   // 自动滚动至最新消息
@@ -396,7 +417,7 @@ function ResidentDialogueDrawerInner() {
     };
 
     const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
+    setResidentChatHistory(activeCitizen.id, nextMessages);
     saveCitizenChatHistory(activeCitizen.id, nextMessages);
     if (!overrideText) setInputText('');
     setSending(true);
@@ -435,7 +456,7 @@ function ResidentDialogueDrawerInner() {
       });
 
       const updated = [...nextMessages, reply];
-      setMessages(updated);
+      setResidentChatHistory(activeCitizen.id, updated);
       saveCitizenChatHistory(activeCitizen.id, updated);
     } finally {
       setSending(false);
@@ -638,10 +659,10 @@ function ResidentDialogueDrawerInner() {
             {messages.length > 0 && activeCitizen && (
               <button
                 type="button"
-                title="清空与当前居民的本地对话记录"
+                title="清空与当前居民的对话记录（同步至云端）"
                 onClick={() => {
                   clearCitizenChatHistory(activeCitizen.id);
-                  setMessages([]);
+                  clearSyncedChatHistory(activeCitizen.id);
                 }}
                 className="rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-white/10 hover:text-rose-300"
               >
@@ -783,7 +804,7 @@ function ResidentDialogueDrawerInner() {
                         ))}
                       </div>
                     )}
-                    <div className="whitespace-pre-wrap break-words text-[12px]">{msg.content}</div>
+                    <ChatMarkdownContent content={msg.content} isUser={isUser} />
                     {msg.fallbackNotice && (
                       <div className="mt-1.5 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2 py-1 text-[10px] text-amber-200">
                         ⚠️ {msg.fallbackNotice}

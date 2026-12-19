@@ -44,6 +44,7 @@ import {
   type MuseumExhibit,
   type MuseumWing,
   type PastureAnimal,
+  type ResidentChatMessage,
   type ResourceInventory,
   type StudyPlanSubKind,
   type TavernServingMode,
@@ -449,6 +450,8 @@ export interface WorldActions {
   setContinentObsidianFolder(continentId: EntityId, folderPath: string): void;
   setContinentObsidianFolders(continentId: EntityId, folders: readonly string[]): void;
   setDailyBriefingCache(cache: DailyBriefingCache | null): void;
+  setResidentChatHistory(citizenId: EntityId, messages: readonly ResidentChatMessage[]): void;
+  clearResidentChatHistory(citizenId: EntityId): void;
   openResidentDialogue(options?: {
     readonly citizenId?: EntityId | null;
     readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | null;
@@ -1576,6 +1579,7 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     lastObservatoryEchoDate: state.lastObservatoryEchoDate ?? null,
     aiSettings: state.aiSettings,
     dailyBriefingCache: state.dailyBriefingCache ?? null,
+    residentChatHistories: state.residentChatHistories ?? {},
     activeFocusSession: normalizeFocusSessionForSync(state.focusSession),
     worldEditedAtMs: state.worldEditedAtMs,
     lastSyncedAt: state.lastSyncedAt,
@@ -2097,6 +2101,32 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       setDailyBriefingCache: (cache) => {
         set({ dailyBriefingCache: cache });
+      },
+
+      setResidentChatHistory: (citizenId, messages) => {
+        if (!citizenId) return;
+        const trimmed = messages.slice(-60);
+        set((state) => ({
+          residentChatHistories: {
+            ...(state.residentChatHistories ?? {}),
+            [citizenId]: trimmed,
+          },
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+      },
+
+      clearResidentChatHistory: (citizenId) => {
+        if (!citizenId) return;
+        set((state) => {
+          const next: Record<EntityId, readonly ResidentChatMessage[]> = {
+            ...(state.residentChatHistories ?? {}),
+          };
+          delete next[citizenId];
+          return {
+            residentChatHistories: next,
+            worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          };
+        });
       },
 
       openResidentDialogue: (options) => {
@@ -8071,6 +8101,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               snapshot.dailyBriefingCache !== undefined
                 ? snapshot.dailyBriefingCache
                 : (curr.dailyBriefingCache ?? null),
+            residentChatHistories:
+              snapshot.residentChatHistories !== undefined
+                ? snapshot.residentChatHistories
+                : (curr.residentChatHistories ?? {}),
             worldEditedAtMs: getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt),
             focusSession: preserveFocus ? curr.focusSession : nextFocusSession,
             selectedNodeId:
@@ -8159,6 +8193,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             persisted.dailyBriefingCache !== undefined
               ? persisted.dailyBriefingCache
               : (currentState.dailyBriefingCache ?? null),
+          residentChatHistories:
+            persisted.residentChatHistories ?? currentState.residentChatHistories ?? {},
           worldEditedAtMs:
             typeof persisted.worldEditedAtMs === 'number'
               ? persisted.worldEditedAtMs

@@ -1128,6 +1128,49 @@ export interface DailyBriefingCache {
   readonly updatedAt: ISODateString;
 }
 
+export interface AiBeaconSuggestion {
+  readonly title: string;
+  readonly description: string;
+}
+
+export interface AiKeypointSuggestion {
+  readonly title: string;
+  readonly summary: string;
+}
+
+export interface AiScheduleProposal {
+  readonly title: string;
+  readonly description: string;
+  readonly deadlineYmd: string;
+  readonly difficulty: 'easy' | 'medium' | 'hard';
+  readonly scheduledDates: readonly string[];
+  readonly subtasks: readonly string[];
+}
+
+export interface AiRolloverBreakdown {
+  readonly bountyId: string;
+  readonly bountyTitle: string;
+  readonly microSteps: readonly string[];
+}
+
+export interface ResidentActionBundle {
+  readonly beacons?: readonly AiBeaconSuggestion[];
+  readonly keypoints?: readonly AiKeypointSuggestion[];
+  readonly schedule?: AiScheduleProposal | null;
+  readonly rolloverBreakdown?: AiRolloverBreakdown | null;
+}
+
+export interface ResidentChatMessage {
+  readonly id: string;
+  readonly role: 'user' | 'assistant';
+  readonly content: string;
+  readonly mode: 'ai' | 'local';
+  readonly attachedNotes?: readonly string[];
+  readonly actions?: ResidentActionBundle;
+  readonly fallbackNotice?: string;
+  readonly createdAt: string;
+}
+
 /** 可完整持久化与同步的世界状态快照 */
 export interface WorldSnapshot {
   readonly schemaVersion: number;
@@ -1168,6 +1211,8 @@ export interface WorldSnapshot {
   readonly aiSettings?: AiResidentSettings;
   /** 当日伴读纪要提醒缓存（按自然日缓存，防止重复消耗 Token） */
   readonly dailyBriefingCache?: DailyBriefingCache | null;
+  /** 居民伴读多端同步聊天记录（按居民 ID 索引，每位居民保留最近 60 条，随云端快照多端实时同步） */
+  readonly residentChatHistories?: Readonly<Record<EntityId, readonly ResidentChatMessage[]>>;
   /** 最近一次「必要业务改动」的时间戳（毫秒纪元，用于多端同步“时间戳靠后覆盖靠前”仲裁） */
   readonly worldEditedAtMs?: number;
   readonly lastSyncedAt: ISODateString | null;

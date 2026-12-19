@@ -2,16 +2,31 @@ import { getCitizenAffinityInfo, getCitizenLevelInfo } from '@/db/buildingCatalo
 import { getLocalDateString } from '@/db/mockStore';
 import {
   CITIZEN_PROFESSION_META,
+  type AiBeaconSuggestion,
+  type AiKeypointSuggestion,
   type AiProviderPresetId,
   type AiResidentSettings,
+  type AiRolloverBreakdown,
+  type AiScheduleProposal,
   type CityBounty,
   type Continent,
   type DailyActivityRecord,
   type DailyBriefingCache,
   type HomelandCitizen,
   type HomelandGranaryState,
+  type ResidentActionBundle,
+  type ResidentChatMessage,
   type WorldNode,
 } from '@/types/world';
+
+export type {
+  AiBeaconSuggestion,
+  AiKeypointSuggestion,
+  AiRolloverBreakdown,
+  AiScheduleProposal,
+  ResidentActionBundle,
+  ResidentChatMessage,
+};
 import {
   fetchRecentObsidianChangedFiles,
   isObsidianConfigured,
@@ -137,49 +152,6 @@ export function isAiApiConfigured(settings: AiResidentSettings | undefined): boo
 }
 
 export type ResidentActionIntent = 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover';
-
-export interface AiBeaconSuggestion {
-  readonly title: string;
-  readonly description: string;
-}
-
-export interface AiKeypointSuggestion {
-  readonly title: string;
-  readonly summary: string;
-}
-
-export interface AiScheduleProposal {
-  readonly title: string;
-  readonly description: string;
-  readonly deadlineYmd: string;
-  readonly difficulty: 'easy' | 'medium' | 'hard';
-  readonly scheduledDates: readonly string[];
-  readonly subtasks: readonly string[];
-}
-
-export interface AiRolloverBreakdown {
-  readonly bountyId: string;
-  readonly bountyTitle: string;
-  readonly microSteps: readonly string[];
-}
-
-export interface ResidentActionBundle {
-  readonly beacons?: readonly AiBeaconSuggestion[];
-  readonly keypoints?: readonly AiKeypointSuggestion[];
-  readonly schedule?: AiScheduleProposal | null;
-  readonly rolloverBreakdown?: AiRolloverBreakdown | null;
-}
-
-export interface ResidentChatMessage {
-  readonly id: string;
-  readonly role: 'user' | 'assistant';
-  readonly content: string;
-  readonly mode: 'ai' | 'local';
-  readonly attachedNotes?: readonly string[];
-  readonly actions?: ResidentActionBundle;
-  readonly fallbackNotice?: string;
-  readonly createdAt: string;
-}
 
 export interface AttachedNotePayload {
   readonly path: string;

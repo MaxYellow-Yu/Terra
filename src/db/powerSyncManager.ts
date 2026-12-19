@@ -30,6 +30,7 @@ import type {
   MuseumExhibit,
   MuseumWing,
   NodeFogStatus,
+  ResidentChatMessage,
   ResourceInventory,
   StudyPlanSubKind,
   TeleportObelisk,
@@ -237,6 +238,7 @@ interface ExtraSyncEnvelope {
   readonly granaryState?: HomelandGranaryState;
   readonly aiSettings?: AiResidentSettings;
   readonly dailyBriefingCache?: DailyBriefingCache | null;
+  readonly residentChatHistories?: Readonly<Record<string, readonly ResidentChatMessage[]>>;
   readonly insightShards?: number;
   readonly worldEditedAtMs?: number;
   readonly buildingExtras?: Readonly<
@@ -428,6 +430,7 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     granaryState: snapshot.granaryState,
     aiSettings: snapshot.aiSettings,
     dailyBriefingCache: snapshot.dailyBriefingCache ?? null,
+    residentChatHistories: snapshot.residentChatHistories ?? {},
     insightShards: snapshot.habitState.resources.insightShards ?? 0,
     worldEditedAtMs: snapshot.worldEditedAtMs,
     buildingExtras,
@@ -1041,6 +1044,8 @@ function assembleSnapshotFromTables(
       extraEnvelope?.dailyBriefingCache !== undefined
         ? extraEnvelope.dailyBriefingCache
         : (fallback.dailyBriefingCache ?? null),
+    residentChatHistories:
+      extraEnvelope?.residentChatHistories ?? fallback.residentChatHistories ?? {},
     museumWings: extraEnvelope?.museumWings ?? fallback.museumWings,
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,

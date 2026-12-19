@@ -93,3 +93,20 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* 居民伴读对话 Markdown 与 KaTeX 数学公式深色主题适配 */
+.terra-chat-md .katex {
+  font-size: 1.04em;
+  color: #f8fafc;
+}
+
+.terra-chat-md .katex-display {
+  margin: 0.55rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0.25rem;
+}
+
+.terra-chat-md .katex-display > .katex {
+  white-space: nowrap;
+}

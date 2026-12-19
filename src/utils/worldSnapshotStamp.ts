@@ -116,6 +116,7 @@ export function computeMeaningfulWorldHash(snapshot: WorldSnapshot): string {
     sc: snapshot.studyCompanionId ?? null,
     gs: normalizedGranary,
     ai: snapshot.aiSettings ?? null,
+    rc: snapshot.residentChatHistories ?? {},
   });
 }
 
