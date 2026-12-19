@@ -388,6 +388,15 @@ export class TerraMapEngine {
         this.homelandSystem?.handleCanvasTap(Math.round(wx), Math.round(wy));
         return;
       }
+      if (state.worldView.kind === 'continent' && state.movingNodeId) {
+        state.moveNode(
+          state.movingNodeId,
+          Math.round(wx),
+          Math.round(wy),
+          state.worldView.continentId,
+        );
+        return;
+      }
       if (
         state.worldView.kind === 'continent' &&
         (state.interactionMode === 'plant_beacon' ||
@@ -1192,6 +1201,10 @@ export class TerraMapEngine {
     group.cursor = state.interactionMode === 'link_obelisk' ? 'crosshair' : 'pointer';
 
     const isSelected = state.selectedNodeId === node.id;
+    const isBeingMoved = state.movingNodeId === node.id;
+    if (isBeingMoved) {
+      group.alpha = 0.38;
+    }
 
     if (isSelected && this.glowAmberTexture) {
       const aura = new Sprite(this.glowAmberTexture);
@@ -1253,9 +1266,12 @@ export class TerraMapEngine {
       plate.alpha = isSelected ? 0.96 : 0.76;
     });
     group.on('pointertap', (ev) => {
+      const latest = useWorldStore.getState();
+      if (latest.movingNodeId) {
+        return;
+      }
       ev.stopPropagation();
       this.lastEntityTapAt = performance.now();
-      const latest = useWorldStore.getState();
       if (latest.interactionMode === 'link_obelisk' && latest.obeliskLinkSourceId) {
         if (latest.obeliskLinkSourceId !== node.id) {
           const sourceNode = latest.nodes.find((n) => n.id === latest.obeliskLinkSourceId);
@@ -1287,6 +1303,10 @@ export class TerraMapEngine {
     group.zIndex = Math.round(node.y);
 
     const isSelected = state.selectedNodeId === node.id;
+    const isBeingMoved = state.movingNodeId === node.id;
+    if (isBeingMoved) {
+      group.alpha = 0.38;
+    }
     const isLinkSource = state.obeliskLinkSourceId === node.id;
     const isLit = node.status === 'lit';
     const inspected = state.inspectedEcology;
@@ -1340,9 +1360,15 @@ export class TerraMapEngine {
       mainSprite.tint = 0x8ea4bf;
       mainSprite.alpha = 0.88;
     }
+    if (state.movingNodeId === node.id) {
+      group.alpha = 0.38;
+    }
 
     mainSprite.eventMode = 'static';
-    mainSprite.cursor = state.interactionMode === 'link_obelisk' ? 'crosshair' : 'pointer';
+    mainSprite.cursor =
+      state.interactionMode === 'link_obelisk' || Boolean(state.movingNodeId)
+        ? 'crosshair'
+        : 'pointer';
     mainSprite.on('pointerover', () => {
       mainSprite.scale.set(baseScale * 1.06);
     });
@@ -1350,9 +1376,12 @@ export class TerraMapEngine {
       mainSprite.scale.set(baseScale);
     });
     mainSprite.on('pointertap', (ev) => {
+      const latest = useWorldStore.getState();
+      if (latest.movingNodeId) {
+        return;
+      }
       ev.stopPropagation();
       this.lastEntityTapAt = performance.now();
-      const latest = useWorldStore.getState();
       if (latest.interactionMode === 'link_obelisk' && latest.obeliskLinkSourceId) {
         if (latest.obeliskLinkSourceId !== node.id) {
           const sourceNode = latest.nodes.find((n) => n.id === latest.obeliskLinkSourceId);
@@ -1796,7 +1825,42 @@ export class TerraMapEngine {
       this.plantPreviewGhost &&
       this.atlas
     ) {
-      if (
+      const movingNode = state.movingNodeId
+        ? state.nodes.find((n) => n.id === state.movingNodeId && !n.isDeleted) ?? null
+        : null;
+
+      if (movingNode) {
+        const isCity = movingNode.nodeType === 'city';
+        const isWonder = movingNode.nodeType === 'wonder';
+        const mult = state.habitState.vitalityStatus === 'hibernating' ? 0.7 : 1.0;
+        const radius = Math.round(movingNode.fogRadius * mult);
+        const activeStyleSprites = this.activeContinentRef
+          ? this.atlas.civStyles[this.activeContinentRef.civilizationStyle]
+          : this.atlas.civStyles.clockwork;
+        const tex = isCity
+          ? activeStyleSprites.city
+          : isWonder
+            ? activeStyleSprites.wonder
+            : activeStyleSprites.beacon;
+        const color = isCity
+          ? TERRA_PALETTE.amberGold
+          : isWonder
+            ? 0xc084fc
+            : TERRA_PALETTE.aetherCyan;
+
+        this.plantPreviewGhost.texture = tex;
+        const s = (isCity ? 132 : 112) / Math.max(tex.width, tex.height, 1);
+        this.plantPreviewGhost.scale.set(s);
+
+        this.plantPreviewLayer.visible = true;
+        this.plantPreviewLayer.position.set(this.cursorWorldX, this.cursorWorldY);
+
+        this.plantPreviewRange.clear();
+        this.plantPreviewRange
+          .circle(0, 0, radius)
+          .fill({ color, alpha: 0.11 })
+          .stroke({ width: 1.8, color, alpha: 0.8 });
+      } else if (
         state.interactionMode === 'plant_beacon' ||
         state.interactionMode === 'plant_city' ||
         state.interactionMode === 'plant_wonder'

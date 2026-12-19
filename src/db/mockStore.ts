@@ -337,6 +337,7 @@ export interface WorldUIState {
   readonly selectedBuildingId: EntityId | null;
   readonly selectedLinkId: EntityId | null;
   readonly movingBuildingId: EntityId | null;
+  readonly movingNodeId: EntityId | null;
   readonly selectedCitizenIds: readonly EntityId[];
   readonly rtsBoxSelectMode: boolean;
   /** 主城底部互斥控制栏模式：none = 仅显示同级入口按钮，build = 展开模块化建造栏，rts = 展开 RTS 框选指挥栏 */
@@ -519,6 +520,16 @@ export interface WorldActions {
     },
   ): WorldNode | null;
   lightNode(nodeId: EntityId): LightNodeResult | null;
+  unlightNode(nodeId: EntityId): WorldNode | null;
+  startMovingNode(nodeId: EntityId): void;
+  cancelMovingNode(): void;
+  moveNode(
+    nodeId: EntityId,
+    x: number,
+    y: number,
+    targetContinentId?: EntityId,
+  ): WorldNode | null;
+  deleteNode(nodeId: EntityId): boolean;
   checkAndRecordContinentClear(continentId: EntityId): ClearedContinentRecord | null;
   addAhaNote(
     nodeId: EntityId,
@@ -1608,6 +1619,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       selectedBuildingId: null,
       selectedLinkId: null,
       movingBuildingId: null,
+      movingNodeId: null,
       selectedCitizenIds: [],
       rtsBoxSelectMode: false,
       homelandDockMode: 'none',
@@ -1655,6 +1667,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           activeFunctionalBuildingId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          movingNodeId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
           homelandDockMode: 'none',
@@ -1676,6 +1689,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           selectedNodeId: null,
           selectedLinkId: null,
           movingBuildingId: null,
+          movingNodeId: null,
           selectedCitizenIds: [],
           rtsBoxSelectMode: false,
           homelandDockMode: 'none',
@@ -2846,6 +2860,153 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           earnedAether,
           earnedStardust,
         };
+      },
+
+      unlightNode: (nodeId) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target || target.status !== 'lit') {
+          return null;
+        }
+        const nowIso = new Date().toISOString();
+        const reverted: WorldNode = {
+          ...target,
+          status: 'misty',
+          updatedAt: nowIso,
+        };
+        // 若该节点曾在学习计划子任务中被自动勾为已完成，同步撤回勾选状态
+        const updatedBounties = state.bounties.map((b) => {
+          if (
+            b.isDeleted ||
+            b.status !== 'active' ||
+            getEffectiveBountyKind(b) !== 'study_plan' ||
+            !b.completedSubtaskNodeIds?.includes(nodeId)
+          ) {
+            return b;
+          }
+          return {
+            ...b,
+            completedSubtaskNodeIds: b.completedSubtaskNodeIds.filter((id) => id !== nodeId),
+            updatedAt: nowIso,
+          };
+        });
+        set({
+          nodes: state.nodes.map((n) => (n.id === nodeId ? reverted : n)),
+          bounties: updatedBounties,
+          lastBuildFeedback: `已取消点亮「${target.title}」，恢复为迷雾微明状态`,
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        });
+        return reverted;
+      },
+
+      startMovingNode: (nodeId) => {
+        const target = get().nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target) return;
+        set({
+          movingNodeId: nodeId,
+          selectedNodeId: nodeId,
+          interactionMode: 'explore',
+          obeliskLinkSourceId: null,
+          pendingChapterToPlaceId: null,
+          lastBuildFeedback: `正在移动「${target.title}」：点击当前大陆任意位置落位，或切换至其他大陆后点击放置`,
+        });
+      },
+
+      cancelMovingNode: () => {
+        set({ movingNodeId: null });
+      },
+
+      moveNode: (nodeId, x, y, targetContinentId) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target) {
+          set({ movingNodeId: null });
+          return null;
+        }
+        const nextContinentId = targetContinentId ?? target.continentId;
+        const destContinent = state.continents.find(
+          (c) => c.id === nextContinentId && !c.isDeleted,
+        );
+        if (!destContinent) {
+          set({ movingNodeId: null });
+          return null;
+        }
+        const switchedContinent = nextContinentId !== target.continentId;
+        const nowIso = new Date().toISOString();
+        const nextX = Math.round(x);
+        const nextY = Math.round(y);
+        const moved: WorldNode = {
+          ...target,
+          continentId: nextContinentId,
+          x: nextX,
+          y: nextY,
+          updatedAt: nowIso,
+        };
+        // 若跨大陆迁移了绑定章节的城邦，同步更新章节及对应章节赏金的所属大陆，避免数据脱节
+        const nextChapters =
+          switchedContinent && target.chapterId
+            ? state.chapters.map((ch) =>
+                ch.id === target.chapterId
+                  ? { ...ch, continentId: nextContinentId, updatedAt: nowIso }
+                  : ch,
+              )
+            : state.chapters;
+        const nextBounties = switchedContinent
+          ? state.bounties.map((b) =>
+              !b.isDeleted &&
+              (b.cityNodeId === nodeId || (Boolean(target.chapterId) && b.chapterId === target.chapterId))
+                ? { ...b, continentId: nextContinentId, updatedAt: nowIso }
+                : b,
+            )
+          : state.bounties;
+
+        set({
+          nodes: state.nodes.map((n) => (n.id === nodeId ? moved : n)),
+          chapters: nextChapters,
+          bounties: nextBounties,
+          movingNodeId: null,
+          selectedNodeId: nodeId,
+          lastBuildFeedback: switchedContinent
+            ? `已将「${target.title}」迁至「${destContinent.name}」(${nextX}, ${nextY})`
+            : `已将「${target.title}」移至新坐标 (${nextX}, ${nextY})`,
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        });
+        return moved;
+      },
+
+      deleteNode: (nodeId) => {
+        const state = get();
+        const target = state.nodes.find((n) => n.id === nodeId && !n.isDeleted);
+        if (!target) {
+          return false;
+        }
+        const nowIso = new Date().toISOString();
+        set({
+          nodes: state.nodes.map((n) =>
+            n.id === nodeId ? { ...n, isDeleted: true, updatedAt: nowIso } : n,
+          ),
+          // 拆除节点时自动移除相连的双生传送石碑
+          obelisks: state.obelisks.map((o) =>
+            !o.isDeleted && (o.nodeAId === nodeId || o.nodeBId === nodeId)
+              ? { ...o, isDeleted: true }
+              : o,
+          ),
+          // 若拆除的是章节安放的城邦，将对应章节恢复为「待安放」状态（不删章节，随时可重新安放）
+          chapters: target.chapterId
+            ? state.chapters.map((ch) =>
+                ch.id === target.chapterId
+                  ? { ...ch, placedNodeId: null, updatedAt: nowIso }
+                  : ch,
+              )
+            : state.chapters,
+          selectedNodeId: state.selectedNodeId === nodeId ? null : state.selectedNodeId,
+          movingNodeId: state.movingNodeId === nodeId ? null : state.movingNodeId,
+          inspectedEcology:
+            state.inspectedEcology?.nodeId === nodeId ? null : state.inspectedEcology,
+          lastBuildFeedback: `已拆除「${target.title}」`,
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        });
+        return true;
       },
 
       checkAndRecordContinentClear: (continentId) => {
@@ -8134,6 +8295,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             activeFunctionalBuildingId: null,
             selectedLinkId: null,
             movingBuildingId: null,
+            movingNodeId: null,
             selectedCitizenIds: [],
             rtsBoxSelectMode: false,
             rtsCommandEvent: null,

@@ -42,6 +42,8 @@ export function WorldCanvas() {
   const bounties = useWorldStore((s) => s.bounties);
   const pendingChapterToPlaceId = useWorldStore((s) => s.pendingChapterToPlaceId);
   const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
+  const movingNodeId = useWorldStore((s) => s.movingNodeId);
+  const nodes = useWorldStore((s) => s.nodes);
   const latestRuinLoot = useWorldStore((s) => s.latestRuinLoot);
   const ruinFeedback = useWorldStore((s) => s.ruinFeedback);
 
@@ -49,6 +51,8 @@ export function WorldCanvas() {
   const setBeaconDraftRadius = useWorldStore((s) => s.setBeaconDraftRadius);
   const cancelObeliskLink = useWorldStore((s) => s.cancelObeliskLink);
   const cancelMovingBuilding = useWorldStore((s) => s.cancelMovingBuilding);
+  const cancelMovingNode = useWorldStore((s) => s.cancelMovingNode);
+  const moveNode = useWorldStore((s) => s.moveNode);
   const createNode = useWorldStore((s) => s.createNode);
   const lightNode = useWorldStore((s) => s.lightNode);
   const createObelisk = useWorldStore((s) => s.createObelisk);
@@ -131,6 +135,7 @@ export function WorldCanvas() {
         setPendingObelisk(null);
         clearRuinLootModal();
         cancelMovingBuilding();
+        cancelMovingNode();
         if (
           interactionMode === 'plant_beacon' ||
           interactionMode === 'plant_city' ||
@@ -150,6 +155,7 @@ export function WorldCanvas() {
     setInteractionMode,
     cancelObeliskLink,
     cancelMovingBuilding,
+    cancelMovingNode,
     clearPendingChapterToPlace,
     clearRuinLootModal,
   ]);
@@ -240,11 +246,15 @@ export function WorldCanvas() {
           .sort((a, b) => Number(Boolean(a.placedNodeId)) - Number(Boolean(b.placedNodeId)))
       : [];
 
+  const movingNode = movingNodeId
+    ? nodes.find((n) => n.id === movingNodeId && !n.isDeleted) ?? null
+    : null;
+  const isMovingContinentNode = worldView.kind === 'continent' && Boolean(movingNode);
   const isHomelandBuilding =
     worldView.kind === 'homeland' &&
     (interactionMode === 'build' || Boolean(movingBuildingId));
   const cursorClass =
-    isPlacing || isLinking || isHomelandBuilding
+    isPlacing || isLinking || isMovingContinentNode || isHomelandBuilding
       ? 'cursor-crosshair'
       : 'cursor-grab active:cursor-grabbing';
 
@@ -255,6 +265,43 @@ export function WorldCanvas() {
         className={`fixed inset-0 h-full w-full select-none touch-none ${cursorClass}`}
         aria-label="拓荒开放世界地图画布"
       />
+
+      {/* 大陆建筑移动 / 跨大陆落位指引条 */}
+      {isMovingContinentNode && movingNode && worldView.kind === 'continent' && (
+        <div className="pointer-events-auto fixed left-1/2 top-24 z-30 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-[#F59E0B]/55 bg-[#0B0F19]/94 px-4 py-2 text-xs text-[#FEF3C7] backdrop-blur-xl shadow-2xl">
+          <MapPin className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+          <span className="max-w-[60vw] truncate">
+            正在移动「<strong>{movingNode.title}</strong>」：点击当前大陆任意位置落位（也可切到其他大陆后点击）
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const existingInCont = nodes.filter(
+                (n) => !n.isDeleted && n.continentId === worldView.continentId && n.id !== movingNode.id,
+              );
+              const angle = (existingInCont.length * 2.39996 + 0.5) % (Math.PI * 2);
+              const radius = 85 + (existingInCont.length % 4) * 34;
+              moveNode(
+                movingNode.id,
+                Math.round(Math.cos(angle) * radius),
+                Math.round(Math.sin(angle) * radius * 0.72),
+                worldView.continentId,
+              );
+            }}
+            className="shrink-0 rounded-full bg-[#F59E0B]/25 px-2.5 py-0.5 text-[11px] font-semibold text-[#FDE68A] ring-1 ring-[#F59E0B]/50 hover:bg-[#F59E0B]/38"
+          >
+            自动落位
+          </button>
+          <button
+            type="button"
+            onClick={() => cancelMovingNode()}
+            className="shrink-0 rounded-full p-1 text-[#F4EFE6]/70 hover:bg-[#F4EFE6]/10 hover:text-white"
+            title="取消移动"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 大陆选址模式指引条（插灯塔 / 安放章节城市 / 安放项目奇观） */}
       {isPlacing && !pendingNode && (

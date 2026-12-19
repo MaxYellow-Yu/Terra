@@ -16,6 +16,7 @@ import {
   Move,
   Pencil,
   Plus,
+  RotateCcw,
   RotateCw,
   ScrollText,
   Settings,
@@ -182,6 +183,7 @@ export function ParchmentClipboard({
   const selectedBuildingId = useWorldStore((s) => s.selectedBuildingId);
   const selectedLinkId = useWorldStore((s) => s.selectedLinkId);
   const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
+  const movingNodeId = useWorldStore((s) => s.movingNodeId);
   const inspectedEcology = useWorldStore((s) => s.inspectedEcology);
   const inspectedTerrain = useWorldStore((s) => s.inspectedTerrain);
 
@@ -191,6 +193,10 @@ export function ParchmentClipboard({
   const inspectEcology = useWorldStore((s) => s.inspectEcology);
   const toggleBrainDumpResolved = useWorldStore((s) => s.toggleBrainDumpResolved);
   const lightNode = useWorldStore((s) => s.lightNode);
+  const unlightNode = useWorldStore((s) => s.unlightNode);
+  const startMovingNode = useWorldStore((s) => s.startMovingNode);
+  const cancelMovingNode = useWorldStore((s) => s.cancelMovingNode);
+  const deleteNode = useWorldStore((s) => s.deleteNode);
   const updateNode = useWorldStore((s) => s.updateNode);
   const addAhaNote = useWorldStore((s) => s.addAhaNote);
   const recordBrainDump = useWorldStore((s) => s.recordBrainDump);
@@ -221,12 +227,14 @@ export function ParchmentClipboard({
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editNodeTitle, setEditNodeTitle] = useState('');
   const [editNodeDesc, setEditNodeDesc] = useState('');
+  const [confirmDeleteNodeId, setConfirmDeleteNodeId] = useState<string | null>(null);
 
   // 切换选中节点时自动收起快捷输入与内联编辑态，避免跨节点串显
   useEffect(() => {
     setQuickPanel('none');
     setInputValue('');
     setEditingNodeId(null);
+    setConfirmDeleteNodeId(null);
   }, [selectedNode?.id]);
 
   // 通用羊皮纸剪贴板外壳
@@ -1100,7 +1108,7 @@ export function ParchmentClipboard({
           </button>
         )}
 
-        {activeNode.status !== 'lit' && !activeCityBounty && (
+        {activeNode.status !== 'lit' ? (
           <button
             type="button"
             onClick={() => lightNode(activeNode.id)}
@@ -1108,6 +1116,15 @@ export function ParchmentClipboard({
           >
             <Sparkles className="h-3 w-3" />
             直接点亮 · 驱散迷雾
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => unlightNode(activeNode.id)}
+            className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg border border-[#8C6839]/45 bg-[#DEC592]/75 py-1.5 text-[11px] font-semibold text-[#5C4428] transition hover:bg-[#D5B67A]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            取消点亮 · 恢复迷雾
           </button>
         )}
       </div>
@@ -1503,6 +1520,99 @@ export function ParchmentClipboard({
           <span>建立双生传送石碑连线</span>
         </button>
       </div>
+
+      {/* 建筑管理：移动位置 / 切换大陆放置 / 拆除建筑 */}
+      {(() => {
+        const isMovingThisNode = movingNodeId === activeNode.id;
+        const otherContinents = continents.filter(
+          (c) => !c.isDeleted && c.id !== activeNode.continentId,
+        );
+        return (
+          <div className="mt-2.5 space-y-1.5 border-t border-[#9B7A4B]/25 pt-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#7A5B36]">
+              建筑位置与拆除
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMovingThisNode) {
+                    cancelMovingNode();
+                  } else {
+                    startMovingNode(activeNode.id);
+                    onClose?.();
+                  }
+                }}
+                className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[10.5px] font-semibold transition ${
+                  isMovingThisNode
+                    ? 'bg-[#B45309] text-[#FEF3C7] ring-2 ring-[#F59E0B]/60'
+                    : 'bg-[#2C2117] text-[#F5E7C4] hover:bg-[#3F3022]'
+                }`}
+              >
+                <Move className="h-3 w-3" />
+                {isMovingThisNode ? '取消移动' : '移动位置'}
+              </button>
+
+              {confirmDeleteNodeId === activeNode.id ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteNode(activeNode.id);
+                      setConfirmDeleteNodeId(null);
+                      onClose?.();
+                    }}
+                    className="flex-1 rounded-lg bg-red-700 py-1.5 text-[10.5px] font-bold text-white hover:bg-red-800"
+                  >
+                    确认拆除
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteNodeId(null)}
+                    className="rounded-lg border border-[#8C6839]/40 bg-[#DEC592]/80 px-1.5 py-1.5 text-[10px] text-[#46331E]"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteNodeId(activeNode.id)}
+                  className="flex items-center justify-center gap-1 rounded-lg border border-red-900/35 bg-red-900/10 py-1.5 text-[10.5px] font-semibold text-red-950 transition hover:bg-red-900/20"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  拆除建筑
+                </button>
+              )}
+            </div>
+
+            {otherContinents.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <MapPin className="h-3 w-3 shrink-0 text-[#7A5B36]" />
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const destId = e.target.value;
+                    if (!destId) return;
+                    enterContinent(destId);
+                    startMovingNode(activeNode.id);
+                    onClose?.();
+                  }}
+                  aria-label="切换大陆放置该建筑"
+                  className="w-full rounded-lg border border-[#8C6839]/45 bg-[#FAF1DA] px-2 py-1.5 text-[10.5px] font-medium text-[#2C2117] focus:border-[#0284C7] focus:outline-none"
+                >
+                  <option value="">切换至其他大陆放置...</option>
+                  {otherContinents.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      移至「{c.name}」并选址落位
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>,
   );
 }

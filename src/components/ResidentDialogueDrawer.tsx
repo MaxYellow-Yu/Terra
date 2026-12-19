@@ -213,6 +213,14 @@ function ResidentDialogueDrawerInner() {
     [obsidianFiles],
   );
 
+  // 切换世界视图进入某片大陆时，自动将对话目标大陆同步为当前大陆
+  const activeWorldContinentId = worldView.kind === 'continent' ? worldView.continentId : '';
+  useEffect(() => {
+    if (activeWorldContinentId) {
+      setTargetContinentId(activeWorldContinentId);
+    }
+  }, [activeWorldContinentId]);
+
   // 打开抽屉时同步目标居民、大陆、意图与历史消息
   useEffect(() => {
     if (!isOpen) return;
@@ -407,12 +415,15 @@ function ResidentDialogueDrawerInner() {
     };
     const finalInput = rawText || defaultByIntent[effectiveIntent];
 
+    const askContinent = activeContinent;
     const userMsg: ResidentChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content: finalInput,
       mode: aiReady ? 'ai' : 'local',
       attachedNotes: selectedObsidianFiles.map((f) => f.name),
+      contextContinentId: askContinent?.id ?? null,
+      contextContinentName: askContinent?.name,
       createdAt: new Date().toISOString(),
     };
 
@@ -444,7 +455,7 @@ function ResidentDialogueDrawerInner() {
         history: nextMessages.slice(0, -1),
         ctx: {
           citizen: activeCitizen,
-          activeContinent,
+          activeContinent: askContinent,
           continents: activeContinents,
           nodes,
           bounties,
@@ -455,7 +466,12 @@ function ResidentDialogueDrawerInner() {
         attachedNotes: attachedPayloads,
       });
 
-      const updated = [...nextMessages, reply];
+      const stampedReply: ResidentChatMessage = {
+        ...reply,
+        contextContinentId: askContinent?.id ?? null,
+        contextContinentName: askContinent?.name,
+      };
+      const updated = [...nextMessages, stampedReply];
       setResidentChatHistory(activeCitizen.id, updated);
       saveCitizenChatHistory(activeCitizen.id, updated);
     } finally {
@@ -464,20 +480,36 @@ function ResidentDialogueDrawerInner() {
   };
 
   // --- 一键落盘动作处理器 ---
-  const handlePlantBeacon = (key: string, beacon: AiBeaconSuggestion) => {
-    if (!activeContinent) {
-      showToast('请先在「设置 → 科目与章节」创建至少一片科目大陆');
+  const handlePlantBeacon = (
+    key: string,
+    beacon: AiBeaconSuggestion,
+    msg: ResidentChatMessage,
+  ) => {
+    // 严格锁定到提问时所在的大陆：绝不因后续切换视图或大陆而种错位置
+    const targetContinent =
+      msg.contextContinentId !== undefined
+        ? msg.contextContinentId
+          ? activeContinents.find((c) => c.id === msg.contextContinentId) ?? null
+          : null
+        : activeContinent;
+
+    if (!targetContinent) {
+      showToast(
+        msg.contextContinentName
+          ? `提问时所在的大陆「${msg.contextContinentName}」已不存在，请先在目标大陆重新提问`
+          : '请先选定目标科目大陆后再种灯塔',
+      );
       return;
     }
     const existingInCont = nodes.filter(
-      (n) => !n.isDeleted && n.continentId === activeContinent.id,
+      (n) => !n.isDeleted && n.continentId === targetContinent.id,
     );
     const angle = (existingInCont.length * 2.39996 + 0.5) % (Math.PI * 2);
     const radius = 75 + (existingInCont.length % 4) * 34;
     const x = Math.round(Math.cos(angle) * radius);
     const y = Math.round(Math.sin(angle) * radius * 0.72);
     createNode({
-      continentId: activeContinent.id,
+      continentId: targetContinent.id,
       nodeType: 'beacon',
       title: beacon.title.slice(0, 32),
       description: beacon.description,
@@ -486,7 +518,7 @@ function ResidentDialogueDrawerInner() {
       fogRadius: 195,
     });
     setAppliedKeys((prev) => new Set([...prev, key]));
-    showToast(`🏮 已在「${activeContinent.name}」种下观测灯塔「${beacon.title}」！`);
+    showToast(`🏮 已在提问大陆「${targetContinent.name}」种下观测灯塔「${beacon.title}」！`);
   };
 
   const handleSaveKeypointsToAha = (key: string, keypoints: readonly AiKeypointSuggestion[]) => {
@@ -816,49 +848,62 @@ function ResidentDialogueDrawerInner() {
                   {!isUser && msg.actions && (
                     <div className="w-full max-w-[95%] space-y-2">
                       {/* 1. 灯塔问题建议卡片 */}
-                      {msg.actions.beacons && msg.actions.beacons.length > 0 && (
-                        <div className="space-y-1.5 rounded-2xl border border-[#38BDF8]/30 bg-[#0A1428]/90 p-2.5">
-                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7DD3FC]">
-                            <Compass className="h-3.5 w-3.5" />
-                            <span>推荐观测灯塔（一键种到「{activeContinent?.name ?? '当前大陆'}」）</span>
-                          </div>
-                          {msg.actions.beacons.map((b, idx) => {
-                            const k = `${msg.id}-beacon-${idx}`;
-                            const done = appliedKeys.has(k);
-                            return (
-                              <div
-                                key={k}
-                                className="flex items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#101C36]/90 px-2.5 py-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-bold text-white">{b.title}</div>
-                                  <div className="mt-0.5 text-[10.5px] text-[#94A3B8]">
-                                    {b.description}
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={done}
-                                  onClick={() => handlePlantBeacon(k, b)}
-                                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold transition ${
-                                    done
-                                      ? 'bg-emerald-500/20 text-emerald-200'
-                                      : 'bg-[#38BDF8]/25 text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 hover:bg-[#38BDF8]/35'
-                                  }`}
+                      {msg.actions.beacons && msg.actions.beacons.length > 0 && (() => {
+                        const lockedContinent =
+                          msg.contextContinentId !== undefined
+                            ? msg.contextContinentId
+                              ? activeContinents.find((c) => c.id === msg.contextContinentId) ?? null
+                              : null
+                            : activeContinent;
+                        const lockedName =
+                          lockedContinent?.name ??
+                          msg.contextContinentName ??
+                          activeContinent?.name ??
+                          '当前大陆';
+                        return (
+                          <div className="space-y-1.5 rounded-2xl border border-[#38BDF8]/30 bg-[#0A1428]/90 p-2.5">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7DD3FC]">
+                              <Compass className="h-3.5 w-3.5" />
+                              <span>推荐观测灯塔（锁定种至提问大陆「{lockedName}」）</span>
+                            </div>
+                            {msg.actions.beacons.map((b, idx) => {
+                              const k = `${msg.id}-beacon-${idx}`;
+                              const done = appliedKeys.has(k);
+                              return (
+                                <div
+                                  key={k}
+                                  className="flex items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#101C36]/90 px-2.5 py-2"
                                 >
-                                  {done ? (
-                                    <span className="inline-flex items-center gap-1">
-                                      <Check className="h-3 w-3" /> 已种下
-                                    </span>
-                                  ) : (
-                                    '+ 种为灯塔'
-                                  )}
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-white">{b.title}</div>
+                                    <div className="mt-0.5 text-[10.5px] text-[#94A3B8]">
+                                      {b.description}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={done || !lockedContinent}
+                                    onClick={() => handlePlantBeacon(k, b, msg)}
+                                    className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10.5px] font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                                      done
+                                        ? 'bg-emerald-500/20 text-emerald-200'
+                                        : 'bg-[#38BDF8]/25 text-[#E0F2FE] ring-1 ring-[#38BDF8]/45 hover:bg-[#38BDF8]/35'
+                                    }`}
+                                  >
+                                    {done ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <Check className="h-3 w-3" /> 已种下
+                                      </span>
+                                    ) : (
+                                      '+ 种为灯塔'
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
 
                       {/* 2. 水课核心考点卡片 */}
                       {msg.actions.keypoints && msg.actions.keypoints.length > 0 && (

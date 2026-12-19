@@ -1168,6 +1168,9 @@ export interface ResidentChatMessage {
   readonly attachedNotes?: readonly string[];
   readonly actions?: ResidentActionBundle;
   readonly fallbackNotice?: string;
+  /** 发起该轮提问时锁定的科目大陆 ID 与名称（确保一键种灯塔严格落在提问时的目标大陆） */
+  readonly contextContinentId?: EntityId | null;
+  readonly contextContinentName?: string;
   readonly createdAt: string;
 }
 

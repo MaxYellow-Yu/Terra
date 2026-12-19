@@ -59,6 +59,7 @@ export function App() {
   const inspectedTerrain = useWorldStore((s) => s.inspectedTerrain);
   const inspectedEcology = useWorldStore((s) => s.inspectedEcology);
   const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
+  const movingNodeId = useWorldStore((s) => s.movingNodeId);
   const interactionMode = useWorldStore((s) => s.interactionMode);
   const activeBuildBrush = useWorldStore((s) => s.activeBuildBrush);
   const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
@@ -234,10 +235,10 @@ export function App() {
   }, [viewKey, selectedNodeId, selectedBuildingId, selectedLinkId, inspectedTerrain, inspectedEcology]);
 
   useEffect(() => {
-    if (movingBuildingId || interactionMode !== 'explore' || activeBuildBrush) {
+    if (movingBuildingId || movingNodeId || interactionMode !== 'explore' || activeBuildBrush) {
       setMobileDrawer(null);
     }
-  }, [movingBuildingId, interactionMode, activeBuildBrush]);
+  }, [movingBuildingId, movingNodeId, interactionMode, activeBuildBrush]);
 
   // 4. 移动端：在当前视图内主动点选建筑/节点/连接段/生态时，顺滑弹出记录板抽屉
   useEffect(() => {
@@ -260,7 +261,8 @@ export function App() {
       (window.innerWidth < 1024 || window.innerHeight < 580) &&
       interactionMode === 'explore' &&
       !activeBuildBrush &&
-      !movingBuildingId
+      !movingBuildingId &&
+      !movingNodeId
     ) {
       setMobileDrawer('clipboard');
     }
@@ -273,6 +275,7 @@ export function App() {
     interactionMode,
     activeBuildBrush,
     movingBuildingId,
+    movingNodeId,
   ]);
 
   const hasActiveSelection = Boolean(
