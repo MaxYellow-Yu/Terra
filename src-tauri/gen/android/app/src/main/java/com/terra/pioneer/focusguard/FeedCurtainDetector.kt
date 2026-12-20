@@ -377,7 +377,8 @@ object FeedCurtainDetector {
             bottomTabs = bottomTabs,
             screenW = screenW,
             screenH = screenH,
-            extraInsetDp = 8,
+            extraInsetDp = 9,
+            allowTallTabTopFlush = true,
         )
 
         val videoBottomTab = bottomTabs.firstOrNull { (it.label == "热门" || it.label == "视频") && it.selected }
@@ -697,14 +698,23 @@ object FeedCurtainDetector {
         screenW: Int,
         screenH: Int,
         extraInsetDp: Int = 7,
+        allowTallTabTopFlush: Boolean = false,
     ): Int {
-        // 排除中间凸起的“+/发布”按钮，取左右常规 Tab 图标/文字的最高顶边作为绝对安全下限，绝不遮挡任何底栏图标或文字
+        // 排除中间凸起的“+/发布”按钮，取左右常规 Tab 节点作为安全下限，绝不遮挡底栏文字或图标
         val regularTabs = bottomTabs.filter { it.label != "发布" && it.label != "+" }
         val refTabs = if (regularTabs.isNotEmpty()) regularTabs else bottomTabs
         val minTabContentTop = refTabs.minOfOrNull { it.bounds.top } ?: (screenH - dp(context, 48))
-        val safeMaxBottomEdge = minTabContentTop - dp(context, 3)
+        val minTabHeight = refTabs.minOfOrNull { it.bounds.height() } ?: 0
 
-        // 底栏外层容器通常包含中间“+”号凸起或顶部阴影（高出可见底栏约 6~8dp），
+        // 小红书底栏的「首页/市集/消息/我」节点本身是满高 Tab 单元格（约 45dp 高、文字垂直居中，顶部有约 12dp 纯黑内边距）；
+        // 若对其 top 再减 3dp 会导致底栏上方留出约 10px 细缝；允许贴齐单元格顶边 +3dp 即可 0 缝贴合纯黑底栏且远离文字！
+        val safeMaxBottomEdge = if (allowTallTabTopFlush && minTabHeight >= dp(context, 30)) {
+            minTabContentTop + dp(context, 3)
+        } else {
+            minTabContentTop - dp(context, 3)
+        }
+
+        // 底栏外层容器通常包含中间“+”号凸起或顶部阴影（高出可见底栏约 6~9dp），
         // 向下补偿 extraInsetDp 并严格封顶于 safeMaxBottomEdge，做到 0px 贴合底栏分割线且绝不压字
         val containerTop = bottomTabs
             .mapNotNull { it.barContainerBounds }

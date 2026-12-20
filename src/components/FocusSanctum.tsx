@@ -172,6 +172,11 @@ export function FocusSanctum() {
   const [shieldRipples, setShieldRipples] = useState<readonly number[]>([]);
   const [whisperBanner, setWhisperBanner] = useState<string | null>(null);
   const [activeToolHighlight, setActiveToolHighlight] = useState<'none' | 'dump' | 'aha'>('none');
+  const [mobileViewport, setMobileViewport] = useState<{
+    readonly top: number;
+    readonly height: number;
+    readonly keyboardOpen: boolean;
+  } | null>(null);
 
   // 结算弹窗状态：确认弹窗 -> 赏金盲盒开箱 -> 主地图回报横幅
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -244,6 +249,44 @@ export function FocusSanctum() {
     void setFocusScreenKeepAwake(true);
     return () => {
       void setFocusScreenKeepAwake(false);
+    };
+  }, [isActive]);
+
+  // 移动端软键盘自适应：实时监听 visualViewport 可视区域，防止输入杂念/顿悟时输入框被键盘遮挡
+  useEffect(() => {
+    if (!isActive || typeof window === 'undefined') {
+      setMobileViewport(null);
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const updateViewport = () => {
+      const isNarrow = window.innerWidth < 640;
+      if (!isNarrow) {
+        setMobileViewport(null);
+        return;
+      }
+      const keyboardOpen = window.innerHeight - vv.height > 110;
+      if (!keyboardOpen) {
+        setMobileViewport(null);
+        return;
+      }
+      setMobileViewport({
+        top: Math.max(0, Math.round(vv.offsetTop)),
+        height: Math.max(260, Math.round(vv.height)),
+        keyboardOpen: true,
+      });
+    };
+
+    updateViewport();
+    vv.addEventListener('resize', updateViewport);
+    vv.addEventListener('scroll', updateViewport);
+    window.addEventListener('resize', updateViewport);
+    return () => {
+      vv.removeEventListener('resize', updateViewport);
+      vv.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
     };
   }, [isActive]);
 
@@ -656,19 +699,30 @@ export function FocusSanctum() {
     ? Math.round(durationReward.baseObsidian * 1.25)
     : durationReward.baseObsidian;
 
+  const isMobileKeyboardOpen =
+    Boolean(mobileViewport?.keyboardOpen) || activeToolHighlight !== 'none';
+
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex flex-col justify-between bg-[#070D1D]/56 backdrop-blur-3xl backdrop-saturate-150 transition-opacity duration-500 sm:bg-[#050812]/82 sm:backdrop-blur-2xl sm:backdrop-saturate-100"
+      className="pointer-events-auto fixed left-0 right-0 z-50 flex flex-col justify-between overflow-hidden bg-[#050914]/94 backdrop-blur-3xl backdrop-saturate-150 transition-opacity duration-500 sm:inset-0 sm:bg-[#050812]/82 sm:backdrop-blur-2xl sm:backdrop-saturate-100"
+      style={
+        mobileViewport
+          ? {
+              top: `${mobileViewport.top}px`,
+              height: `${mobileViewport.height}px`,
+            }
+          : { top: 0, bottom: 0 }
+      }
       role="dialog"
       aria-modal="true"
       aria-label="沉浸潜行专注模式"
     >
-      {/* 手机端专属磨砂玻璃柔光与微颗粒质感层（桌面端自动隐藏） */}
+      {/* 手机端专属高不透明度磨砂玻璃柔光与微颗粒质感层（桌面端自动隐藏） */}
       <div
         className="pointer-events-none fixed inset-0 sm:hidden"
         style={{
           backgroundImage:
-            'radial-gradient(circle at 50% 18%, rgba(186, 230, 253, 0.14) 0%, rgba(15, 23, 42, 0.08) 46%, rgba(5, 8, 18, 0.34) 100%), linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 36%, rgba(7, 11, 22, 0.24) 100%)',
+            'radial-gradient(circle at 50% 16%, rgba(148, 163, 184, 0.11) 0%, rgba(15, 23, 42, 0.06) 45%, rgba(3, 6, 14, 0.25) 100%), linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.012) 34%, rgba(5, 8, 18, 0.18) 100%)',
         }}
       />
       <div
@@ -691,16 +745,16 @@ export function FocusSanctum() {
       )}
 
       {/* 顶部栏：常驻好奇心问题锚点 / 作业目标 */}
-      <header className="relative z-10 flex items-center justify-between gap-2 px-5 pt-6 sm:px-10 sm:pt-8">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[#F4EFE6]/55">
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-1 sm:px-10 sm:pt-8 sm:pb-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-[#F4EFE6]/55 sm:gap-2">
           {isHabitMode ? (
-            <BookOpen className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#F59E0B] sm:h-4 sm:w-4" />
           ) : isBountyMode ? (
-            <ScrollText className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <ScrollText className="h-3.5 w-3.5 shrink-0 text-[#F59E0B] sm:h-4 sm:w-4" />
           ) : (
-            <Compass className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+            <Compass className="h-3.5 w-3.5 shrink-0 text-[#38BDF8] sm:h-4 sm:w-4" />
           )}
-          <span className="truncate tracking-[0.12em]">
+          <span className="truncate text-[11px] tracking-[0.1em] sm:text-xs sm:tracking-[0.12em]">
             {isHabitMode
               ? '脑力习惯 · 沉浸潜行'
               : isBountyMode
@@ -708,7 +762,7 @@ export function FocusSanctum() {
                 : '观测灯塔 · 沉浸潜行'}
           </span>
           <span
-            className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] tracking-normal text-[#FDE68A]/85"
+            className="hidden items-center gap-1 rounded-full border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] tracking-normal text-[#FDE68A]/85 sm:inline-flex"
             title="专注界面保持屏幕常亮；即使手动息屏或切后台，也会基于真实时间戳持续计时"
           >
             <Sun className="h-2.5 w-2.5 text-[#F59E0B]" />
@@ -716,7 +770,7 @@ export function FocusSanctum() {
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() =>
@@ -725,7 +779,7 @@ export function FocusSanctum() {
                 action: 'chat',
               })
             }
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-3.5 py-1.5 text-xs font-medium text-[#FEF3C7] backdrop-blur-xl transition hover:border-[#F59E0B]/60 hover:bg-[#F59E0B]/24"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-2.5 py-1 text-[11px] font-medium text-[#FEF3C7] backdrop-blur-xl transition hover:border-[#F59E0B]/60 hover:bg-[#F59E0B]/24 sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs"
             title="随时与伴读居民对话、查阅 Obsidian 笔记或记下灯塔问题"
           >
             <MessageCircle className="h-3.5 w-3.5 text-[#F59E0B]" />
@@ -738,7 +792,7 @@ export function FocusSanctum() {
               tickFocusSession();
               setShowConfirmModal(true);
             }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F4EFE6]/18 bg-[#F4EFE6]/[0.09] px-4 py-1.5 text-xs font-medium text-[#F4EFE6]/92 backdrop-blur-xl transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#F4EFE6]/18 bg-[#F4EFE6]/[0.09] px-3 py-1 text-[11px] font-medium text-[#F4EFE6]/92 backdrop-blur-xl transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-xs"
           >
             <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
             <span>完成探索</span>
@@ -746,35 +800,39 @@ export function FocusSanctum() {
         </div>
       </header>
 
-      {/* 问题锚点标题 + 中央呼吸微光进度环 */}
-      <main className="relative z-10 flex flex-1 flex-col items-center justify-center px-6 text-center">
+      {/* 问题锚点标题 + 中央呼吸微光进度环（移动端软键盘弹起时自动收缩呼吸环，确保输入框稳居键盘上方） */}
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto overscroll-contain px-5 py-2 text-center sm:px-6 sm:py-0">
         {/* 问题 / 作业核心锚点 */}
-        <div className="mb-8 max-w-2xl">
-          <h1 className="text-balance text-xl font-medium leading-relaxed tracking-wide text-[#F4EFE6] sm:text-2xl">
+        <div className="mb-3 max-w-2xl sm:mb-8">
+          <h1 className="line-clamp-2 text-balance text-base font-medium leading-snug tracking-wide text-[#F4EFE6] sm:line-clamp-none sm:text-2xl sm:leading-relaxed">
             {focusSession.anchorTitle}
           </h1>
           {isCruise && (
-            <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
+            <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-3 py-0.5 text-[10.5px] text-[#BAE6FD] sm:mt-3 sm:px-3.5 sm:py-1 sm:text-[11px]">
               <Sparkles className="h-3 w-3 text-[#38BDF8]" />
               {durationReward.qualified ? (
                 <span>
-                  {durationReward.tierLabel} · 非线性心流倍率{' '}
+                  {durationReward.tierLabel} · 心流倍率{' '}
                   <strong className="font-mono text-[#FDE68A]">
                     {durationReward.flowMultiplier.toFixed(2)}x
                   </strong>
                   {durationReward.nextTierMinutes
-                    ? ` · 满 ${durationReward.nextTierMinutes}m 跃升更高境界`
-                    : ' · 已达传奇心流境界'}
+                    ? ` · 满 ${durationReward.nextTierMinutes}m 跃升`
+                    : ' · 传奇心流境界'}
                 </span>
               ) : (
-                <span>已进入自由巡航 · 连续专注满 30 分钟解锁非线性心流保底收获</span>
+                <span>已进入自由巡航 · 满 30 分钟解锁非线性心流收获</span>
               )}
             </div>
           )}
         </div>
 
-        {/* 极简呼吸微光环（默认隐藏精确秒数，消除时间焦虑） */}
-        <div className="relative flex h-[270px] w-[270px] items-center justify-center">
+        {/* 极简呼吸微光环（手机端紧凑 188px，且在软键盘输入时收起让出可视空间） */}
+        <div
+          className={`relative items-center justify-center ${
+            isMobileKeyboardOpen ? 'hidden sm:flex' : 'flex'
+          } h-[188px] w-[188px] shrink-0 sm:h-[270px] sm:w-[270px]`}
+        >
           {/* 杂念黑洞护盾涟漪动画层 */}
           {shieldRipples.map((id) => (
             <span
@@ -785,7 +843,7 @@ export function FocusSanctum() {
 
           {/* 柔和背景呼吸光晕 */}
           <div
-            className="pointer-events-none absolute inset-6 rounded-full animate-terra-breathe"
+            className="pointer-events-none absolute inset-5 rounded-full animate-terra-breathe sm:inset-6"
             style={{
               background: isCruise
                 ? 'radial-gradient(circle, rgba(56,189,248,0.18) 0%, rgba(245,158,11,0.08) 48%, rgba(5,8,18,0) 74%)'
@@ -828,17 +886,17 @@ export function FocusSanctum() {
           </svg>
 
           {/* 环心极简状态文字 */}
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8">
-            <span className="text-sm font-medium tracking-[0.2em] text-[#F4EFE6]/92">
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 sm:px-8">
+            <span className="text-xs font-medium tracking-[0.18em] text-[#F4EFE6]/92 sm:text-sm sm:tracking-[0.2em]">
               {isCruise ? '自由巡航' : '无压起飞'}
             </span>
-            <span className="mt-2 text-[11px] leading-relaxed text-[#F4EFE6]/48">
+            <span className="mt-1.5 text-[10px] leading-relaxed text-[#F4EFE6]/50 sm:mt-2 sm:text-[11px]">
               {isCruise
-                ? '心流已接管 · 随时可自主结算'
-                : '前 5 分钟仅需轻触问题，不必赶时间'}
+                ? '心流已接管 · 随时自主结算'
+                : '前 5 分钟仅需轻触问题'}
             </span>
             {showElapsedHint && (
-              <span className="mt-2.5 rounded-full bg-[#F4EFE6]/[0.06] px-2.5 py-0.5 text-[10.5px] text-[#F4EFE6]/60">
+              <span className="mt-2 rounded-full bg-[#F4EFE6]/[0.07] px-2.5 py-0.5 text-[10px] text-[#F4EFE6]/65 sm:mt-2.5 sm:text-[10.5px]">
                 已潜行 {formatFriendlyElapsed(focusSession.elapsedSeconds)}
               </span>
             )}
@@ -846,11 +904,15 @@ export function FocusSanctum() {
         </div>
 
         {/* 极克制的可选时长窥视按钮 + 轻声回馈提示 */}
-        <div className="mt-4 flex min-h-[28px] flex-col items-center gap-2">
+        <div
+          className={`mt-2 flex flex-col items-center gap-1.5 sm:mt-4 sm:min-h-[28px] sm:gap-2 ${
+            isMobileKeyboardOpen ? 'mt-1' : ''
+          }`}
+        >
           <button
             type="button"
             onClick={() => setShowElapsedHint((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] text-[#F4EFE6]/35 transition hover:text-[#F4EFE6]/70"
+            className="inline-flex items-center gap-1 text-[11px] text-[#F4EFE6]/40 transition hover:text-[#F4EFE6]/75"
           >
             {showElapsedHint ? (
               <>
@@ -864,12 +926,12 @@ export function FocusSanctum() {
           </button>
 
           {whisperBanner && (
-            <div className="rounded-full border border-[#38BDF8]/25 bg-[#0F1729]/80 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
+            <div className="rounded-full border border-[#38BDF8]/25 bg-[#0F1729]/88 px-3.5 py-1 text-[11px] text-[#BAE6FD]">
               {whisperBanner}
             </div>
           )}
 
-          {/* 专注伴读伙伴静谧陪伴卡片（实时预览本次累计成长，点击可轻换一句鼓励语） */}
+          {/* 专注伴读伙伴静谧陪伴卡片（手机输入时收起让位给输入框，避免挤压） */}
           {studyCompanion && (() => {
             const cMeta = getCitizenOutfitMeta(studyCompanion.outfit);
             const lvl = getCitizenLevelInfo(studyCompanion.exp);
@@ -901,15 +963,17 @@ export function FocusSanctum() {
                   }
                 }}
                 title="点击听伴读伙伴轻声说一句话，或点右侧按钮直接对话"
-                className="mt-1 flex max-w-md cursor-pointer items-center gap-3 rounded-2xl border border-[#F59E0B]/30 bg-[#0F172A]/48 px-3.5 py-2 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_28px_rgba(0,0,0,0.28)] backdrop-blur-2xl transition hover:border-[#F59E0B]/50 hover:bg-[#111B33]/68 sm:bg-[#0D1426]/82 sm:hover:bg-[#111B33]/90"
+                className={`mt-0.5 w-full max-w-md cursor-pointer items-center gap-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#0D1528]/90 px-3 py-1.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_8px_24px_rgba(0,0,0,0.34)] backdrop-blur-2xl transition hover:border-[#F59E0B]/50 hover:bg-[#111B33]/92 sm:mt-1 sm:gap-3 sm:bg-[#0D1426]/82 sm:px-3.5 sm:py-2 ${
+                  isMobileKeyboardOpen ? 'hidden sm:flex' : 'flex'
+                }`}
               >
-                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/35 bg-[#070B16]/85 shadow-[0_0_16px_rgba(245,158,11,0.18)]">
+                <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/35 bg-[#070B16]/90 shadow-[0_0_14px_rgba(245,158,11,0.18)] sm:h-11 sm:w-11">
                   <img
                     src={cMeta.avatarPath}
                     alt={studyCompanion.name}
-                    className="h-10 w-10 object-contain"
+                    className="h-8 w-8 object-contain sm:h-10 sm:w-10"
                   />
-                  <span className="absolute -bottom-1 -right-1 rounded-full bg-[#F59E0B] px-1 py-0.5 font-mono text-[8px] font-bold text-[#070B16]">
+                  <span className="absolute -bottom-1 -right-1 rounded-full bg-[#F59E0B] px-1 py-0.2 font-mono text-[8px] font-bold text-[#070B16]">
                     Lv.{lvl.level}
                   </span>
                 </div>
@@ -926,7 +990,7 @@ export function FocusSanctum() {
                     </span>
                     {liveGrowth.earnedExp > 0 && (
                       <span className="rounded-full bg-emerald-500/18 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-300">
-                        本次 +{liveGrowth.earnedExp} EXP · +{liveGrowth.earnedAffinity} 亲密
+                        +{liveGrowth.earnedExp} EXP
                       </span>
                     )}
                   </div>
@@ -943,7 +1007,7 @@ export function FocusSanctum() {
                       action: 'chat',
                     });
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30 active:scale-95"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2.5 py-1 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30 active:scale-95 sm:py-1.5"
                 >
                   <MessageCircle className="h-3 w-3" />
                   <span>对话</span>
@@ -955,19 +1019,19 @@ export function FocusSanctum() {
       </main>
 
       {/* 底部两大核心认知工具：杂念黑洞 (Ctrl/Cmd + K) & 顿悟碎片 (Ctrl/Cmd + J) */}
-      <footer className="relative z-10 mx-auto w-full max-w-3xl px-4 pb-6 sm:px-6 sm:pb-8">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <footer className="relative z-10 mx-auto w-full max-w-3xl shrink-0 px-3.5 pt-1 pb-3 sm:px-6 sm:pt-0 sm:pb-8">
+        <div className="grid grid-cols-1 gap-2 sm:gap-3 md:grid-cols-2">
           {/* 1. 杂念黑洞（Brain Dump） */}
           <form
             onSubmit={handleSubmitBrainDump}
-            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-2xl transition ${
+            className={`group flex flex-col gap-1 rounded-2xl border p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl transition sm:gap-1.5 sm:p-3 ${
               activeToolHighlight === 'dump'
-                ? 'border-[#38BDF8]/55 bg-[#0E182B]/72 shadow-[0_0_24px_rgba(56,189,248,0.18)] sm:bg-[#0E182B]/90'
-                : 'border-white/16 bg-[#0E172A]/46 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
+                ? 'border-[#38BDF8]/60 bg-[#0D172B]/96 shadow-[0_0_24px_rgba(56,189,248,0.18)] sm:bg-[#0E182B]/90'
+                : 'border-white/14 bg-[#0C1426]/92 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
             }`}
           >
             <div className="flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/85">
+              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/88">
                 <Shield className="h-3.5 w-3.5 text-[#38BDF8]" />
                 杂念黑洞 · Brain Dump
               </span>
@@ -975,7 +1039,7 @@ export function FocusSanctum() {
                 <span className="rounded bg-[#38BDF8]/14 px-1.5 py-0.5 text-[10px] text-[#7DD3FC]">
                   格挡 {focusSession.pendingBrainDumps.length}
                 </span>
-                <kbd className="rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55">
+                <kbd className="hidden rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55 sm:inline-block">
                   Ctrl+K
                 </kbd>
               </div>
@@ -985,14 +1049,21 @@ export function FocusSanctum() {
                 ref={brainDumpInputRef}
                 value={brainDumpText}
                 onChange={(e) => setBrainDumpText(e.target.value)}
-                onFocus={() => setActiveToolHighlight('dump')}
+                onFocus={(e) => {
+                  setActiveToolHighlight('dump');
+                  const target = e.currentTarget;
+                  window.setTimeout(() => {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 220);
+                }}
                 onBlur={() => setActiveToolHighlight('none')}
                 placeholder="突发杂念？输入回车即刻封存，转化黑曜石..."
-                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/32 focus:outline-none"
+                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/35 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!brainDumpText.trim()}
+                onMouseDown={(e) => e.preventDefault()}
                 className="rounded-lg bg-[#38BDF8]/18 px-2.5 py-1 text-[11px] font-medium text-[#BAE6FD] transition hover:bg-[#38BDF8]/30 disabled:opacity-30"
               >
                 格挡
@@ -1003,14 +1074,14 @@ export function FocusSanctum() {
           {/* 2. 顿悟碎片（Aha! Note） */}
           <form
             onSubmit={handleSubmitAha}
-            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-2xl transition ${
+            className={`group flex flex-col gap-1 rounded-2xl border p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl transition sm:gap-1.5 sm:p-3 ${
               activeToolHighlight === 'aha'
-                ? 'border-[#F59E0B]/55 bg-[#1B150C]/72 shadow-[0_0_24px_rgba(245,158,11,0.18)] sm:bg-[#1B150C]/88'
-                : 'border-white/16 bg-[#0E172A]/46 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
+                ? 'border-[#F59E0B]/60 bg-[#1B150C]/96 shadow-[0_0_24px_rgba(245,158,11,0.18)] sm:bg-[#1B150C]/88'
+                : 'border-white/14 bg-[#0C1426]/92 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
             }`}
           >
             <div className="flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/85">
+              <span className="flex items-center gap-1.5 font-medium text-[#F4EFE6]/88">
                 <Lightbulb className="h-3.5 w-3.5 text-[#F59E0B]" />
                 顿悟碎片 · Aha! Note
               </span>
@@ -1018,7 +1089,7 @@ export function FocusSanctum() {
                 <span className="rounded bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] text-[#FDE68A]">
                   沉淀 {focusSession.pendingAhaNotes.length}
                 </span>
-                <kbd className="rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55">
+                <kbd className="hidden rounded border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F4EFE6]/55 sm:inline-block">
                   Ctrl+J
                 </kbd>
               </div>
@@ -1028,18 +1099,25 @@ export function FocusSanctum() {
                 ref={ahaInputRef}
                 value={ahaText}
                 onChange={(e) => setAhaText(e.target.value)}
-                onFocus={() => setActiveToolHighlight('aha')}
+                onFocus={(e) => {
+                  setActiveToolHighlight('aha');
+                  const target = e.currentTarget;
+                  window.setTimeout(() => {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 220);
+                }}
                 onBlur={() => setActiveToolHighlight('none')}
                 placeholder={
                   isNoNodeMode
                     ? '记下此刻的灵感或体悟，结算转化为星尘与顿悟碎片...'
                     : '记下推导结论或灵感，结算长出塔周建筑...'
                 }
-                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/32 focus:outline-none"
+                className="flex-1 bg-transparent py-1 text-xs text-[#F4EFE6] placeholder:text-[#F4EFE6]/35 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!ahaText.trim()}
+                onMouseDown={(e) => e.preventDefault()}
                 className="rounded-lg bg-[#F59E0B]/20 px-2.5 py-1 text-[11px] font-medium text-[#FDE68A] transition hover:bg-[#F59E0B]/32 disabled:opacity-30"
               >
                 沉淀
