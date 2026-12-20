@@ -27,17 +27,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 《拓荒 / Terra》Android 100% 实色不透明「防推荐流帷幕」悬浮窗控制器：
+ * 《拓荒 / Terra》Android 100% 实色不透明「原生融合防推荐流帷幕」悬浮窗控制器：
  *
- * - 支持两种形态：
- *   1. PARTIAL_FEED（局部实色帷幕）：精确贴合推荐流区域 [bounds.top, bounds.bottom]，
- *      顶部搜索/Tab 栏与底部导航栏完全外露且原生可点，推荐区 100% 不透明遮死且吞掉触摸滑动；
- *   2. FULLSCREEN_SHORT_VIDEO / FULLSCREEN_WECHAT_CHANNELS（全屏实色帷幕）：
- *      覆盖全屏 + 申请瞬态音频焦点强制暂停/静音底层短视频。
- * - 支持两种交互模式：
- *   1. 常规拦截（requireBreathing = false）：即时展示操作按钮（退出/返回 与 有意识放行）；
- *   2. 放行到期（requireBreathing = true）：展示与专注防干扰一致的「10 秒呼吸光环倒计时」，
- *      「收工退出 / 返回」随时可点，「再放行」按钮需完成 10 秒深呼吸后解锁。
+ * - 视觉融合：支持传入与宿主 App 完全一致的背景色、文字色与点缀色（如浅色 B站纯白+粉、深色小红书暖炭黑+红、微信深色+绿），
+ *   消除“打补丁”违和感，仿佛应用原生自带的极简无推荐首页；
+ * - 精准贴合：局部帷幕严格贴合顶栏与底栏分割线，0 像素漏缝，且附加 getLocationOnScreen 1px 级自校准；
+ * - 到期缓冲：放行到期时展示与专注防干扰一致的 10 秒呼吸光环倒计时。
  */
 class FeedCurtainOverlayController(private val context: Context) {
 
@@ -47,10 +42,28 @@ class FeedCurtainOverlayController(private val context: Context) {
         FULLSCREEN_WECHAT_CHANNELS,
     }
 
+    data class CurtainTheme(
+        val canvasColor: Int,
+        val badgeBgColor: Int,
+        val badgeTextColor: Int,
+        val titleColor: Int,
+        val subtitleColor: Int,
+        val primaryBtnBgColor: Int,
+        val primaryBtnTextColor: Int,
+        val secondaryBtnBgColor: Int,
+        val secondaryBtnTextColor: Int,
+        val secondaryBtnStrokeColor: Int,
+        val tertiaryTextColor: Int,
+        val ringStrokeColor: Int,
+        val ringHaloColor: Int,
+        val countdownTextColor: Int,
+    )
+
     data class ShowSpec(
         val appKey: String,
         val mode: CurtainMode,
         val bounds: Rect?,
+        val theme: CurtainTheme,
         val badgeText: String,
         val titleText: String,
         val subtitleText: String,
@@ -104,12 +117,11 @@ class FeedCurtainOverlayController(private val context: Context) {
 
         synchronized(stateLock) {
             if (isShowing && activeSignature == signature && rootView != null) {
-                // 同页面同模式：仅在局部帷幕坐标变化超过阈值时平滑微调，绝不重建闪烁
                 if (spec.mode == CurtainMode.PARTIAL_FEED && normalizedBounds != null) {
                     val prev = activeBounds
                     val changed = prev == null ||
-                        kotlin.math.abs(prev.top - normalizedBounds.top) > 14 ||
-                        kotlin.math.abs(prev.bottom - normalizedBounds.bottom) > 14
+                        kotlin.math.abs(prev.top - normalizedBounds.top) > 4 ||
+                        kotlin.math.abs(prev.bottom - normalizedBounds.bottom) > 4
                     if (changed) {
                         activeBounds = Rect(normalizedBounds)
                         mainHandler.post { updatePartialLayout(normalizedBounds) }
@@ -147,7 +159,7 @@ class FeedCurtainOverlayController(private val context: Context) {
     }
 
     private fun buildSignature(spec: ShowSpec): String =
-        "${spec.appKey}|${spec.mode.name}|${spec.requireBreathing}|${spec.titleText}|${spec.secondaryButtonText}"
+        "${spec.appKey}|${spec.mode.name}|${spec.requireBreathing}|${spec.theme.canvasColor}|${spec.theme.primaryBtnBgColor}|${spec.titleText}|${spec.secondaryButtonText}"
 
     private fun attachCurtainView(
         spec: ShowSpec,
@@ -156,41 +168,27 @@ class FeedCurtainOverlayController(private val context: Context) {
         myGen: Long,
     ) {
         val isPartial = spec.mode == CurtainMode.PARTIAL_FEED && bounds != null
-        val bgHex = if (isPartial) "#0B101D" else "#070B16"
-        val isCompactPartial = isPartial && bounds != null && bounds.height() < dp(470)
+        val isCompactPartial = isPartial && bounds.height() < dp(470)
+        val theme = spec.theme
 
+        // 100% 实色不透明，直接使用宿主 App 原生底色，无边框补丁感
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            // 100% 实色不透明，彻底杜绝封面图与标题透出
-            setBackgroundColor(Color.parseColor(bgHex))
+            setBackgroundColor(theme.canvasColor)
             setPadding(
-                dp(26),
-                dp(if (isCompactPartial) 18 else 32),
-                dp(26),
-                dp(if (isCompactPartial) 18 else 32),
+                dp(32),
+                dp(if (isCompactPartial) 20 else 36),
+                dp(32),
+                dp(if (isCompactPartial) 20 else 36),
             )
             isClickable = true
             isFocusable = false
         }
 
-        val card = LinearLayout(context).apply {
+        val contentColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(if (spec.requireBreathing) "#0F172A" else "#101829"))
-                cornerRadius = dp(22).toFloat()
-                setStroke(
-                    dp(1),
-                    Color.parseColor(if (spec.requireBreathing) "#38BDF8" else "#334155"),
-                )
-            }
-            setPadding(
-                dp(22),
-                dp(if (isCompactPartial) 18 else 26),
-                dp(22),
-                dp(if (isCompactPartial) 18 else 24),
-            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -199,70 +197,82 @@ class FeedCurtainOverlayController(private val context: Context) {
 
         val badgeView = TextView(context).apply {
             text = spec.badgeText
-            setTextColor(
-                Color.parseColor(if (spec.requireBreathing) "#7DD3FC" else "#FCD34D"),
-            )
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(theme.badgeTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            background = roundedColorDrawable(theme.badgeBgColor, dp(999).toFloat())
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
 
         val titleView = TextView(context).apply {
             text = spec.titleText
-            setTextColor(Color.parseColor("#F4EFE6"))
+            setTextColor(theme.titleColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompactPartial) 18f else 20f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(6))
+            setPadding(0, dp(14), 0, dp(8))
         }
 
         val subView = TextView(context).apply {
             text = spec.subtitleText
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(theme.subtitleColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
             setLineSpacing(dp(3).toFloat(), 1f)
         }
 
-        card.addView(badgeView)
-        card.addView(titleView)
-        card.addView(subView)
+        contentColumn.addView(badgeView)
+        contentColumn.addView(titleView)
+        contentColumn.addView(subView)
 
         var ringView: CurtainBreathingRingView? = null
         var countdownView: TextView? = null
 
         if (spec.requireBreathing) {
-            val ringSize = dp(if (isCompactPartial) 128 else if (isPartial) 152 else 184)
-            ringView = CurtainBreathingRingView(context).apply {
+            val ringSize = dp(if (isCompactPartial) 130 else if (isPartial) 156 else 184)
+            ringView = CurtainBreathingRingView(
+                context = context,
+                strokeColor = theme.ringStrokeColor,
+                haloColor = theme.ringHaloColor,
+            ).apply {
                 layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
-                    topMargin = dp(if (isCompactPartial) 14 else 22)
+                    topMargin = dp(if (isCompactPartial) 16 else 24)
                     bottomMargin = dp(if (isCompactPartial) 10 else 14)
                 }
             }
             countdownView = TextView(context).apply {
                 text = "深吸气 · 10s"
-                setTextColor(Color.parseColor("#E0F2FE"))
+                setTextColor(theme.countdownTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             }
-            card.addView(ringView)
-            card.addView(countdownView)
+            contentColumn.addView(ringView)
+            contentColumn.addView(countdownView)
         }
+
+        val btnMaxWidth = dp(280)
 
         val primaryBtn = Button(context).apply {
             text = spec.primaryButtonText
             isAllCaps = false
-            setTextColor(Color.parseColor("#070B16"))
+            stateListAnimator = null
+            elevation = 0f
+            setTextColor(theme.primaryBtnTextColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
-            background = roundedDrawable("#38BDF8", dp(14).toFloat())
+            background = roundedColorDrawable(theme.primaryBtnBgColor, dp(22).toFloat())
             setPadding(dp(20), dp(12), dp(20), dp(12))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                btnMaxWidth,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(if (isCompactPartial) 16 else 24)
+                topMargin = dp(if (isCompactPartial) 20 else 28)
             }
             setOnClickListener {
                 dismiss()
@@ -273,14 +283,20 @@ class FeedCurtainOverlayController(private val context: Context) {
         val secondaryBtn = Button(context).apply {
             text = if (spec.requireBreathing) "${spec.secondaryButtonText} (10s)" else spec.secondaryButtonText
             isAllCaps = false
+            stateListAnimator = null
+            elevation = 0f
             isEnabled = !spec.requireBreathing
             alpha = if (spec.requireBreathing) 0.45f else 1.0f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            background = roundedDrawable("#1E293B", dp(14).toFloat(), "#334155")
+            setTextColor(theme.secondaryBtnTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            background = roundedColorDrawable(
+                theme.secondaryBtnBgColor,
+                dp(22).toFloat(),
+                theme.secondaryBtnStrokeColor,
+            )
             setPadding(dp(18), dp(11), dp(18), dp(11))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                btnMaxWidth,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 topMargin = dp(10)
@@ -291,25 +307,25 @@ class FeedCurtainOverlayController(private val context: Context) {
             }
         }
 
-        card.addView(primaryBtn)
-        card.addView(secondaryBtn)
+        contentColumn.addView(primaryBtn)
+        contentColumn.addView(secondaryBtn)
 
         if (!spec.tertiaryButtonText.isNullOrBlank() && spec.onTertiaryAction != null) {
             val tertiaryView = TextView(context).apply {
                 text = spec.tertiaryButtonText
-                setTextColor(Color.parseColor("#7DD3FC"))
+                setTextColor(theme.tertiaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(12), dp(12), dp(4))
+                setPadding(dp(12), dp(14), dp(12), dp(4))
                 setOnClickListener {
                     dismiss()
                     spec.onTertiaryAction.invoke()
                 }
             }
-            card.addView(tertiaryView)
+            contentColumn.addView(tertiaryView)
         }
 
-        container.addView(card)
+        container.addView(contentColumn)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -318,7 +334,7 @@ class FeedCurtainOverlayController(private val context: Context) {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val params = if (isPartial && bounds != null) {
+        val params = if (isPartial) {
             WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 bounds.height(),
@@ -357,8 +373,7 @@ class FeedCurtainOverlayController(private val context: Context) {
 
         container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
-                if (isPartial && bounds != null) {
-                    // 自校准部分 ROM（如 HarmonyOS / MIUI）可能对 y 叠加的状态栏偏移，确保像素级精准贴合推荐区
+                if (isPartial) {
                     v.post {
                         calibratePartialPosition(v, bounds.top)
                     }
@@ -457,7 +472,7 @@ class FeedCurtainOverlayController(private val context: Context) {
         val loc = IntArray(2)
         view.getLocationOnScreen(loc)
         val deltaY = loc[1] - desiredTopY
-        if (kotlin.math.abs(deltaY) in 4..260) {
+        if (kotlin.math.abs(deltaY) in 1..260) {
             params.y = (params.y - deltaY).coerceAtLeast(0)
             try {
                 windowManager.updateViewLayout(view, params)
@@ -554,20 +569,24 @@ class FeedCurtainOverlayController(private val context: Context) {
             context.resources.displayMetrics,
         ).toInt()
 
-    private fun roundedDrawable(
-        fillHex: String,
+    private fun roundedColorDrawable(
+        fillColor: Int,
         radius: Float,
-        strokeHex: String? = null,
+        strokeColor: Int? = null,
     ): GradientDrawable =
         GradientDrawable().apply {
-            setColor(Color.parseColor(fillHex))
+            setColor(fillColor)
             cornerRadius = radius
-            if (strokeHex != null) {
-                setStroke(dp(1), Color.parseColor(strokeHex))
+            if (strokeColor != null && Color.alpha(strokeColor) > 0) {
+                setStroke(dp(1), strokeColor)
             }
         }
 
-    private class CurtainBreathingRingView(context: Context) : View(context) {
+    private class CurtainBreathingRingView(
+        context: Context,
+        strokeColor: Int,
+        haloColor: Int,
+    ) : View(context) {
         var breathScale: Float = 0.7f
             set(value) {
                 field = value
@@ -575,11 +594,11 @@ class FeedCurtainOverlayController(private val context: Context) {
             }
 
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#3338BDF8")
+            color = haloColor
             style = Paint.Style.FILL
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#38BDF8")
+            color = strokeColor
             style = Paint.Style.STROKE
             strokeWidth = 6f
         }

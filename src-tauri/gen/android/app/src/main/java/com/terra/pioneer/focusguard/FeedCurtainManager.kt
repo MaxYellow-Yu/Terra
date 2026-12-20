@@ -3,6 +3,8 @@ package com.terra.pioneer.focusguard
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -33,6 +35,7 @@ object FeedCurtainManager {
     private const val KEY_BLOCK_WECHAT = "fc_block_wechat_channels"
     private const val KEY_PASS_MINUTES = "fc_pass_minutes"
     private const val KEY_WECHAT_PASS_MINUTES = "fc_wechat_pass_minutes"
+    private const val KEY_SAMPLED_BG_PREFIX = "fc_sampled_bg_"
 
     // 彻底离开目标 App 超过 60 秒后，重置“到期需 10 秒呼吸”标记，下一次新打开展示常规帷幕
     private const val BREATHING_RESET_AWAY_MS = 60_000L
@@ -59,7 +62,14 @@ object FeedCurtainManager {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val passStates = ConcurrentHashMap<String, AppPassState>()
+    private val sampledBgColors = ConcurrentHashMap<String, Int>()
     private val controllerLock = Any()
+
+    @Volatile
+    private var lastRenderedResult: FeedCurtainDetector.DetectionResult? = null
+
+    @Volatile
+    private var lastRenderedRequireBreathing: Boolean = false
 
     @Volatile
     private var overlayController: FeedCurtainOverlayController? = null
@@ -334,18 +344,162 @@ object FeedCurtainManager {
         showCurtainForResult(appCtx, result, requireBreathing = needBreathing)
     }
 
+    fun onSampledAppBackgroundColor(context: Context, appKey: String, sampledColor: Int) {
+        val opaqueColor = Color.rgb(Color.red(sampledColor), Color.green(sampledColor), Color.blue(sampledColor))
+        val prev = getCachedSampledBgColor(context, appKey)
+        if (prev != null && colorDistance(prev, opaqueColor) <= 6) {
+            return
+        }
+        sampledBgColors[appKey] = opaqueColor
+        prefs(context).edit().putInt(KEY_SAMPLED_BG_PREFIX + appKey, opaqueColor).apply()
+        Log.i(TAG, "Updated sampled native bg for $appKey -> #${Integer.toHexString(opaqueColor and 0xFFFFFF)}")
+
+        val activeResult = lastRenderedResult
+        if (overlayController?.isShowing == true &&
+            activeResult != null &&
+            activeResult.appKey == appKey
+        ) {
+            showCurtainForResult(context.applicationContext, activeResult, lastRenderedRequireBreathing)
+        }
+    }
+
+    private fun getCachedSampledBgColor(context: Context, appKey: String): Int? {
+        sampledBgColors[appKey]?.let { return it }
+        val key = KEY_SAMPLED_BG_PREFIX + appKey
+        val p = prefs(context)
+        if (!p.contains(key)) return null
+        return p.getInt(key, 0).also { sampledBgColors[appKey] = it }
+    }
+
+    private fun colorDistance(c1: Int, c2: Int): Int {
+        return kotlin.math.abs(Color.red(c1) - Color.red(c2)) +
+            kotlin.math.abs(Color.green(c1) - Color.green(c2)) +
+            kotlin.math.abs(Color.blue(c1) - Color.blue(c2))
+    }
+
+    private fun isLightColor(color: Int): Boolean {
+        val luma = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)
+        return luma >= 140.0
+    }
+
+    private fun adjustBrightness(color: Int, delta: Int): Int {
+        val r = (Color.red(color) + delta).coerceIn(0, 255)
+        val g = (Color.green(color) + delta).coerceIn(0, 255)
+        val b = (Color.blue(color) + delta).coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun isSystemNightMode(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return uiMode == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun resolveNativeTheme(
+        context: Context,
+        appKey: String,
+        surface: FeedCurtainDetector.SurfaceType,
+    ): FeedCurtainOverlayController.CurtainTheme {
+        val isFullscreenVideo = surface == FeedCurtainDetector.SurfaceType.SHORT_VIDEO ||
+            surface == FeedCurtainDetector.SurfaceType.WECHAT_CHANNELS
+
+        // 决定原生底色：全屏短视频/视频号天然为深色播放器；首页局部帷幕优先使用实时像素采样色，无缝融合顶底栏！
+        val canvasColor = if (isFullscreenVideo) {
+            when (appKey) {
+                FeedCurtainDetector.APP_KEY_WECHAT_CHANNELS -> Color.parseColor("#111111")
+                FeedCurtainDetector.APP_KEY_XHS -> Color.parseColor("#141318")
+                else -> Color.parseColor("#121316")
+            }
+        } else {
+            val sampled = getCachedSampledBgColor(context, appKey)
+            if (sampled != null) {
+                sampled
+            } else {
+                val night = isSystemNightMode(context)
+                when (appKey) {
+                    FeedCurtainDetector.APP_KEY_BILI ->
+                        if (night) Color.parseColor("#17181A") else Color.parseColor("#FFFFFF")
+                    FeedCurtainDetector.APP_KEY_XHS ->
+                        if (night) Color.parseColor("#19181E") else Color.parseColor("#FFFFFF")
+                    else ->
+                        if (night) Color.parseColor("#111111") else Color.parseColor("#FFFFFF")
+                }
+            }
+        }
+
+        val accentColor = when (appKey) {
+            FeedCurtainDetector.APP_KEY_BILI -> Color.parseColor("#FB7299")
+            FeedCurtainDetector.APP_KEY_XHS -> Color.parseColor("#FF2442")
+            FeedCurtainDetector.APP_KEY_WECHAT_CHANNELS -> Color.parseColor("#07C160")
+            else -> Color.parseColor("#38BDF8")
+        }
+
+        val light = isLightColor(canvasColor)
+        return if (light) {
+            // 浅色原生融合主题（例如 B站白底 / 小红书浅色底）
+            val subtleSurface = if (canvasColor == Color.WHITE) {
+                Color.parseColor("#F1F2F4")
+            } else {
+                adjustBrightness(canvasColor, -14)
+            }
+            FeedCurtainOverlayController.CurtainTheme(
+                canvasColor = canvasColor,
+                badgeBgColor = withAlpha(accentColor, 26),
+                badgeTextColor = accentColor,
+                titleColor = Color.parseColor("#18191C"),
+                subtitleColor = Color.parseColor("#61666D"),
+                primaryBtnBgColor = accentColor,
+                primaryBtnTextColor = Color.WHITE,
+                secondaryBtnBgColor = subtleSurface,
+                secondaryBtnTextColor = Color.parseColor("#4E535B"),
+                secondaryBtnStrokeColor = Color.TRANSPARENT,
+                tertiaryTextColor = Color.parseColor("#61666D"),
+                ringStrokeColor = accentColor,
+                ringHaloColor = withAlpha(accentColor, 38),
+                countdownTextColor = Color.parseColor("#18191C"),
+            )
+        } else {
+            // 深色原生融合主题（例如 小红书 #19181E 深炭黑 / B站深色 / 微信视频号纯黑）
+            val liftedSurface = adjustBrightness(canvasColor, 18)
+            FeedCurtainOverlayController.CurtainTheme(
+                canvasColor = canvasColor,
+                badgeBgColor = liftedSurface,
+                badgeTextColor = accentColor,
+                titleColor = Color.parseColor("#F2F2F5"),
+                subtitleColor = Color.parseColor("#8E8E98"),
+                primaryBtnBgColor = accentColor,
+                primaryBtnTextColor = Color.WHITE,
+                secondaryBtnBgColor = liftedSurface,
+                secondaryBtnTextColor = Color.parseColor("#CFCFD6"),
+                secondaryBtnStrokeColor = Color.TRANSPARENT,
+                tertiaryTextColor = Color.parseColor("#9A9AA4"),
+                ringStrokeColor = accentColor,
+                ringHaloColor = withAlpha(accentColor, 46),
+                countdownTextColor = Color.parseColor("#F2F2F5"),
+            )
+        }
+    }
+
     /** 供设置页面预览到期后的 10 秒呼吸帷幕效果 */
     fun previewExpiredBreathingCurtain(context: Context): Boolean {
         val appCtx = context.applicationContext
         if (!hasOverlayPermission(appCtx)) return false
         val cfg = getConfig(appCtx)
         val controller = getOrCreateController(appCtx)
+        val theme = resolveNativeTheme(
+            appCtx,
+            FeedCurtainDetector.APP_KEY_BILI,
+            FeedCurtainDetector.SurfaceType.SHORT_VIDEO,
+        )
         controller.showOrUpdate(
             FeedCurtainOverlayController.ShowSpec(
                 appKey = "preview",
                 mode = FeedCurtainOverlayController.CurtainMode.FULLSCREEN_SHORT_VIDEO,
                 bounds = null,
-                badgeText = "✦ 放行时间已到 · 10 秒呼吸缓冲",
+                theme = theme,
+                badgeText = "放行时间已到 · 10 秒呼吸缓冲",
                 titleText = "本次 ${cfg.passDurationMinutes} 分钟放行已结束",
                 subtitleText = "这是防推荐流帷幕到期后的真实拦截效果 · 先深呼吸 10 秒再决定下一步",
                 primaryButtonText = "收工 · 返回拓荒",
@@ -367,6 +521,10 @@ object FeedCurtainManager {
         val cfg = getConfig(context)
         val controller = getOrCreateController(context)
         val appKey = result.appKey
+        lastRenderedResult = result
+        lastRenderedRequireBreathing = requireBreathing
+
+        val theme = resolveNativeTheme(context, appKey, result.surface)
         val passMins = if (appKey == FeedCurtainDetector.APP_KEY_WECHAT_CHANNELS) {
             cfg.weChatPassMinutes
         } else {
@@ -379,10 +537,11 @@ object FeedCurtainManager {
                     appKey = appKey,
                     mode = FeedCurtainOverlayController.CurtainMode.FULLSCREEN_WECHAT_CHANNELS,
                     bounds = null,
+                    theme = theme,
                     badgeText = if (requireBreathing) {
-                        "✦ 视频号临时放行已到 · 10 秒呼吸缓冲"
+                        "视频号临时放行已到 · 10 秒呼吸缓冲"
                     } else {
-                        "✦ 微信视频号帷幕 · TERRA"
+                        "微信视频号已隔绝 · TERRA"
                     },
                     titleText = if (requireBreathing) {
                         "临时查看的 ${passMins} 分钟已结束"
@@ -392,7 +551,7 @@ object FeedCurtainManager {
                     subtitleText = if (requireBreathing) {
                         "先跟着光环深呼吸 10 秒，再决定返回微信聊天或继续查看"
                     } else {
-                        "微信聊天、朋友圈与支付不受任何影响 · 视频号信息流已自动隔绝"
+                        "微信聊天、朋友圈与支付不受任何影响"
                     },
                     primaryButtonText = "返回微信聊天",
                     secondaryButtonText = if (requireBreathing) {
@@ -424,10 +583,11 @@ object FeedCurtainManager {
                     appKey = appKey,
                     mode = FeedCurtainOverlayController.CurtainMode.FULLSCREEN_SHORT_VIDEO,
                     bounds = null,
+                    theme = theme,
                     badgeText = if (requireBreathing) {
-                        "✦ 放行时间已到 · 10 秒呼吸缓冲"
+                        "放行时间已到 · 10 秒呼吸缓冲"
                     } else {
-                        "✦ 竖屏短视频帷幕 · TERRA"
+                        "竖屏短视频已隔绝 · TERRA"
                     },
                     titleText = if (requireBreathing) {
                         "本次 ${passMins} 分钟放行已结束"
@@ -437,7 +597,7 @@ object FeedCurtainManager {
                     subtitleText = if (requireBreathing) {
                         "已自动暂停播放 · 跟着光环深呼吸 10 秒，清醒决定下一步"
                     } else {
-                        "无限下滑短视频流已暂停 · 你可以退出去搜索想看的内容，或有意识地逛一会儿"
+                        "无限下滑短视频流已暂停 · 可退出去搜索想看的内容"
                     },
                     primaryButtonText = "收工退出（返回上一页）",
                     secondaryButtonText = if (requireBreathing) {
@@ -465,26 +625,26 @@ object FeedCurtainManager {
             }
 
             else -> {
-                // HOME_FEED: 100% 不透明局部帷幕，精准只遮中间推荐流，顶部搜索/Tab 与底部导航栏完全可点
                 val isXhs = appKey == FeedCurtainDetector.APP_KEY_XHS
                 val navHint = if (isXhs) {
-                    "顶部搜索栏、「关注」与底部「消息 / 我」均可正常点击"
+                    "顶部搜索栏、「关注」与底部「消息 / 我」均可正常使用"
                 } else {
-                    "顶部搜索栏与底部「动态 / 我的」均可正常点击"
+                    "顶部搜索栏与底部「关注 / 我的」均可正常使用"
                 }
                 FeedCurtainOverlayController.ShowSpec(
                     appKey = appKey,
                     mode = FeedCurtainOverlayController.CurtainMode.PARTIAL_FEED,
                     bounds = result.bounds,
+                    theme = theme,
                     badgeText = if (requireBreathing) {
-                        "✦ 放行时间已到 · 10 秒呼吸缓冲"
+                        "放行时间已到 · 10 秒呼吸缓冲"
                     } else {
-                        "✦ 推荐流帷幕 · TERRA"
+                        "纯净无推荐模式 · TERRA"
                     },
                     titleText = if (requireBreathing) {
                         "本次 ${passMins} 分钟放行已结束"
                     } else {
-                        "${result.surfaceLabel.ifBlank { "首页推荐" }}已遮蔽"
+                        "${result.surfaceLabel.ifBlank { "首页推荐" }}已隐藏"
                     },
                     subtitleText = if (requireBreathing) {
                         "跟着光环深呼吸 10 秒 · $navHint"

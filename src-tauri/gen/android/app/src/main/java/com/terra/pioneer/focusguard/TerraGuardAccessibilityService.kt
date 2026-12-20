@@ -7,15 +7,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.util.TypedValue
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 《拓荒 / Terra》极速无障碍防干扰与防推荐流帷幕服务：
@@ -32,6 +37,7 @@ class TerraGuardAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "TerraGuardA11y"
         private const val CONTENT_EVAL_THROTTLE_MS = 140L
+        private const val COLOR_SAMPLE_COOLDOWN_MS = 4_000L
 
         @Volatile
         private var serviceRef: WeakReference<TerraGuardAccessibilityService>? = null
@@ -92,7 +98,11 @@ class TerraGuardAccessibilityService : AccessibilityService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lastColorSampleMs = ConcurrentHashMap<String, Long>()
     private var lastEvalScheduledElapsedMs: Long = 0L
+
+    @Volatile
+    private var isColorSampleInFlight: Boolean = false
 
     @Volatile
     private var trackedPackage: String = ""
@@ -306,8 +316,100 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         try {
             val result = FeedCurtainDetector.inspect(applicationContext, pkg, trackedActivityClass, root)
             FeedCurtainManager.onDetectionResult(applicationContext, result)
+            if (result.surface == FeedCurtainDetector.SurfaceType.HOME_FEED && result.bounds != null) {
+                sampleAppHeaderColorIfNeeded(result.appKey, result.bounds.top)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "evaluateCurrentFeedSurface error for $pkg", t)
+        }
+    }
+
+    /**
+     * 轻量实时采样宿主 App 顶栏背景色（Android 11+ takeScreenshot）：
+     * 仅读取顶栏分割线上方约 4dp 处的 7 个水平采样点的中位数 RGB，
+     * 避开文字、红点与图标，使推荐流帷幕与宿主 App 浅色/深色主题 100% 无缝融为一体。
+     */
+    private fun sampleAppHeaderColorIfNeeded(appKey: String, headerBottomY: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (headerBottomY <= 20) return
+        val now = SystemClock.elapsedRealtime()
+        val last = lastColorSampleMs[appKey] ?: 0L
+        if (isColorSampleInFlight || (now - last) < COLOR_SAMPLE_COOLDOWN_MS) return
+
+        isColorSampleInFlight = true
+        lastColorSampleMs[appKey] = now
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        var hwBmp: Bitmap? = null
+                        var swBmp: Bitmap? = null
+                        val hb = screenshot.hardwareBuffer
+                        try {
+                            hwBmp = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace) ?: return
+                            swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return
+                            val w = swBmp.width
+                            val h = swBmp.height
+                            if (w < 32 || h < 64) return
+
+                            val padPx = TypedValue.applyDimension(
+                                TypedValue.COMPLEX_UNIT_DIP,
+                                4f,
+                                resources.displayMetrics,
+                            ).toInt().coerceAtLeast(6)
+                            val sampleY = (headerBottomY - padPx).coerceIn(8, h - 8)
+                            val xFracs = floatArrayOf(0.03f, 0.08f, 0.16f, 0.50f, 0.84f, 0.92f, 0.97f)
+                            val reds = IntArray(xFracs.size)
+                            val greens = IntArray(xFracs.size)
+                            val blues = IntArray(xFracs.size)
+                            for (i in xFracs.indices) {
+                                val sx = (w * xFracs[i]).toInt().coerceIn(2, w - 3)
+                                val px = swBmp.getPixel(sx, sampleY)
+                                reds[i] = Color.red(px)
+                                greens[i] = Color.green(px)
+                                blues[i] = Color.blue(px)
+                            }
+                            reds.sort()
+                            greens.sort()
+                            blues.sort()
+                            val mid = xFracs.size / 2
+                            val sampled = Color.rgb(reds[mid], greens[mid], blues[mid])
+                            FeedCurtainManager.onSampledAppBackgroundColor(
+                                applicationContext,
+                                appKey,
+                                sampled,
+                            )
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "sampleAppHeaderColor parse error", t)
+                        } finally {
+                            try {
+                                swBmp?.recycle()
+                            } catch (_: Throwable) {
+                            }
+                            try {
+                                hwBmp?.recycle()
+                            } catch (_: Throwable) {
+                            }
+                            try {
+                                hb.close()
+                            } catch (_: Throwable) {
+                            }
+                            isColorSampleInFlight = false
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        isColorSampleInFlight = false
+                        Log.d(TAG, "takeScreenshot unavailable (code=$errorCode), using fallback theme")
+                    }
+                },
+            )
+        } catch (t: Throwable) {
+            isColorSampleInFlight = false
+            Log.w(TAG, "sampleAppHeaderColor invoke error", t)
         }
     }
 

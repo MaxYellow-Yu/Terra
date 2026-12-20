@@ -10,14 +10,13 @@ import java.util.ArrayDeque
 import java.util.Locale
 
 /**
- * 《拓荒 / Terra》精准推荐流页面与坐标识别引擎（仅对小红书 / B站 / 微信视频号生效）：
+ * 《拓荒 / Terra》精准推荐流页面与像素级边界识别引擎（仅对小红书 / B站 / 微信视频号生效）：
  *
  * - 微信视频号（com.tencent.mm）：0ms 仅凭 Activity 类名识别 `.plugin.finder.` 组件，
  *   绝不遍历微信聊天/支付/朋友圈节点树；
- * - 哔哩哔哩（tv.danmaku.bili）：精准区分「首页-推荐/热门/直播」（局部坐标帷幕）、
- *   「Story 竖屏短视频流」（全屏帷幕）与「动态/搜索/我的/普通长视频」（安全放行）；
- * - 小红书（com.xingin.xhs）：精准区分「首页-发现/附近」与「视频/热门底栏」（局部坐标帷幕）、
- *   「全屏短视频下滑流」（全屏帷幕）与「关注/搜索/消息/我/单篇图文笔记」（安全放行）。
+ * - 哔哩哔哩（tv.danmaku.bili）：向上追溯真实顶栏 Tab 条与底栏导航容器边界，
+ *   彻底免疫“13 跳过”开屏/横幅广告与悬浮“回到顶部”按钮干扰，0 像素漏缝；
+ * - 小红书（com.xingin.xhs）：向上追溯真实顶栏与底栏容器分割线，消除上下漏缝。
  */
 object FeedCurtainDetector {
 
@@ -46,7 +45,7 @@ object FeedCurtainDetector {
         val debugReason: String = "",
     )
 
-    private const val MAX_TRAVERSE_NODES = 340
+    private const val MAX_TRAVERSE_NODES = 380
 
     fun isTargetPackage(pkg: String): Boolean =
         pkg == PKG_XHS || pkg == PKG_BILI || pkg == PKG_WECHAT
@@ -104,7 +103,7 @@ object FeedCurtainDetector {
         }
     }
 
-    // ==================== 2. 哔哩哔哩（首页局部精准裁剪 + Story 竖屏全屏拦截） ====================
+    // ==================== 2. 哔哩哔哩（精确容器边界，免疫“跳过/回到顶部”） ====================
 
     private fun inspectBilibili(
         context: Context,
@@ -113,7 +112,6 @@ object FeedCurtainDetector {
     ): DetectionResult {
         val lowerCls = activityClassName.lowercase(Locale.US)
 
-        // 明确安全的子页面（搜索、动态详情、收藏、历史、个人空间、消息、设置等）
         if (lowerCls.contains("search") ||
             lowerCls.contains("login") ||
             lowerCls.contains("setting") ||
@@ -134,7 +132,6 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili safe activity")
         }
 
-        // 明确的竖屏短视频下滑流 Activity（Story 模式 / 竖屏短视频）
         if (lowerCls.contains("story") ||
             lowerCls.contains("shortvideo") ||
             lowerCls.contains("verticalvideo") ||
@@ -161,7 +158,6 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili input focused")
         }
 
-        // 视频播放详情页：区分「普通长视频（2A 放行）」与「内嵌竖屏 Story 流（全屏遮蔽）」
         val isPlayerActivity = lowerCls.contains("videodetail") ||
             lowerCls.contains("unitedbizdetails") ||
             lowerCls.contains("playeractivity") ||
@@ -190,12 +186,11 @@ object FeedCurtainDetector {
             }
         }
 
-        // 首页底部导航栏检测（必须明确看到底栏且「首页」选中，否则绝不误遮）
+        // 严格只采信贴近屏幕底部的真实底栏 Tab（bounds.bottom >= 0.91*screenH），彻底过滤悬浮的“回到顶部”按钮！
         val bottomTabs = snapshot.bottomItems.filter { item ->
-            item.label in BILI_BOTTOM_LABELS
+            item.label in BILI_BOTTOM_LABELS && item.bounds.bottom >= (screenH * 0.91f).toInt()
         }
         if (bottomTabs.size < 2) {
-            // 如果没有底栏但检测到全屏竖屏 Story 特征，仍按竖屏短视频拦截
             if (snapshot.hasStoryResourceId && snapshot.hasFullscreenVerticalPager) {
                 return DetectionResult(
                     appKey = APP_KEY_BILI,
@@ -208,19 +203,22 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili no bottom nav")
         }
 
-        val nonHomeSelected = bottomTabs.any { it.label != "首页" && it.selected }
+        val nonHomeSelected = bottomTabs.any { it.label !in BILI_BOTTOM_HOME_LABELS && it.selected }
         if (nonHomeSelected) {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili non-home bottom tab")
         }
-        val homeTab = bottomTabs.firstOrNull { it.label == "首页" }
+        val homeTab = bottomTabs.firstOrNull { it.label in BILI_BOTTOM_HOME_LABELS }
         val isHomeSelected = homeTab?.selected == true ||
             (homeTab != null && bottomTabs.none { it.selected } && lowerCls.contains("main"))
         if (!isHomeSelected) {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili home not selected")
         }
 
-        // 首页顶部 Tab 检测（推荐 / 热门 / 直播 为推荐流；追番 / 动画 / 影视 / 关注 等为安全区）
-        val topTabs = snapshot.topItems.filter { it.label in BILI_TOP_FEED_LABELS || it.label in BILI_TOP_SAFE_LABELS }
+        // 顶部 Tab 行严格限定在屏幕上方 20% 内（绝不把下方“13 跳过”广告条算进顶栏！）
+        val topTabs = snapshot.topItems.filter {
+            it.bounds.top < (screenH * 0.18f).toInt() &&
+                (it.label in BILI_TOP_FEED_LABELS || it.label in BILI_TOP_SAFE_LABELS)
+        }
         val selectedRecTab = topTabs.firstOrNull { it.label in BILI_TOP_FEED_LABELS && it.selected }
         val selectedSafeTab = topTabs.firstOrNull { it.label in BILI_TOP_SAFE_LABELS && it.selected }
 
@@ -230,21 +228,23 @@ object FeedCurtainDetector {
 
         val hasAnyRecTabVisible = topTabs.any { it.label in BILI_TOP_FEED_LABELS }
         val shouldShieldFeed = selectedRecTab != null ||
-            (hasAnyRecTabVisible && selectedSafeTab == null && snapshot.mainFeedBounds != null)
+            (hasAnyRecTabVisible && selectedSafeTab == null)
 
         if (!shouldShieldFeed) {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili no rec tab active")
         }
 
-        val bottomBarTop = bottomTabs.minOf { it.bounds.top }
-        val topHeaderBottom = computeBiliHeaderBottom(snapshot, topTabs, screenH)
-        val bounds = computeSafePartialBounds(
+        // 直接使用顶栏 Tab 容器真实下沿 & 底栏导航容器真实上沿，完全不受“跳过”广告条和“回到顶部”浮窗影响！
+        val topHeaderBottom = computeBiliTopTabBarBottom(context, topTabs, screenW, screenH)
+        val bottomBarTop = computeBottomNavContainerTop(context, bottomTabs, screenW, screenH)
+        val bounds = computeFlushPartialBounds(
             context = context,
             screenW = screenW,
             screenH = screenH,
-            topHeaderBottom = topHeaderBottom,
-            bottomBarTop = bottomBarTop,
-            feedContainerBounds = snapshot.mainFeedBounds,
+            topEdgeY = topHeaderBottom,
+            bottomEdgeY = bottomBarTop,
+            minTopRatio = 0.12f,
+            maxTopRatio = 0.21f,
         )
 
         val tabName = selectedRecTab?.label ?: "推荐"
@@ -254,11 +254,11 @@ object FeedCurtainDetector {
             bounds = bounds,
             pauseAudio = false,
             surfaceLabel = "B站首页 · $tabName",
-            debugReason = "Bili home feed ($tabName) bounds=$bounds",
+            debugReason = "Bili home ($tabName) bounds=$bounds",
         )
     }
 
-    // ==================== 3. 小红书（首页发现局部裁剪 + 视频底栏/全屏视频流拦截） ====================
+    // ==================== 3. 小红书（精确容器分割线，消除上下漏缝） ====================
 
     private fun inspectXiaohongshu(
         context: Context,
@@ -267,7 +267,6 @@ object FeedCurtainDetector {
     ): DetectionResult {
         val lowerCls = activityClassName.lowercase(Locale.US)
 
-        // 明确安全的子页面（搜索、消息、聊天、个人主页、收藏、发布、设置、商城等）
         if (lowerCls.contains("search") ||
             lowerCls.contains("login") ||
             lowerCls.contains("setting") ||
@@ -290,7 +289,6 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS safe activity")
         }
 
-        // 明确的全屏短视频下滑流 Activity
         if (lowerCls.contains("videofeed") ||
             lowerCls.contains("portraitfeed") ||
             lowerCls.contains("shortvideo") ||
@@ -321,7 +319,6 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS input focused")
         }
 
-        // 笔记详情页：区分「单篇图文笔记（2A 放行）」与「全屏视频下滑流（全屏拦截）」
         val isDetailActivity = lowerCls.contains("notedetail") ||
             lowerCls.contains("matrixnote") ||
             lowerCls.contains("detailfeed") ||
@@ -348,9 +345,8 @@ object FeedCurtainDetector {
             }
         }
 
-        // 首页底部导航栏检测
         val bottomTabs = snapshot.bottomItems.filter { item ->
-            item.label in XHS_BOTTOM_LABELS
+            item.label in XHS_BOTTOM_LABELS && item.bounds.bottom >= (screenH * 0.91f).toInt()
         }
         if (bottomTabs.size < 2) {
             if (snapshot.hasVideoFeedResourceId && snapshot.hasFullscreenVerticalPager) {
@@ -365,25 +361,24 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS no bottom nav")
         }
 
-        // 消息 / 我 / 市集 / 购物底栏 -> 完全安全
         val safeBottomSelected = bottomTabs.any { it.label in XHS_BOTTOM_SAFE_LABELS && it.selected }
         if (safeBottomSelected) {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS safe bottom tab")
         }
 
-        val bottomBarTop = bottomTabs.minOf { it.bounds.top }
+        val bottomBarTop = computeBottomNavContainerTop(context, bottomTabs, screenW, screenH)
 
-        // 小红书底栏「热门 / 视频」Tab（自带全屏短视频流）-> 局部遮盖顶底之间 + 暂停音频，底栏仍可随时切回「我/消息」
         val videoBottomTab = bottomTabs.firstOrNull { (it.label == "热门" || it.label == "视频") && it.selected }
         if (videoBottomTab != null) {
-            val topSafeY = (getStatusBarHeightApprox(context) + dp(context, 48))
-            val bounds = computeSafePartialBounds(
+            val topSafeY = getStatusBarHeightApprox(context) + dp(context, 44)
+            val bounds = computeFlushPartialBounds(
                 context = context,
                 screenW = screenW,
                 screenH = screenH,
-                topHeaderBottom = topSafeY,
-                bottomBarTop = bottomBarTop,
-                feedContainerBounds = null,
+                topEdgeY = topSafeY,
+                bottomEdgeY = bottomBarTop,
+                minTopRatio = 0.08f,
+                maxTopRatio = 0.16f,
             )
             return DetectionResult(
                 appKey = APP_KEY_XHS,
@@ -402,9 +397,8 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS home not selected")
         }
 
-        // 首页顶部主 Tab（关注 / 发现 / 附近 / 同城）
         val topPrimaryTabs = snapshot.topItems.filter {
-            it.bounds.top < screenH * 0.17f &&
+            it.bounds.top < (screenH * 0.14f).toInt() &&
                 (it.label == "关注" || it.label == "发现" || it.label == "附近" || it.label == "同城" || it.label == "探索")
         }
         val followTab = topPrimaryTabs.firstOrNull { it.label == "关注" }
@@ -426,15 +420,16 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS discover tab not active")
         }
 
-        // 只保留主顶部栏（≡ / 关注 / 发现 / 附近 / 🔍搜索按钮）完全外露，将下方推荐频道条和双列瀑布流彻底遮蔽
-        val primaryRowBottom = computeXhsPrimaryHeaderBottom(context, snapshot, topPrimaryTabs, screenH)
-        val bounds = computeSafePartialBounds(
+        // 直接贴合顶栏主容器底边线（紧贴“关注/发现/同城”下方分割线，0 缝隙）
+        val primaryRowBottom = computeXhsTopHeaderBottom(context, topPrimaryTabs, screenW, screenH)
+        val bounds = computeFlushPartialBounds(
             context = context,
             screenW = screenW,
             screenH = screenH,
-            topHeaderBottom = primaryRowBottom,
-            bottomBarTop = bottomBarTop,
-            feedContainerBounds = null,
+            topEdgeY = primaryRowBottom,
+            bottomEdgeY = bottomBarTop,
+            minTopRatio = 0.08f,
+            maxTopRatio = 0.15f,
         )
 
         val tabLabel = selectedRecTab?.label ?: discoverTab?.label ?: "发现"
@@ -448,9 +443,10 @@ object FeedCurtainDetector {
         )
     }
 
-    // ==================== 辅助扫描与几何计算 ====================
+    // ==================== 辅助扫描与像素级容器几何计算 ====================
 
-    private val BILI_BOTTOM_LABELS = setOf("首页", "动态", "会员购", "我的", "消息", "发布")
+    private val BILI_BOTTOM_HOME_LABELS = setOf("首页", "回到顶部", "刷新")
+    private val BILI_BOTTOM_LABELS = setOf("首页", "回到顶部", "刷新", "关注", "动态", "会员购", "我的", "消息", "发布")
     private val BILI_TOP_FEED_LABELS = setOf("推荐", "热门", "直播", "精选")
     private val BILI_TOP_SAFE_LABELS = setOf("追番", "动画", "影视", "课堂", "关注", "新征程", "游戏", "知识")
 
@@ -461,6 +457,7 @@ object FeedCurtainDetector {
         val label: String,
         val bounds: Rect,
         val selected: Boolean,
+        val barContainerBounds: Rect?,
     )
 
     private class TreeSnapshot {
@@ -473,8 +470,6 @@ object FeedCurtainDetector {
         var hasFullscreenVerticalPager = false
         var hasTopNoteAuthorBar = false
         var rightEdgeActionCount = 0
-        var topBandWidgetMaxBottom = 0
-        var mainFeedBounds: Rect? = null
 
         val hasRightSideActionStack: Boolean
             get() = rightEdgeActionCount >= 3
@@ -534,19 +529,10 @@ object FeedCurtainDetector {
                 if (rectW > 0 && rectH > 0) {
                     val isScrollContainer = cls.contains("RecyclerView", ignoreCase = true) ||
                         cls.contains("ViewPager", ignoreCase = true)
-
-                    if (isScrollContainer && rectW >= screenW * 0.85f) {
-                        if (rectH >= screenH * 0.82f) {
-                            snapshot.hasFullscreenVerticalPager = true
-                        } else if (rectH >= screenH * 0.45f && tmpRect.top >= screenH * 0.08f) {
-                            val existing = snapshot.mainFeedBounds
-                            if (existing == null || rectH > existing.height()) {
-                                snapshot.mainFeedBounds = Rect(tmpRect)
-                            }
-                        }
+                    if (isScrollContainer && rectW >= screenW * 0.85f && rectH >= screenH * 0.82f) {
+                        snapshot.hasFullscreenVerticalPager = true
                     }
 
-                    // 检测短视频右侧竖排点赞/评论/收藏/分享按钮栏
                     if (tmpRect.left >= screenW * 0.78f &&
                         tmpRect.top >= screenH * 0.35f &&
                         tmpRect.bottom <= screenH * 0.90f &&
@@ -557,7 +543,6 @@ object FeedCurtainDetector {
                         snapshot.rightEdgeActionCount += 1
                     }
 
-                    // 检测小红书单篇图文笔记顶栏（常见包含“关注”按钮且位于顶部非发现 Tab 行）
                     if (tmpRect.top < screenH * 0.14f &&
                         rectW < screenW * 0.35f &&
                         (rawText == "关注" || rawDesc.contains("返回")) &&
@@ -566,26 +551,31 @@ object FeedCurtainDetector {
                         snapshot.hasTopNoteAuthorBar = true
                     }
 
-                    // 记录顶部小组件下沿（搜索框 / Tab 行）
-                    if (tmpRect.top >= 0 &&
-                        tmpRect.bottom <= (screenH * 0.24f).toInt() &&
-                        rectH in 16..(screenH * 0.10f).toInt() &&
-                        (node.isClickable || rawText.isNotEmpty() || rawDesc.contains("搜索"))
-                    ) {
-                        if (tmpRect.bottom > snapshot.topBandWidgetMaxBottom) {
-                            snapshot.topBandWidgetMaxBottom = tmpRect.bottom
-                        }
-                    }
-
                     val label = normalizeShortLabel(rawText, rawDesc)
                     if (label.isNotEmpty()) {
                         snapshot.allShortTexts.add(label)
                         val selected = isNodeOrAncestorSelected(node, rawDesc)
 
-                        if (tmpRect.top >= screenH * 0.80f && rectH <= screenH * 0.16f) {
-                            snapshot.bottomItems.add(TabItem(label, Rect(tmpRect), selected))
-                        } else if (tmpRect.top >= 0 && tmpRect.bottom <= screenH * 0.27f && rectH <= screenH * 0.14f) {
-                            snapshot.topItems.add(TabItem(label, Rect(tmpRect), selected))
+                        if (tmpRect.top >= screenH * 0.82f && rectH <= screenH * 0.14f) {
+                            val containerBounds = findEnclosingBarContainer(
+                                node = node,
+                                screenW = screenW,
+                                screenH = screenH,
+                                isBottomBar = true,
+                            )
+                            snapshot.bottomItems.add(
+                                TabItem(label, Rect(tmpRect), selected, containerBounds),
+                            )
+                        } else if (tmpRect.top >= 0 && tmpRect.bottom <= screenH * 0.20f && rectH <= screenH * 0.10f) {
+                            val containerBounds = findEnclosingBarContainer(
+                                node = node,
+                                screenW = screenW,
+                                screenH = screenH,
+                                isBottomBar = false,
+                            )
+                            snapshot.topItems.add(
+                                TabItem(label, Rect(tmpRect), selected, containerBounds),
+                            )
                         }
                     }
                 }
@@ -596,11 +586,143 @@ object FeedCurtainDetector {
                     queue.add(child)
                 }
             } catch (_: Throwable) {
-                // 忽略已失效节点
             }
         }
 
         return snapshot
+    }
+
+    /**
+     * 沿着 Tab 文字节点向上回溯 1~4 层，精准定位整个顶部栏/底部导航栏的横向条状容器（宽 >= 65% 屏宽，高度合理）：
+     * 这样读到的 `top`/`bottom` 正好落在分割线像素上，彻底消除因为读到内部 TextView 而产生的上下缝隙！
+     */
+    private fun findEnclosingBarContainer(
+        node: AccessibilityNodeInfo,
+        screenW: Int,
+        screenH: Int,
+        isBottomBar: Boolean,
+    ): Rect? {
+        var cur = try {
+            node.parent
+        } catch (_: Throwable) {
+            null
+        }
+        var best: Rect? = null
+        val r = Rect()
+        var depth = 0
+        while (cur != null && depth < 5) {
+            try {
+                cur.getBoundsInScreen(r)
+                val w = r.width()
+                val h = r.height()
+                if (isBottomBar) {
+                    if (w >= (screenW * 0.85f).toInt() &&
+                        h in (screenH * 0.035f).toInt()..(screenH * 0.115f).toInt() &&
+                        r.bottom >= (screenH * 0.94f).toInt() &&
+                        r.top >= (screenH * 0.87f).toInt()
+                    ) {
+                        // 取最外层仍然符合底栏高度限制的容器（包含底栏顶部内边距与分割线）
+                        best = Rect(r)
+                    }
+                } else {
+                    if (w >= (screenW * 0.60f).toInt() &&
+                        h in (screenH * 0.025f).toInt()..(screenH * 0.12f).toInt() &&
+                        r.bottom <= (screenH * 0.19f).toInt()
+                    ) {
+                        best = Rect(r)
+                    }
+                }
+                cur = cur.parent
+            } catch (_: Throwable) {
+                break
+            }
+            depth += 1
+        }
+        return best
+    }
+
+    private fun computeBiliTopTabBarBottom(
+        context: Context,
+        topTabs: List<TabItem>,
+        screenW: Int,
+        screenH: Int,
+    ): Int {
+        // 优先取顶栏 Tab 条容器的真实下沿（正好贴合“推荐”下方粉色滑块与白色分割线，绝不包含下方“跳过”广告！）
+        val containerBottom = topTabs
+            .mapNotNull { it.barContainerBounds }
+            .filter { it.width() >= (screenW * 0.60f).toInt() && it.bottom <= (screenH * 0.185f).toInt() }
+            .maxOfOrNull { it.bottom }
+        if (containerBottom != null && containerBottom > (screenH * 0.11f).toInt()) {
+            return containerBottom
+        }
+        val tabMaxBottom = topTabs.maxOfOrNull { it.bounds.bottom } ?: (screenH * 0.14f).toInt()
+        // 回退时补足 Tab 文字下方粉色指示条与底边距（约 10dp），贴齐分割线
+        return tabMaxBottom + dp(context, 10)
+    }
+
+    private fun computeXhsTopHeaderBottom(
+        context: Context,
+        primaryTabs: List<TabItem>,
+        screenW: Int,
+        screenH: Int,
+    ): Int {
+        // 优先取小红书顶部导航栏（关注/发现/同城/搜索）容器的真实下沿，0px 紧贴顶部分割线
+        val containerBottom = primaryTabs
+            .mapNotNull { it.barContainerBounds }
+            .filter { it.width() >= (screenW * 0.70f).toInt() && it.bottom <= (screenH * 0.135f).toInt() }
+            .maxOfOrNull { it.bottom }
+        if (containerBottom != null && containerBottom > (screenH * 0.075f).toInt()) {
+            return containerBottom
+        }
+        val tabMaxBottom = primaryTabs.maxOfOrNull { it.bounds.bottom } ?: (screenH * 0.10f).toInt()
+        return tabMaxBottom + dp(context, 7)
+    }
+
+    private fun computeBottomNavContainerTop(
+        context: Context,
+        bottomTabs: List<TabItem>,
+        screenW: Int,
+        screenH: Int,
+    ): Int {
+        // 优先取整条底栏容器的真实上沿，彻底消除底栏上方漏缝
+        val containerTop = bottomTabs
+            .mapNotNull { it.barContainerBounds }
+            .filter {
+                it.width() >= (screenW * 0.85f).toInt() &&
+                    it.bottom >= (screenH * 0.94f).toInt() &&
+                    it.top >= (screenH * 0.88f).toInt()
+            }
+            .minOfOrNull { it.top }
+        if (containerTop != null) {
+            return containerTop
+        }
+        val minTabTop = bottomTabs.minOfOrNull { it.bounds.top } ?: (screenH - dp(context, 54))
+        return minTabTop - dp(context, 6)
+    }
+
+    private fun computeFlushPartialBounds(
+        context: Context,
+        screenW: Int,
+        screenH: Int,
+        topEdgeY: Int,
+        bottomEdgeY: Int,
+        minTopRatio: Float,
+        maxTopRatio: Float,
+    ): Rect {
+        val minTop = maxOf(getStatusBarHeightApprox(context) + dp(context, 40), (screenH * minTopRatio).toInt())
+        val maxTop = (screenH * maxTopRatio).toInt()
+        val minBottom = (screenH * 0.85f).toInt()
+        val maxBottom = screenH - dp(context, 42)
+
+        val clampedTop = topEdgeY.coerceIn(minTop, maxTop)
+        // +1px 紧贴底栏 1px 分割线，彻底杜绝亮白/暗色缝隙透出
+        val clampedBottom = (bottomEdgeY + 1).coerceIn(minBottom, maxBottom)
+
+        return if (clampedBottom - clampedTop >= (screenH * 0.45f).toInt()) {
+            Rect(0, clampedTop, screenW, clampedBottom)
+        } else {
+            Rect(0, minTop, screenW, maxBottom)
+        }
     }
 
     private fun normalizeShortLabel(rawText: String, rawDesc: String): String {
@@ -609,7 +731,6 @@ object FeedCurtainDetector {
             rawDesc.isNotEmpty() && rawDesc.length <= 16 -> rawDesc
             else -> return ""
         }
-        // 清理常见的无障碍后缀如 "首页，已选中"、"推荐 按钮"、"发现, 1/3"
         val clean = candidate
             .substringBefore('，')
             .substringBefore(',')
@@ -618,6 +739,7 @@ object FeedCurtainDetector {
         return if (clean.length in 1..6) clean else ""
     }
 
+    @Suppress("DEPRECATION")
     private fun isNodeOrAncestorSelected(node: AccessibilityNodeInfo, rawDesc: String): Boolean {
         if (node.isSelected || node.isChecked) return true
         if (rawDesc.contains("已选中") || rawDesc.contains("选中") || rawDesc.contains("selected", ignoreCase = true)) {
@@ -641,68 +763,6 @@ object FeedCurtainDetector {
             depth += 1
         }
         return false
-    }
-
-    private fun computeBiliHeaderBottom(
-        snapshot: TreeSnapshot,
-        topTabs: List<TabItem>,
-        screenH: Int,
-    ): Int {
-        val tabMaxBottom = topTabs.maxOfOrNull { it.bounds.bottom } ?: 0
-        val candidate = maxOf(tabMaxBottom, snapshot.topBandWidgetMaxBottom)
-        return if (candidate > 0) candidate else (screenH * 0.16f).toInt()
-    }
-
-    private fun computeXhsPrimaryHeaderBottom(
-        context: Context,
-        snapshot: TreeSnapshot,
-        primaryTabs: List<TabItem>,
-        screenH: Int,
-    ): Int {
-        val tabMaxBottom = primaryTabs.maxOfOrNull { it.bounds.bottom } ?: 0
-        val tabMinTop = primaryTabs.minOfOrNull { it.bounds.top } ?: 0
-        val tolerance = dp(context, 14)
-        // 包含同一行的搜索放大镜图标（如果有略高的下沿），但不把下方“推荐/穿搭/美食”二级推荐条算作安全头栏
-        val sameRowBottom = snapshot.topItems
-            .filter { it.bounds.top in (tabMinTop - tolerance)..(tabMaxBottom + tolerance) }
-            .maxOfOrNull { it.bounds.bottom } ?: tabMaxBottom
-        val candidate = maxOf(tabMaxBottom, sameRowBottom)
-        return if (candidate > 0) candidate + dp(context, 4) else (screenH * 0.12f).toInt()
-    }
-
-    private fun computeSafePartialBounds(
-        context: Context,
-        screenW: Int,
-        screenH: Int,
-        topHeaderBottom: Int,
-        bottomBarTop: Int,
-        feedContainerBounds: Rect?,
-    ): Rect {
-        val pad = dp(context, 2)
-        val rawTop = if (feedContainerBounds != null) {
-            maxOf(topHeaderBottom, feedContainerBounds.top) + pad
-        } else {
-            topHeaderBottom + pad
-        }
-        val rawBottom = if (feedContainerBounds != null) {
-            minOf(bottomBarTop, feedContainerBounds.bottom) - pad
-        } else {
-            bottomBarTop - pad
-        }
-
-        val minTop = maxOf(getStatusBarHeightApprox(context) + dp(context, 44), (screenH * 0.10f).toInt())
-        val maxTop = (screenH * 0.30f).toInt()
-        val minBottom = (screenH * 0.72f).toInt()
-        val maxBottom = screenH - dp(context, 48)
-
-        val clampedTop = rawTop.coerceIn(minTop, maxTop)
-        val clampedBottom = rawBottom.coerceIn(minBottom, maxBottom)
-
-        return if (clampedBottom - clampedTop >= (screenH * 0.35f).toInt()) {
-            Rect(0, clampedTop, screenW, clampedBottom)
-        } else {
-            Rect(0, minTop, screenW, maxBottom)
-        }
     }
 
     private fun getScreenSize(context: Context): Pair<Int, Int> {
