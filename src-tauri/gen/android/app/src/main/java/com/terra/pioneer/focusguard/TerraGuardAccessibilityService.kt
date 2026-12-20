@@ -268,8 +268,10 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             return
         }
         val cls = event.className?.toString().orEmpty()
-        // 2A 策略：若在视频/笔记详情页中触发 ViewPager 切页滚动，通知 FeedCurtainManager 检查是否放行已到期
-        if (cls.contains("ViewPager", ignoreCase = true)) {
+        // 2A 策略：若在视频/笔记详情页中触发 ViewPager 或多条目全屏 RecyclerView 切页滚动，通知 FeedCurtainManager 检查是否放行已到期
+        if (cls.contains("ViewPager", ignoreCase = true) ||
+            (cls.contains("RecyclerView", ignoreCase = true) && event.itemCount > 1 && event.fromIndex != event.toIndex)
+        ) {
             FeedCurtainManager.onVerticalSwipeInContent(applicationContext, pkg)
         }
         scheduleFeedEvaluation(immediate = false)
@@ -293,7 +295,17 @@ class TerraGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluateCurrentFeedSurface() {
-        val pkg = trackedPackage
+        var pkg = trackedPackage
+        if (pkg.isEmpty()) {
+            pkg = try {
+                rootInActiveWindow?.packageName?.toString()?.trim().orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (FeedCurtainDetector.isTargetPackage(pkg)) {
+                trackedPackage = pkg
+            }
+        }
         if (pkg.isEmpty() || !FeedCurtainDetector.isTargetPackage(pkg)) {
             FeedCurtainManager.onLeftTargetApps(pkg.ifBlank { null })
             return

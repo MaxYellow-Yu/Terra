@@ -686,21 +686,49 @@ object FeedCurtainManager {
         overlayController?.dismiss()
 
         val expiryTask = Runnable {
-            val current = stateOf(appKey)
-            val now = SystemClock.elapsedRealtime()
-            if (current.passExpiresAtElapsedMs in 1L..now) {
-                current.passExpiresAtElapsedMs = 0L
-                current.passExpiredNeedsBreathing = true
-                lastStatusNote = "放行已到期，正在重新落帘（10秒呼吸）"
-                Log.i(TAG, "Pass expired for $appKey -> triggering immediate re-evaluation with 10s breathing")
-                // 关键：哪怕用户停在竖屏短视频页一动不动，也主动触发当前页重判！
-                TerraGuardAccessibilityService.requestImmediateReevaluation()
-            }
+            checkAndTriggerPassExpiry(appKey)
         }
         st.pendingExpiryRunnable = expiryTask
+        // 主定时 + 5 秒间隔 elapsedRealtime 心跳兜底，防止视频播放或息屏导致 uptimeMillis 漂移漏触发
         mainHandler.postDelayed(expiryTask, durationMs)
+        scheduleExpiryHeartbeat(appKey)
         lastStatusNote = "已放行 $minutes 分钟（$appKey）"
         Log.i(TAG, "Granted ${minutes}m pass for $appKey")
+    }
+
+    private fun scheduleExpiryHeartbeat(appKey: String) {
+        val st = stateOf(appKey)
+        val now = SystemClock.elapsedRealtime()
+        if (st.passExpiresAtElapsedMs <= now) {
+            checkAndTriggerPassExpiry(appKey)
+            return
+        }
+        val remaining = st.passExpiresAtElapsedMs - now
+        val nextDelay = remaining.coerceAtMost(5_000L).coerceAtLeast(250L)
+        mainHandler.postDelayed({
+            val cur = stateOf(appKey)
+            if (cur.passExpiresAtElapsedMs <= 0L) return@postDelayed
+            if (SystemClock.elapsedRealtime() >= cur.passExpiresAtElapsedMs) {
+                checkAndTriggerPassExpiry(appKey)
+            } else {
+                scheduleExpiryHeartbeat(appKey)
+            }
+        }, nextDelay)
+    }
+
+    private fun checkAndTriggerPassExpiry(appKey: String) {
+        val current = stateOf(appKey)
+        val now = SystemClock.elapsedRealtime()
+        if (current.passExpiresAtElapsedMs in 1L..now) {
+            current.pendingExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
+            current.pendingExpiryRunnable = null
+            current.passExpiresAtElapsedMs = 0L
+            current.passExpiredNeedsBreathing = true
+            lastStatusNote = "放行已到期，正在重新落帘（10秒呼吸）"
+            Log.i(TAG, "Pass expired for $appKey -> triggering immediate re-evaluation with 10s breathing")
+            // 关键：哪怕用户停在竖屏短视频页一动不动，也主动触发当前页重判！
+            TerraGuardAccessibilityService.requestImmediateReevaluation()
+        }
     }
 
     private fun dismissCurtain(note: String) {

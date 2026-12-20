@@ -162,19 +162,20 @@ object FeedCurtainDetector {
             lowerCls.contains("unitedbizdetails") ||
             lowerCls.contains("playeractivity") ||
             lowerCls.contains("bangumidetail") ||
-            lowerCls.contains("ogvdetail")
+            lowerCls.contains("ogvdetail") ||
+            lowerCls.contains("userorientationvertexactivity")
 
         if (isPlayerActivity) {
             val hasLongVideoTabs = snapshot.anyTextMatches("简介") && snapshot.anyTextMatches("评论")
             val hasStoryMarkers = snapshot.hasStoryResourceId ||
-                (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && snapshot.hasRightSideActionStack)
+                (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || snapshot.hasFullscreenVideoPlayControl))
             return if (hasStoryMarkers) {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
                     surface = SurfaceType.SHORT_VIDEO,
                     pauseAudio = true,
                     surfaceLabel = "B站竖屏短视频流",
-                    debugReason = "Bili embedded story player",
+                    debugReason = "Bili embedded story player ($activityClassName)",
                 )
             } else {
                 DetectionResult(
@@ -325,21 +326,27 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS input focused")
         }
 
-        val isDetailActivity = lowerCls.contains("notedetail") ||
+        // 小红书 9.58+ 的竖屏短视频下滑流运行在 com.xingin.matrix.detail.activity.DetailFeedActivity（xhsdiscover://video_feed），
+        // 且所有 resource-id 均已混淆（0_resource_name_obfuscated）、点赞/收藏/评论位于底栏而非右侧，
+        // 真实结构为：全屏 RecyclerView [0,0][W,H] 内嵌 content-desc="暂停"/"播放" 的全屏视频播放层！
+        val isXhsVideoFeedActivity = lowerCls.contains("detailfeed")
+        val isDetailActivity = isXhsVideoFeedActivity ||
+            lowerCls.contains("notedetail") ||
             lowerCls.contains("matrixnote") ||
-            lowerCls.contains("detailfeed") ||
             lowerCls.contains("noteactivity")
 
         if (isDetailActivity) {
-            val isVerticalVideoFeed = snapshot.hasVideoFeedResourceId ||
+            val isVerticalVideoFeed = isXhsVideoFeedActivity ||
+                snapshot.hasVideoFeedResourceId ||
+                (snapshot.hasFullscreenVerticalPager && snapshot.hasFullscreenVideoPlayControl) ||
                 (snapshot.hasFullscreenVerticalPager && snapshot.hasRightSideActionStack && !snapshot.hasTopNoteAuthorBar)
             return if (isVerticalVideoFeed) {
                 DetectionResult(
                     appKey = APP_KEY_XHS,
                     surface = SurfaceType.SHORT_VIDEO,
                     pauseAudio = true,
-                    surfaceLabel = "小红书竖屏视频流",
-                    debugReason = "XHS vertical video detail",
+                    surfaceLabel = "小红书竖屏短视频流",
+                    debugReason = "XHS vertical video feed ($activityClassName)",
                 )
             } else {
                 DetectionResult(
@@ -355,13 +362,16 @@ object FeedCurtainDetector {
             item.label in XHS_BOTTOM_LABELS && item.bounds.bottom >= (screenH * 0.91f).toInt()
         }
         if (bottomTabs.size < 2) {
-            if (snapshot.hasVideoFeedResourceId && snapshot.hasFullscreenVerticalPager) {
+            // 兜底：即使未抓到 Activity 类名变化（例如冷切回小红书直接停在视频流页），只要命中全屏滚动容器 + 全屏暂停/播放视频层，仍精准拦截！
+            if (snapshot.hasFullscreenVerticalPager &&
+                (snapshot.hasVideoFeedResourceId || snapshot.hasFullscreenVideoPlayControl)
+            ) {
                 return DetectionResult(
                     appKey = APP_KEY_XHS,
                     surface = SurfaceType.SHORT_VIDEO,
                     pauseAudio = true,
                     surfaceLabel = "小红书竖屏短视频流",
-                    debugReason = "XHS video feed via tree",
+                    debugReason = "XHS video feed via fullscreen player tree",
                 )
             }
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS no bottom nav")
@@ -481,6 +491,7 @@ object FeedCurtainDetector {
         var hasStoryResourceId = false
         var hasVideoFeedResourceId = false
         var hasFullscreenVerticalPager = false
+        var hasFullscreenVideoPlayControl = false
         var hasTopNoteAuthorBar = false
         var rightEdgeActionCount = 0
 
@@ -544,6 +555,14 @@ object FeedCurtainDetector {
                         cls.contains("ViewPager", ignoreCase = true)
                     if (isScrollContainer && rectW >= screenW * 0.85f && rectH >= screenH * 0.82f) {
                         snapshot.hasFullscreenVerticalPager = true
+                    }
+
+                    // 识别小红书/B站竖屏视频全屏播放层（例如小红书 DetailFeedActivity 内的全屏 content-desc="暂停"/"播放"）
+                    if (rectW >= screenW * 0.80f &&
+                        rectH >= screenH * 0.65f &&
+                        (rawDesc == "暂停" || rawDesc == "播放" || rawDesc.contains("暂停播放") || rawDesc.contains("继续播放"))
+                    ) {
+                        snapshot.hasFullscreenVideoPlayControl = true
                     }
 
                     if (tmpRect.left >= screenW * 0.78f &&
