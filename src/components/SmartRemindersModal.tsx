@@ -231,7 +231,7 @@ function SmartRemindersModalInner() {
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm sm:p-5"
+      className="pointer-events-auto fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="智能提醒管理"

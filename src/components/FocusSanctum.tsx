@@ -10,6 +10,7 @@ import {
   Hammer,
   Heart,
   Lightbulb,
+  MessageCircle,
   Moon,
   ScrollText,
   Shield,
@@ -155,6 +156,7 @@ export function FocusSanctum() {
   const captureFocusBrainDump = useWorldStore((s) => s.captureFocusBrainDump);
   const captureFocusAhaNote = useWorldStore((s) => s.captureFocusAhaNote);
   const settleFocusSession = useWorldStore((s) => s.settleFocusSession);
+  const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
 
   const studyCompanion = studyCompanionId
     ? citizens.find((c) => c.id === studyCompanionId) ?? null
@@ -656,11 +658,27 @@ export function FocusSanctum() {
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex flex-col justify-between bg-[#050812]/84 backdrop-blur-2xl transition-opacity duration-500"
+      className="pointer-events-auto fixed inset-0 z-50 flex flex-col justify-between bg-[#070D1D]/56 backdrop-blur-3xl backdrop-saturate-150 transition-opacity duration-500 sm:bg-[#050812]/82 sm:backdrop-blur-2xl sm:backdrop-saturate-100"
       role="dialog"
       aria-modal="true"
       aria-label="沉浸潜行专注模式"
     >
+      {/* 手机端专属磨砂玻璃柔光与微颗粒质感层（桌面端自动隐藏） */}
+      <div
+        className="pointer-events-none fixed inset-0 sm:hidden"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 50% 18%, rgba(186, 230, 253, 0.14) 0%, rgba(15, 23, 42, 0.08) 46%, rgba(5, 8, 18, 0.34) 100%), linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 36%, rgba(7, 11, 22, 0.24) 100%)',
+        }}
+      />
+      <div
+        className="pointer-events-none fixed inset-0 opacity-[0.065] mix-blend-overlay sm:hidden"
+        style={{
+          backgroundImage:
+            "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.85'/%3E%3C/svg%3E\")",
+        }}
+      />
+
       {/* 满 5 分钟进入自由巡航时，屏幕边缘泛起极柔和微光 */}
       {isCruise && (
         <div
@@ -698,17 +716,34 @@ export function FocusSanctum() {
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            tickFocusSession();
-            setShowConfirmModal(true);
-          }}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F4EFE6]/16 bg-[#F4EFE6]/[0.06] px-4 py-1.5 text-xs font-medium text-[#F4EFE6]/90 transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white"
-        >
-          <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
-          <span>完成探索</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              openResidentDialogue({
+                citizenId: studyCompanion?.id ?? null,
+                action: 'chat',
+              })
+            }
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-3.5 py-1.5 text-xs font-medium text-[#FEF3C7] backdrop-blur-xl transition hover:border-[#F59E0B]/60 hover:bg-[#F59E0B]/24"
+            title="随时与伴读居民对话、查阅 Obsidian 笔记或记下灯塔问题"
+          >
+            <MessageCircle className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>居民对话</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              tickFocusSession();
+              setShowConfirmModal(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#F4EFE6]/18 bg-[#F4EFE6]/[0.09] px-4 py-1.5 text-xs font-medium text-[#F4EFE6]/92 backdrop-blur-xl transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <span>完成探索</span>
+          </button>
+        </div>
       </header>
 
       {/* 问题锚点标题 + 中央呼吸微光进度环 */}
@@ -855,13 +890,20 @@ export function FocusSanctum() {
               COMPANION_FOCUS_WHISPERS[companionWhisperIdx % COMPANION_FOCUS_WHISPERS.length]!;
 
             return (
-              <button
-                type="button"
+              <div
                 onClick={() => setCompanionWhisperIdx((v) => v + 1)}
-                title="点击听伴读伙伴轻声说一句话"
-                className="mt-1 flex max-w-md items-center gap-3 rounded-2xl border border-[#F59E0B]/28 bg-[#0D1426]/82 px-3.5 py-2 text-left backdrop-blur-xl transition hover:border-[#F59E0B]/50 hover:bg-[#111B33]/90"
+                role="button"
+                tabIndex={0}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    setCompanionWhisperIdx((v) => v + 1);
+                  }
+                }}
+                title="点击听伴读伙伴轻声说一句话，或点右侧按钮直接对话"
+                className="mt-1 flex max-w-md cursor-pointer items-center gap-3 rounded-2xl border border-[#F59E0B]/30 bg-[#0F172A]/48 px-3.5 py-2 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_28px_rgba(0,0,0,0.28)] backdrop-blur-2xl transition hover:border-[#F59E0B]/50 hover:bg-[#111B33]/68 sm:bg-[#0D1426]/82 sm:hover:bg-[#111B33]/90"
               >
-                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/35 bg-[#070B16] shadow-[0_0_16px_rgba(245,158,11,0.18)]">
+                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/35 bg-[#070B16]/85 shadow-[0_0_16px_rgba(245,158,11,0.18)]">
                   <img
                     src={cMeta.avatarPath}
                     alt={studyCompanion.name}
@@ -888,11 +930,25 @@ export function FocusSanctum() {
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-[10.5px] text-[#F4EFE6]/68">
+                  <div className="mt-0.5 truncate text-[10.5px] text-[#F4EFE6]/72">
                     “{whisperText}”
                   </div>
                 </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openResidentDialogue({
+                      citizenId: studyCompanion.id,
+                      action: 'chat',
+                    });
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/30 active:scale-95"
+                >
+                  <MessageCircle className="h-3 w-3" />
+                  <span>对话</span>
+                </button>
+              </div>
             );
           })()}
         </div>
@@ -904,10 +960,10 @@ export function FocusSanctum() {
           {/* 1. 杂念黑洞（Brain Dump） */}
           <form
             onSubmit={handleSubmitBrainDump}
-            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 backdrop-blur-xl transition ${
+            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-2xl transition ${
               activeToolHighlight === 'dump'
-                ? 'border-[#38BDF8]/55 bg-[#0E182B]/90 shadow-[0_0_24px_rgba(56,189,248,0.16)]'
-                : 'border-[#F4EFE6]/12 bg-[#0B1120]/75 hover:border-[#F4EFE6]/22'
+                ? 'border-[#38BDF8]/55 bg-[#0E182B]/72 shadow-[0_0_24px_rgba(56,189,248,0.18)] sm:bg-[#0E182B]/90'
+                : 'border-white/16 bg-[#0E172A]/46 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
             }`}
           >
             <div className="flex items-center justify-between text-[11px]">
@@ -947,10 +1003,10 @@ export function FocusSanctum() {
           {/* 2. 顿悟碎片（Aha! Note） */}
           <form
             onSubmit={handleSubmitAha}
-            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 backdrop-blur-xl transition ${
+            className={`group flex flex-col gap-1.5 rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-2xl transition ${
               activeToolHighlight === 'aha'
-                ? 'border-[#F59E0B]/55 bg-[#1B150C]/88 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
-                : 'border-[#F4EFE6]/12 bg-[#0B1120]/75 hover:border-[#F4EFE6]/22'
+                ? 'border-[#F59E0B]/55 bg-[#1B150C]/72 shadow-[0_0_24px_rgba(245,158,11,0.18)] sm:bg-[#1B150C]/88'
+                : 'border-white/16 bg-[#0E172A]/46 hover:border-[#F4EFE6]/25 sm:border-[#F4EFE6]/12 sm:bg-[#0B1120]/75'
             }`}
           >
             <div className="flex items-center justify-between text-[11px]">

@@ -308,10 +308,10 @@ export function App() {
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#070B16] text-[#F4EFE6]">
-      {/* 底层：PixiJS v8 开放世界画布（进入专注潜行时退居幕后并高斯模糊） */}
+      {/* 底层：PixiJS v8 开放世界画布（进入专注潜行时退居幕后并高斯模糊，移动端加深模糊以凸显磨砂通透感） */}
       <div
         className={`fixed inset-0 transition-all duration-500 ${
-          isInSanctum ? 'scale-[1.02] blur-md' : 'scale-100 blur-0'
+          isInSanctum ? 'scale-[1.03] blur-xl sm:scale-[1.02] sm:blur-md' : 'scale-100 blur-0'
         }`}
       >
         <WorldCanvas />

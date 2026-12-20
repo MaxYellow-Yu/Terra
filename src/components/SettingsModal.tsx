@@ -1011,7 +1011,7 @@ export function SettingsModal({
 
   return (
     <div
-      className={`pointer-events-auto fixed left-0 right-0 z-50 flex justify-center bg-[#040710]/76 p-2 backdrop-blur-md sm:p-4 ${
+      className={`pointer-events-auto fixed left-0 right-0 z-[70] flex justify-center bg-[#040710]/76 p-2 backdrop-blur-md sm:p-4 ${
         viewportStyle?.keyboardOpen ? 'items-start' : 'inset-y-0 items-center'
       }`}
       style={

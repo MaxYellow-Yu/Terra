@@ -812,7 +812,7 @@ function ResidentDialogueDrawerInner() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#040712]/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex justify-end bg-[#040712]/65 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) closeResidentDialogue();
       }}

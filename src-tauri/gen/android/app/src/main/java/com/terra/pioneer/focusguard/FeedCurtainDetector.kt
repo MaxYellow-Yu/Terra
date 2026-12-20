@@ -236,12 +236,18 @@ object FeedCurtainDetector {
 
         // 直接使用顶栏 Tab 容器真实下沿 & 底栏导航容器真实上沿，完全不受“跳过”广告条和“回到顶部”浮窗影响！
         val topHeaderBottom = computeBiliTopTabBarBottom(context, topTabs, screenW, screenH)
-        val bottomBarTop = computeBottomNavContainerTop(context, bottomTabs, screenW, screenH)
+        val bottomBarTop = computeBottomNavContainerTop(
+            context = context,
+            bottomTabs = bottomTabs,
+            screenW = screenW,
+            screenH = screenH,
+            extraInsetDp = 7,
+        )
         val bounds = computeFlushPartialBounds(
             context = context,
             screenW = screenW,
             screenH = screenH,
-            topEdgeY = topHeaderBottom,
+            topEdgeY = topHeaderBottom - 2,
             bottomEdgeY = bottomBarTop,
             minTopRatio = 0.12f,
             maxTopRatio = 0.21f,
@@ -366,7 +372,13 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS safe bottom tab")
         }
 
-        val bottomBarTop = computeBottomNavContainerTop(context, bottomTabs, screenW, screenH)
+        val bottomBarTop = computeBottomNavContainerTop(
+            context = context,
+            bottomTabs = bottomTabs,
+            screenW = screenW,
+            screenH = screenH,
+            extraInsetDp = 8,
+        )
 
         val videoBottomTab = bottomTabs.firstOrNull { (it.label == "热门" || it.label == "视频") && it.selected }
         if (videoBottomTab != null) {
@@ -666,16 +678,17 @@ object FeedCurtainDetector {
         screenW: Int,
         screenH: Int,
     ): Int {
-        // 优先取小红书顶部导航栏（关注/发现/同城/搜索）容器的真实下沿，0px 紧贴顶部分割线
+        val tabMaxBottom = primaryTabs.maxOfOrNull { it.bounds.bottom } ?: (screenH * 0.10f).toInt()
+        // 至少保留“发现”文字下方 3dp（完整露出红色下划线），再紧贴顶栏分割线上移 4dp 消除顶部细缝
+        val safeMinBelowUnderline = tabMaxBottom + dp(context, 3)
         val containerBottom = primaryTabs
             .mapNotNull { it.barContainerBounds }
             .filter { it.width() >= (screenW * 0.70f).toInt() && it.bottom <= (screenH * 0.135f).toInt() }
             .maxOfOrNull { it.bottom }
         if (containerBottom != null && containerBottom > (screenH * 0.075f).toInt()) {
-            return containerBottom
+            return (containerBottom - dp(context, 4)).coerceAtLeast(safeMinBelowUnderline)
         }
-        val tabMaxBottom = primaryTabs.maxOfOrNull { it.bounds.bottom } ?: (screenH * 0.10f).toInt()
-        return tabMaxBottom + dp(context, 7)
+        return (tabMaxBottom + dp(context, 4)).coerceAtLeast(safeMinBelowUnderline)
     }
 
     private fun computeBottomNavContainerTop(
@@ -683,8 +696,16 @@ object FeedCurtainDetector {
         bottomTabs: List<TabItem>,
         screenW: Int,
         screenH: Int,
+        extraInsetDp: Int = 7,
     ): Int {
-        // 优先取整条底栏容器的真实上沿，彻底消除底栏上方漏缝
+        // 排除中间凸起的“+/发布”按钮，取左右常规 Tab 图标/文字的最高顶边作为绝对安全下限，绝不遮挡任何底栏图标或文字
+        val regularTabs = bottomTabs.filter { it.label != "发布" && it.label != "+" }
+        val refTabs = if (regularTabs.isNotEmpty()) regularTabs else bottomTabs
+        val minTabContentTop = refTabs.minOfOrNull { it.bounds.top } ?: (screenH - dp(context, 48))
+        val safeMaxBottomEdge = minTabContentTop - dp(context, 3)
+
+        // 底栏外层容器通常包含中间“+”号凸起或顶部阴影（高出可见底栏约 6~8dp），
+        // 向下补偿 extraInsetDp 并严格封顶于 safeMaxBottomEdge，做到 0px 贴合底栏分割线且绝不压字
         val containerTop = bottomTabs
             .mapNotNull { it.barContainerBounds }
             .filter {
@@ -694,10 +715,9 @@ object FeedCurtainDetector {
             }
             .minOfOrNull { it.top }
         if (containerTop != null) {
-            return containerTop
+            return (containerTop + dp(context, extraInsetDp)).coerceAtMost(safeMaxBottomEdge)
         }
-        val minTabTop = bottomTabs.minOfOrNull { it.bounds.top } ?: (screenH - dp(context, 54))
-        return minTabTop - dp(context, 6)
+        return safeMaxBottomEdge
     }
 
     private fun computeFlushPartialBounds(
@@ -712,11 +732,10 @@ object FeedCurtainDetector {
         val minTop = maxOf(getStatusBarHeightApprox(context) + dp(context, 40), (screenH * minTopRatio).toInt())
         val maxTop = (screenH * maxTopRatio).toInt()
         val minBottom = (screenH * 0.85f).toInt()
-        val maxBottom = screenH - dp(context, 42)
+        val maxBottom = screenH - dp(context, 36)
 
         val clampedTop = topEdgeY.coerceIn(minTop, maxTop)
-        // +1px 紧贴底栏 1px 分割线，彻底杜绝亮白/暗色缝隙透出
-        val clampedBottom = (bottomEdgeY + 1).coerceIn(minBottom, maxBottom)
+        val clampedBottom = (bottomEdgeY + 2).coerceIn(minBottom, maxBottom)
 
         return if (clampedBottom - clampedTop >= (screenH * 0.45f).toInt()) {
             Rect(0, clampedTop, screenW, clampedBottom)
