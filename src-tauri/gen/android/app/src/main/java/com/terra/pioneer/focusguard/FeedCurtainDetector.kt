@@ -164,25 +164,29 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili input focused")
         }
 
-        val isPlayerActivity = lowerCls.contains("videodetail") ||
+        val isBiliComposeVertex = lowerCls.contains("vertexactivity")
+        val isPlayerActivity = isBiliComposeVertex ||
+            lowerCls.contains("videodetail") ||
             lowerCls.contains("unitedbizdetails") ||
             lowerCls.contains("playeractivity") ||
             lowerCls.contains("bangumidetail") ||
-            lowerCls.contains("ogvdetail") ||
-            lowerCls.contains("userorientationvertexactivity")
+            lowerCls.contains("ogvdetail")
 
         if (isPlayerActivity) {
             val hasLongVideoTabs = snapshot.anyTextMatches("简介") && snapshot.anyTextMatches("评论")
-            val hasStoryMarkers = snapshot.hasStoryResourceId ||
+            // B站 9.24+ 的竖屏短视频下滑流运行在 kntr.common.compose.launcher.VertexActivity / UserOrientationVertexActivity
+            // （Jetpack Compose 播放器，无「简介/评论」双 Tab 时即为竖屏短视频流）
+            val isStoryOrVerticalStream = snapshot.hasStoryResourceId ||
+                (!hasLongVideoTabs && isBiliComposeVertex) ||
                 (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || snapshot.hasFullscreenVideoPlayControl))
             val fp = snapshot.buildVideoFingerprint()
-            return if (hasStoryMarkers) {
+            return if (isStoryOrVerticalStream) {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
                     surface = SurfaceType.SHORT_VIDEO,
                     pauseAudio = true,
                     surfaceLabel = "B站竖屏短视频流",
-                    debugReason = "Bili embedded story player ($activityClassName)",
+                    debugReason = "Bili vertical/story player ($activityClassName)",
                     videoFingerprint = fp,
                     hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
@@ -584,9 +588,11 @@ object FeedCurtainDetector {
                 val rectH = tmpRect.height()
 
                 if (rectW > 0 && rectH > 0) {
-                    val isScrollContainer = cls.contains("RecyclerView", ignoreCase = true) ||
+                    // 同时兼容原生 RecyclerView/ViewPager 与 Jetpack Compose VerticalPager（node.isScrollable）
+                    val isScrollContainer = node.isScrollable ||
+                        cls.contains("RecyclerView", ignoreCase = true) ||
                         cls.contains("ViewPager", ignoreCase = true)
-                    if (isScrollContainer && rectW >= screenW * 0.85f && rectH >= screenH * 0.82f) {
+                    if (isScrollContainer && rectW >= screenW * 0.85f && rectH >= screenH * 0.78f) {
                         snapshot.hasFullscreenVerticalPager = true
                     }
 

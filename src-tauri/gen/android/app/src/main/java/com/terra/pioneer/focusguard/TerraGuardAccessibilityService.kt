@@ -271,8 +271,10 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         val cls = event.className?.toString().orEmpty()
         val isViewPager = cls.contains("ViewPager", ignoreCase = true)
         val isRecyclerView = cls.contains("RecyclerView", ignoreCase = true)
+        // 兼容 Jetpack Compose VerticalPager（如 B站 kntr.common.compose.launcher.VertexActivity，类名为 android.view.View / ViewGroup）
+        val isComposeScrollable = cls.startsWith("android.view.View")
 
-        if (isViewPager || isRecyclerView) {
+        if (isViewPager || isRecyclerView || isComposeScrollable) {
             val dm = resources.displayMetrics
             val screenW = dm.widthPixels.coerceAtLeast(720)
             val screenH = dm.heightPixels.coerceAtLeast(1280)
@@ -308,6 +310,7 @@ class TerraGuardAccessibilityService : AccessibilityService() {
                     pkg = pkg,
                     fromIndex = event.fromIndex,
                     isViewPager = isViewPager,
+                    scrollY = event.scrollY,
                     scrollDeltaY = deltaY,
                     screenH = screenH,
                 )

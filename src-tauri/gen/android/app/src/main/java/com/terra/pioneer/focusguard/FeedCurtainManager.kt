@@ -63,6 +63,7 @@ object FeedCurtainManager {
         var inVideoSession: Boolean = false
         var currentVideoFingerprint: String = ""
         var currentVideoScrollIndex: Int = -1
+        var lastVideoScrollY: Int = -1
         var videoEntryGraceUntilElapsedMs: Long = 0L
         var videoSwipeBlocked: Boolean = false
         var lastOverlaySheetOpen: Boolean = false
@@ -71,6 +72,7 @@ object FeedCurtainManager {
             inVideoSession = false
             currentVideoFingerprint = ""
             currentVideoScrollIndex = -1
+            lastVideoScrollY = -1
             videoEntryGraceUntilElapsedMs = 0L
             videoSwipeBlocked = false
             lastOverlaySheetOpen = false
@@ -255,6 +257,7 @@ object FeedCurtainManager {
         pkg: String,
         fromIndex: Int,
         isViewPager: Boolean,
+        scrollY: Int,
         scrollDeltaY: Int,
         screenH: Int,
     ) {
@@ -280,10 +283,13 @@ object FeedCurtainManager {
                 st.lastSurface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT)
         if (!inTrackableVideo) return
 
-        // 刚进入第 1 条视频的 1.1 秒首帧加载期：仅记录初始索引，不误判为下滑切条
+        // 刚进入第 1 条视频的 1.1 秒首帧加载期：仅记录初始索引与滚动位置，不误判为下滑切条
         if (now < st.videoEntryGraceUntilElapsedMs) {
             if (fromIndex >= 0) {
                 st.currentVideoScrollIndex = fromIndex
+            }
+            if (scrollY >= 0) {
+                st.lastVideoScrollY = scrollY
             }
             return
         }
@@ -293,11 +299,19 @@ object FeedCurtainManager {
             fromIndex > 0 && st.currentVideoScrollIndex < 0 -> true
             else -> false
         }
-        val bigVerticalSwipe = kotlin.math.abs(scrollDeltaY) >= (screenH * 0.18f).toInt()
+        val effectiveDeltaY = when {
+            scrollDeltaY != 0 -> scrollDeltaY
+            scrollY >= 0 && st.lastVideoScrollY >= 0 -> scrollY - st.lastVideoScrollY
+            else -> 0
+        }
+        val bigVerticalSwipe = kotlin.math.abs(effectiveDeltaY) >= (screenH * 0.16f).toInt()
         val switchedItem = indexChanged || isViewPager || bigVerticalSwipe
 
         if (fromIndex >= 0) {
             st.currentVideoScrollIndex = fromIndex
+        }
+        if (scrollY >= 0) {
+            st.lastVideoScrollY = scrollY
         }
         if (!switchedItem) return
 
@@ -311,7 +325,12 @@ object FeedCurtainManager {
             return
         }
 
-        triggerNextVideoCurtain(context.applicationContext, appKey, st, reason = "fullscreen scroll (idx=$fromIndex, vp=$isViewPager, dy=$scrollDeltaY)")
+        triggerNextVideoCurtain(
+            context.applicationContext,
+            appKey,
+            st,
+            reason = "fullscreen scroll (idx=$fromIndex, vp=$isViewPager, sy=$scrollY, dy=$effectiveDeltaY)",
+        )
     }
 
     private fun triggerNextVideoCurtain(
