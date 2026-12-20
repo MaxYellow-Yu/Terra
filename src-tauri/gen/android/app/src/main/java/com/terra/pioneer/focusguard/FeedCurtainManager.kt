@@ -58,6 +58,23 @@ object FeedCurtainManager {
         var exitGraceUntilElapsedMs: Long = 0L
         var lastSurface: FeedCurtainDetector.SurfaceType = FeedCurtainDetector.SurfaceType.SAFE
         var pendingExpiryRunnable: Runnable? = null
+
+        // 视频流“首条放行 · 任意下滑切下一条即醒帘”会话状态
+        var inVideoSession: Boolean = false
+        var currentVideoFingerprint: String = ""
+        var currentVideoScrollIndex: Int = -1
+        var videoEntryGraceUntilElapsedMs: Long = 0L
+        var videoSwipeBlocked: Boolean = false
+        var lastOverlaySheetOpen: Boolean = false
+
+        fun resetVideoSession() {
+            inVideoSession = false
+            currentVideoFingerprint = ""
+            currentVideoScrollIndex = -1
+            videoEntryGraceUntilElapsedMs = 0L
+            videoSwipeBlocked = false
+            lastOverlaySheetOpen = false
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -203,7 +220,9 @@ object FeedCurtainManager {
     fun onLeftTargetApps(newPackage: String?) {
         val now = SystemClock.elapsedRealtime()
         activeAppKey?.let { prevKey ->
-            stateOf(prevKey).leftAppAtElapsedMs = now
+            val prevState = stateOf(prevKey)
+            prevState.leftAppAtElapsedMs = now
+            prevState.resetVideoSession()
         }
         activeAppKey = null
         if (overlayController?.isShowing == true) {
@@ -217,30 +236,98 @@ object FeedCurtainManager {
     fun onScreenOff() {
         val now = SystemClock.elapsedRealtime()
         activeAppKey?.let { prevKey ->
-            stateOf(prevKey).leftAppAtElapsedMs = now
+            val prevState = stateOf(prevKey)
+            prevState.leftAppAtElapsedMs = now
+            prevState.resetVideoSession()
         }
         activeAppKey = null
         overlayController?.dismiss()
     }
 
     /**
-     * 2A 补充钩子：当放行已到期（passExpiredNeedsBreathing == true）且用户在单条视频/图文详情页里
-     * 触发了垂直整页上滑（企图刷下一条推荐内容），立刻触发全屏 10 秒呼吸帷幕！
+     * 全屏竖屏视频流滚动事件钩子（来自无障碍 TYPE_VIEW_SCROLLED）：
+     * - 放行期内：仅同步最新视频索引，不打断浏览；
+     * - 非放行期 / 放行已到期：只要在全屏视频容器内发生真实切条（fromIndex 变更、ViewPager 切页或大幅度垂直翻页），
+     *   立刻唤醒全屏帷幕 + 自动静音暂停（到期时附带 10 秒呼吸光环倒计时）！
      */
-    fun onVerticalSwipeInContent(context: Context, pkg: String) {
+    fun onFullscreenVideoScrolled(
+        context: Context,
+        pkg: String,
+        fromIndex: Int,
+        isViewPager: Boolean,
+        scrollDeltaY: Int,
+        screenH: Int,
+    ) {
         if (!isPackageEnabled(context, pkg)) return
         val appKey = FeedCurtainDetector.appKeyForPackage(pkg) ?: return
         val st = stateOf(appKey)
         val now = SystemClock.elapsedRealtime()
-        if (st.passExpiresAtElapsedMs > now) return
-        if (!st.passExpiredNeedsBreathing) return
-        if (st.lastSurface != FeedCurtainDetector.SurfaceType.SINGLE_CONTENT) return
+
+        // 放行到期补偿检查
+        if (st.passExpiresAtElapsedMs in 1L..now) {
+            st.passExpiresAtElapsedMs = 0L
+            st.passExpiredNeedsBreathing = true
+        }
+
+        if (st.lastOverlaySheetOpen) return
         if (FocusGuardForegroundService.isFocusBreathingShowing() || FocusGuardForegroundService.isTerraInForeground) {
             return
         }
+        if (now < st.exitGraceUntilElapsedMs) return
 
-        Log.i(TAG, "2A vertical swipe detected after pass expiry in $appKey; dropping fullscreen breathing curtain")
-        val label = if (appKey == FeedCurtainDetector.APP_KEY_BILI) "B站推荐视频流" else "小红书推荐流"
+        val inTrackableVideo = st.inVideoSession &&
+            (st.lastSurface == FeedCurtainDetector.SurfaceType.SHORT_VIDEO ||
+                st.lastSurface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT)
+        if (!inTrackableVideo) return
+
+        // 刚进入第 1 条视频的 1.1 秒首帧加载期：仅记录初始索引，不误判为下滑切条
+        if (now < st.videoEntryGraceUntilElapsedMs) {
+            if (fromIndex >= 0) {
+                st.currentVideoScrollIndex = fromIndex
+            }
+            return
+        }
+
+        val indexChanged = when {
+            fromIndex >= 0 && st.currentVideoScrollIndex >= 0 -> fromIndex != st.currentVideoScrollIndex
+            fromIndex > 0 && st.currentVideoScrollIndex < 0 -> true
+            else -> false
+        }
+        val bigVerticalSwipe = kotlin.math.abs(scrollDeltaY) >= (screenH * 0.18f).toInt()
+        val switchedItem = indexChanged || isViewPager || bigVerticalSwipe
+
+        if (fromIndex >= 0) {
+            st.currentVideoScrollIndex = fromIndex
+        }
+        if (!switchedItem) return
+
+        // 在娱乐放行期内：允许自由刷下一条视频
+        if (st.passExpiresAtElapsedMs > now) {
+            return
+        }
+
+        // 单条普通长视频（非竖屏短视频流）只在放行到期后才拦切下一条；竖屏短视频流任何时候切下一条都立刻醒帘！
+        if (st.lastSurface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT && !st.passExpiredNeedsBreathing) {
+            return
+        }
+
+        triggerNextVideoCurtain(context.applicationContext, appKey, st, reason = "fullscreen scroll (idx=$fromIndex, vp=$isViewPager, dy=$scrollDeltaY)")
+    }
+
+    private fun triggerNextVideoCurtain(
+        context: Context,
+        appKey: String,
+        st: AppPassState,
+        reason: String,
+    ) {
+        if (!hasOverlayPermission(context)) {
+            lastStatusNote = "缺少悬浮窗权限，帷幕无法展开"
+            return
+        }
+        st.videoSwipeBlocked = true
+        val needBreathing = st.passExpiredNeedsBreathing
+        val label = if (appKey == FeedCurtainDetector.APP_KEY_BILI) "B站下一条视频" else "小红书下一条视频"
+        Log.i(TAG, "Next-video switch detected in $appKey ($reason), breathing=$needBreathing")
         showCurtainForResult(
             context = context,
             result = FeedCurtainDetector.DetectionResult(
@@ -248,10 +335,23 @@ object FeedCurtainManager {
                 surface = FeedCurtainDetector.SurfaceType.SHORT_VIDEO,
                 pauseAudio = true,
                 surfaceLabel = label,
-                debugReason = "2A swipe after pass expiry",
+                debugReason = reason,
             ),
-            requireBreathing = true,
+            requireBreathing = needBreathing,
         )
+    }
+
+    /** 对比两条视频的文本身份指纹：只要作者/标题/文案 token 重合度极低，即确认切换到了另一条视频（免疫点赞/暂停/进度条变化） */
+    private fun isDifferentVideoFingerprint(prevFp: String, nextFp: String): Boolean {
+        if (prevFp.isBlank() || nextFp.isBlank()) return false
+        if (prevFp == nextFp) return false
+        val prevSet = prevFp.split('|').filter { it.length >= 3 }.toSet()
+        val nextSet = nextFp.split('|').filter { it.length >= 3 }.toSet()
+        if (prevSet.isEmpty() || nextSet.isEmpty()) return false
+        val overlap = prevSet.count { it in nextSet }
+        val minSize = minOf(prevSet.size, nextSet.size)
+        // 至少有 2 个以上特征词时要求重合率 < 25%，防止局部展开/收起误判
+        return overlap == 0 || (minSize >= 3 && overlap.toFloat() / minSize.toFloat() < 0.25f)
     }
 
     fun onDetectionResult(context: Context, result: FeedCurtainDetector.DetectionResult) {
@@ -294,6 +394,7 @@ object FeedCurtainManager {
         }
 
         st.lastSurface = result.surface
+        st.lastOverlaySheetOpen = result.hasOverlaySheetOpen
 
         // 检查放行是否刚好到期（防止极端休眠下 Handler 延迟）
         if (st.passExpiresAtElapsedMs in 1L..now) {
@@ -301,8 +402,9 @@ object FeedCurtainManager {
             st.passExpiredNeedsBreathing = true
         }
 
-        // 1. 明确安全区（搜索 / 关注 / 动态 / 消息 / 收藏 / 微信聊天）-> 0ms 撤帘
+        // 1. 明确安全区（搜索 / 关注 / 动态 / 消息 / 收藏 / 微信聊天）-> 退出视频会话并 0ms 撤帘
         if (result.surface == FeedCurtainDetector.SurfaceType.SAFE) {
+            st.resetVideoSession()
             if (overlayController?.isShowing == true) {
                 overlayController?.dismiss()
             }
@@ -310,26 +412,149 @@ object FeedCurtainManager {
             return
         }
 
-        // 2. 2A 策略：单条普通长视频 / 单篇小红书图文笔记 -> 不打断当前这一条
-        if (result.surface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT) {
+        // 2. 刚点完「返回微信聊天 / 收工退出」的 650ms 退出动画宽限期
+        if (now < st.exitGraceUntilElapsedMs) {
+            overlayController?.dismiss()
+            return
+        }
+
+        // 3. 竖屏短视频流（小红书 DetailFeedActivity / B站 Story / 竖屏播放页，含从搜索/关注点进来的短视频）：
+        //    - 首条放行，绝不打断你主动点开的那一条（放行到期时也不打断当前正在看的那一条）；
+        //    - 非放行期或放行到期后，一旦下滑/切换到下一条视频，立刻唤醒 100% 实色全屏帷幕（到期附带 10 秒呼吸）！
+        if (result.surface == FeedCurtainDetector.SurfaceType.SHORT_VIDEO) {
+            // 放行期内：畅刷，同时持续更新当前视频指纹，确保到点那一秒精准锁定“当前这条”
+            if (st.passExpiresAtElapsedMs > now) {
+                st.inVideoSession = true
+                st.videoSwipeBlocked = false
+                if (!result.hasOverlaySheetOpen && result.videoFingerprint.isNotEmpty()) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                }
+                if (overlayController?.isShowing == true) {
+                    overlayController?.dismiss()
+                }
+                val remSec = ((st.passExpiresAtElapsedMs - now + 999L) / 1000L).toInt()
+                lastStatusNote = "有意识放行中（${result.surfaceLabel} · 剩余 ${remSec / 60}分${remSec % 60}秒）"
+                return
+            }
+
+            // 已在切下一条时触发拦截：保持全屏帷幕直到用户退出或重新申请放行
+            if (st.videoSwipeBlocked) {
+                showCurtainForResult(appCtx, result, requireBreathing = st.passExpiredNeedsBreathing)
+                return
+            }
+
+            // 首次进入视频流（如从搜索/关注点开某条短视频）：记录首条基线，给予 1.1 秒首帧加载缓冲，放行这一条！
+            if (!st.inVideoSession) {
+                st.inVideoSession = true
+                st.videoSwipeBlocked = false
+                st.currentVideoFingerprint = result.videoFingerprint
+                st.currentVideoScrollIndex = -1
+                st.videoEntryGraceUntilElapsedMs = now + 1_100L
+                if (overlayController?.isShowing == true) {
+                    overlayController?.dismiss()
+                }
+                lastStatusNote = "单条视频放行（下滑切下一条将唤醒帷幕）"
+                return
+            }
+
+            // 首帧加载缓冲期内：静默补全初始视频指纹
+            if (now < st.videoEntryGraceUntilElapsedMs) {
+                if (!result.hasOverlaySheetOpen && result.videoFingerprint.length > st.currentVideoFingerprint.length) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                }
+                return
+            }
+
+            // 评论区/分享弹窗展开时：忽略文本变动
+            if (result.hasOverlaySheetOpen) {
+                return
+            }
+
+            // 通用指纹校验（兼容 Compose 竖屏翻页等不发 RecyclerView 索引事件的播放器）：
+            if (st.currentVideoFingerprint.isEmpty()) {
+                if (result.videoFingerprint.isNotEmpty()) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                }
+            } else if (isDifferentVideoFingerprint(st.currentVideoFingerprint, result.videoFingerprint)) {
+                st.currentVideoFingerprint = result.videoFingerprint
+                triggerNextVideoCurtain(appCtx, result.appKey, st, reason = "video fingerprint changed")
+                return
+            }
+
             if (overlayController?.isShowing == true) {
                 overlayController?.dismiss()
             }
             lastStatusNote = if (st.passExpiredNeedsBreathing) {
-                "2A 保留当前单条内容（退出或下滑即拉 10 秒呼吸帘）"
+                "放行已到期 · 看完当前条，切下一条即拉 10 秒呼吸帘"
+            } else {
+                "当前单条视频放行（下滑切下一条即醒帘）"
+            }
+            return
+        }
+
+        // 4. 普通横屏长视频 / 单篇小红书图文笔记（SINGLE_CONTENT）：
+        //    - 平时不打断；若娱乐放行到期时正在看该条，也不打断当前这一条，
+        //      但如果用户在到期后直接点击切换到了另一条视频（指纹彻底变更），则拉起 10 秒呼吸帷幕！
+        if (result.surface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT) {
+            if (st.passExpiresAtElapsedMs > now) {
+                st.inVideoSession = true
+                st.videoSwipeBlocked = false
+                if (!result.hasOverlaySheetOpen && result.videoFingerprint.isNotEmpty()) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                }
+                if (overlayController?.isShowing == true) {
+                    overlayController?.dismiss()
+                }
+                val remSec = ((st.passExpiresAtElapsedMs - now + 999L) / 1000L).toInt()
+                lastStatusNote = "有意识放行中（${result.surfaceLabel} · 剩余 ${remSec / 60}分${remSec % 60}秒）"
+                return
+            }
+
+            if (st.videoSwipeBlocked && st.passExpiredNeedsBreathing) {
+                showCurtainForResult(
+                    appCtx,
+                    result.copy(surface = FeedCurtainDetector.SurfaceType.SHORT_VIDEO, pauseAudio = true),
+                    requireBreathing = true,
+                )
+                return
+            }
+
+            if (!st.inVideoSession) {
+                st.inVideoSession = true
+                st.videoSwipeBlocked = false
+                st.currentVideoFingerprint = result.videoFingerprint
+                st.videoEntryGraceUntilElapsedMs = now + 1_100L
+            } else if (now < st.videoEntryGraceUntilElapsedMs) {
+                if (!result.hasOverlaySheetOpen && result.videoFingerprint.length > st.currentVideoFingerprint.length) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                }
+            } else if (st.passExpiredNeedsBreathing && !result.hasOverlaySheetOpen) {
+                if (st.currentVideoFingerprint.isEmpty()) {
+                    if (result.videoFingerprint.isNotEmpty()) {
+                        st.currentVideoFingerprint = result.videoFingerprint
+                    }
+                } else if (isDifferentVideoFingerprint(st.currentVideoFingerprint, result.videoFingerprint)) {
+                    st.currentVideoFingerprint = result.videoFingerprint
+                    triggerNextVideoCurtain(appCtx, result.appKey, st, reason = "long video switched after pass expiry")
+                    return
+                }
+            }
+
+            if (overlayController?.isShowing == true) {
+                overlayController?.dismiss()
+            }
+            lastStatusNote = if (st.passExpiredNeedsBreathing) {
+                "放行已到期 · 看完当前条，退出或切下一条即拉 10 秒呼吸帘"
             } else {
                 "单条内容放行（${result.surfaceLabel}）"
             }
             return
         }
 
-        // 3. 刚点完「返回微信聊天 / 收工退出」的 650ms 退出动画宽限期
-        if (now < st.exitGraceUntilElapsedMs) {
-            overlayController?.dismiss()
-            return
-        }
+        // 5. 首页推荐流（HOME_FEED）或微信视频号（WECHAT_CHANNELS）：已离开视频流会话
+        st.resetVideoSession()
 
-        // 4. 仍在放行倒计时内 -> 保持撤帘
+        // 仍在放行倒计时内 -> 保持撤帘
         if (st.passExpiresAtElapsedMs > now) {
             if (overlayController?.isShowing == true) {
                 overlayController?.dismiss()
@@ -339,7 +564,7 @@ object FeedCurtainManager {
             return
         }
 
-        // 5. 需要拉帘（普通首次拦截 OR 放行到期后的 10 秒呼吸帷幕）
+        // 6. 需要拉帘（普通首次拦截 OR 放行到期后的 10 秒呼吸帷幕）
         val needBreathing = st.passExpiredNeedsBreathing
         showCurtainForResult(appCtx, result, requireBreathing = needBreathing)
     }
@@ -592,12 +817,12 @@ object FeedCurtainManager {
                     titleText = if (requireBreathing) {
                         "本次 ${passMins} 分钟放行已结束"
                     } else {
-                        "${result.surfaceLabel.ifBlank { "竖屏短视频流" }}已遮蔽"
+                        "已拦截下滑切下一条视频"
                     },
                     subtitleText = if (requireBreathing) {
                         "已自动暂停播放 · 跟着光环深呼吸 10 秒，清醒决定下一步"
                     } else {
-                        "无限下滑短视频流已暂停 · 可退出去搜索想看的内容"
+                        "已暂停连续刷短视频 · 可退回搜索/关注，或有意识地逛一会儿"
                     },
                     primaryButtonText = "收工退出（返回上一页）",
                     secondaryButtonText = if (requireBreathing) {
@@ -683,6 +908,7 @@ object FeedCurtainManager {
         st.pendingExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
         st.passExpiresAtElapsedMs = SystemClock.elapsedRealtime() + durationMs
         st.passExpiredNeedsBreathing = false
+        st.videoSwipeBlocked = false
         overlayController?.dismiss()
 
         val expiryTask = Runnable {

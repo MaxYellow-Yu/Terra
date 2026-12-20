@@ -43,6 +43,8 @@ object FeedCurtainDetector {
         val pauseAudio: Boolean = false,
         val surfaceLabel: String = "",
         val debugReason: String = "",
+        val videoFingerprint: String = "",
+        val hasOverlaySheetOpen: Boolean = false,
     )
 
     private const val MAX_TRAVERSE_NODES = 380
@@ -138,12 +140,16 @@ object FeedCurtainDetector {
             lowerCls.contains("verticalfeed") ||
             lowerCls.contains("pegasusstory")
         ) {
+            val (screenW, screenH) = getScreenSize(context)
+            val snap = if (root != null) scanTree(root, screenW, screenH) else null
             return DetectionResult(
                 appKey = APP_KEY_BILI,
                 surface = SurfaceType.SHORT_VIDEO,
                 pauseAudio = true,
                 surfaceLabel = "B站竖屏短视频流",
                 debugReason = "Bili story activity: $activityClassName",
+                videoFingerprint = snap?.buildVideoFingerprint().orEmpty(),
+                hasOverlaySheetOpen = snap?.hasOverlaySheetOpen == true,
             )
         }
 
@@ -169,6 +175,7 @@ object FeedCurtainDetector {
             val hasLongVideoTabs = snapshot.anyTextMatches("简介") && snapshot.anyTextMatches("评论")
             val hasStoryMarkers = snapshot.hasStoryResourceId ||
                 (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || snapshot.hasFullscreenVideoPlayControl))
+            val fp = snapshot.buildVideoFingerprint()
             return if (hasStoryMarkers) {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
@@ -176,6 +183,8 @@ object FeedCurtainDetector {
                     pauseAudio = true,
                     surfaceLabel = "B站竖屏短视频流",
                     debugReason = "Bili embedded story player ($activityClassName)",
+                    videoFingerprint = fp,
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             } else {
                 DetectionResult(
@@ -183,6 +192,8 @@ object FeedCurtainDetector {
                     surface = SurfaceType.SINGLE_CONTENT,
                     surfaceLabel = "B站单条视频",
                     debugReason = "Bili normal long-form video (2A safe)",
+                    videoFingerprint = fp,
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             }
         }
@@ -192,13 +203,17 @@ object FeedCurtainDetector {
             item.label in BILI_BOTTOM_LABELS && item.bounds.bottom >= (screenH * 0.91f).toInt()
         }
         if (bottomTabs.size < 2) {
-            if (snapshot.hasStoryResourceId && snapshot.hasFullscreenVerticalPager) {
+            if (snapshot.hasFullscreenVerticalPager &&
+                (snapshot.hasStoryResourceId || snapshot.hasFullscreenVideoPlayControl || snapshot.hasRightSideActionStack)
+            ) {
                 return DetectionResult(
                     appKey = APP_KEY_BILI,
                     surface = SurfaceType.SHORT_VIDEO,
                     pauseAudio = true,
                     surfaceLabel = "B站竖屏短视频流",
                     debugReason = "Bili story detected via tree",
+                    videoFingerprint = snapshot.buildVideoFingerprint(),
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             }
             return DetectionResult(APP_KEY_BILI, SurfaceType.SAFE, debugReason = "Bili no bottom nav")
@@ -306,12 +321,16 @@ object FeedCurtainDetector {
             lowerCls.contains("liveroom") ||
             lowerCls.contains("notevideo")
         ) {
+            val (screenW, screenH) = getScreenSize(context)
+            val snap = if (root != null) scanTree(root, screenW, screenH) else null
             return DetectionResult(
                 appKey = APP_KEY_XHS,
                 surface = SurfaceType.SHORT_VIDEO,
                 pauseAudio = true,
                 surfaceLabel = "小红书全屏短视频流",
                 debugReason = "XHS short-video activity: $activityClassName",
+                videoFingerprint = snap?.buildVideoFingerprint().orEmpty(),
+                hasOverlaySheetOpen = snap?.hasOverlaySheetOpen == true,
             )
         }
 
@@ -340,6 +359,7 @@ object FeedCurtainDetector {
                 snapshot.hasVideoFeedResourceId ||
                 (snapshot.hasFullscreenVerticalPager && snapshot.hasFullscreenVideoPlayControl) ||
                 (snapshot.hasFullscreenVerticalPager && snapshot.hasRightSideActionStack && !snapshot.hasTopNoteAuthorBar)
+            val fp = snapshot.buildVideoFingerprint()
             return if (isVerticalVideoFeed) {
                 DetectionResult(
                     appKey = APP_KEY_XHS,
@@ -347,6 +367,8 @@ object FeedCurtainDetector {
                     pauseAudio = true,
                     surfaceLabel = "小红书竖屏短视频流",
                     debugReason = "XHS vertical video feed ($activityClassName)",
+                    videoFingerprint = fp,
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             } else {
                 DetectionResult(
@@ -354,6 +376,8 @@ object FeedCurtainDetector {
                     surface = SurfaceType.SINGLE_CONTENT,
                     surfaceLabel = "小红书单篇笔记",
                     debugReason = "XHS single note detail (2A safe)",
+                    videoFingerprint = fp,
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             }
         }
@@ -372,6 +396,8 @@ object FeedCurtainDetector {
                     pauseAudio = true,
                     surfaceLabel = "小红书竖屏短视频流",
                     debugReason = "XHS video feed via fullscreen player tree",
+                    videoFingerprint = snapshot.buildVideoFingerprint(),
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
                 )
             }
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS no bottom nav")
@@ -487,18 +513,25 @@ object FeedCurtainDetector {
         val topItems = mutableListOf<TabItem>()
         val bottomItems = mutableListOf<TabItem>()
         val allShortTexts = HashSet<String>()
+        val identityTokens = LinkedHashSet<String>()
         var hasFocusedEditText = false
         var hasStoryResourceId = false
         var hasVideoFeedResourceId = false
         var hasFullscreenVerticalPager = false
         var hasFullscreenVideoPlayControl = false
         var hasTopNoteAuthorBar = false
+        var hasOverlaySheetOpen = false
         var rightEdgeActionCount = 0
 
         val hasRightSideActionStack: Boolean
             get() = rightEdgeActionCount >= 3
 
         fun anyTextMatches(label: String): Boolean = allShortTexts.contains(label)
+
+        fun buildVideoFingerprint(): String {
+            if (identityTokens.isEmpty()) return ""
+            return identityTokens.take(6).joinToString("|")
+        }
     }
 
     private fun scanTree(
@@ -581,6 +614,26 @@ object FeedCurtainDetector {
                         resId.contains("note")
                     ) {
                         snapshot.hasTopNoteAuthorBar = true
+                    }
+
+                    // 检测评论区/分享抽屉是否展开（展开期间滚动评论区绝不误判为切换下一条视频）
+                    if (rawText.startsWith("共") && rawText.endsWith("条评论") ||
+                        rawText == "全部评论" ||
+                        rawText == "热门评论" ||
+                        rawText == "分享给" ||
+                        rawText == "分享至" ||
+                        rawText == "发送给朋友"
+                    ) {
+                        snapshot.hasOverlaySheetOpen = true
+                    }
+
+                    // 采集视频身份指纹（作者名/标题/文案），用于精准判断“是否切换到了下一条视频”，免疫点赞/暂停/进度条变化
+                    if (rawText.length in 3..80 &&
+                        tmpRect.top >= (screenH * 0.12f).toInt() &&
+                        tmpRect.bottom <= (screenH * 0.94f).toInt() &&
+                        !isTransientVideoUiText(rawText)
+                    ) {
+                        snapshot.identityTokens.add(rawText.take(36))
                     }
 
                     val label = normalizeShortLabel(rawText, rawDesc)
@@ -771,6 +824,26 @@ object FeedCurtainDetector {
         } else {
             Rect(0, minTop, screenW, maxBottom)
         }
+    }
+
+    private val IGNORED_VIDEO_UI_TEXTS = setOf(
+        "暂停", "播放", "关注", "已关注", "互相关注", "回关", "点赞", "收藏", "评论", "分享", "转发",
+        "说点什么...", "发一条友善的评论", "发弹幕", "弹幕", "倍速", "清屏", "全屏", "投屏",
+        "简介", "详情", "合集", "相关推荐", "展开", "收起", "全文", "原声", "作者", "置顶",
+        "直播中", "广告", "跳过", "关闭", "取消", "确定", "发送", "回复", "热评", "最新",
+    )
+
+    private val TIME_OR_COUNT_REGEX =
+        Regex("""^(\d{1,2}:\d{2}(:\d{2})?(\s*/\s*\d{1,2}:\d{2}(:\d{2})?)?|\d+(\.\d+)?[万千亿kKwWmM+]?|\d+%|\d+(\.\d+)?[xX倍])$""")
+
+    private fun isTransientVideoUiText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed in IGNORED_VIDEO_UI_TEXTS) return true
+        if (TIME_OR_COUNT_REGEX.matches(trimmed)) return true
+        if (trimmed.startsWith("说点什么") || trimmed.startsWith("发一条") || trimmed.startsWith("评论 ")) {
+            return true
+        }
+        return false
     }
 
     private fun normalizeShortLabel(rawText: String, rawDesc: String): String {

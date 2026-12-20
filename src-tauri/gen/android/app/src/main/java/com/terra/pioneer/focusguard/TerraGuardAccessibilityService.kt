@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -268,11 +269,49 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             return
         }
         val cls = event.className?.toString().orEmpty()
-        // 2A 策略：若在视频/笔记详情页中触发 ViewPager 或多条目全屏 RecyclerView 切页滚动，通知 FeedCurtainManager 检查是否放行已到期
-        if (cls.contains("ViewPager", ignoreCase = true) ||
-            (cls.contains("RecyclerView", ignoreCase = true) && event.itemCount > 1 && event.fromIndex != event.toIndex)
-        ) {
-            FeedCurtainManager.onVerticalSwipeInContent(applicationContext, pkg)
+        val isViewPager = cls.contains("ViewPager", ignoreCase = true)
+        val isRecyclerView = cls.contains("RecyclerView", ignoreCase = true)
+
+        if (isViewPager || isRecyclerView) {
+            val dm = resources.displayMetrics
+            val screenW = dm.widthPixels.coerceAtLeast(720)
+            val screenH = dm.heightPixels.coerceAtLeast(1280)
+            var isFullscreenScroll = isViewPager
+            try {
+                val src = event.source
+                if (src != null) {
+                    val r = Rect()
+                    src.getBoundsInScreen(r)
+                    isFullscreenScroll = r.width() >= (screenW * 0.85f).toInt() &&
+                        r.height() >= (screenH * 0.78f).toInt()
+                }
+            } catch (_: Throwable) {
+            }
+
+            if (isFullscreenScroll) {
+                val deltaX = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    event.scrollDeltaX
+                } else {
+                    0
+                }
+                val deltaY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    event.scrollDeltaY
+                } else {
+                    0
+                }
+                // 过滤纯横向滑动（例如图文笔记顶部左右划图），仅响应竖向切下一条视频
+                if (kotlin.math.abs(deltaX) > 24 && kotlin.math.abs(deltaX) > kotlin.math.abs(deltaY)) {
+                    return
+                }
+                FeedCurtainManager.onFullscreenVideoScrolled(
+                    context = applicationContext,
+                    pkg = pkg,
+                    fromIndex = event.fromIndex,
+                    isViewPager = isViewPager,
+                    scrollDeltaY = deltaY,
+                    screenH = screenH,
+                )
+            }
         }
         scheduleFeedEvaluation(immediate = false)
     }
