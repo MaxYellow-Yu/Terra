@@ -56,6 +56,7 @@ import {
   detectRuntimePlatform,
   getInstalledAndroidApps,
   loadFocusGuardRules,
+  previewAndroidFeedCurtainBreathing,
   requestAndroidAccessibilityPermission,
   requestAndroidAutoStartSettings,
   requestAndroidBatteryOptimizationIgnore,
@@ -64,9 +65,11 @@ import {
   saveFocusGuardRules,
   startNativeFocusGuard,
   stopNativeFocusGuard,
+  syncAndroidFeedCurtainConfig,
   triggerNativeBreathingPreview,
   updateNativeFocusGuardRules,
   type AndroidPermissionStatus,
+  type FeedCurtainConfig,
   type FocusGuardRules,
   type InstalledAndroidApp,
 } from '@/native/focusGuardBridge';
@@ -488,14 +491,39 @@ export function SettingsModal({
 
   // --- 分栏 3 处理器 ---
   const buildRulesFromInputs = (
-    overrides?: Partial<Pick<FocusGuardRules, 'enabled' | 'alwaysOnAndroid'>>,
+    overrides?: Partial<Pick<FocusGuardRules, 'enabled' | 'alwaysOnAndroid' | 'feedCurtain'>>,
   ): FocusGuardRules => ({
     enabled: overrides?.enabled ?? guardRules.enabled,
     alwaysOnAndroid: overrides?.alwaysOnAndroid ?? guardRules.alwaysOnAndroid,
     blockedProcesses: parseListString(procInput),
     blockedKeywords: parseListString(kwInput),
     blockedAndroidPackages: parseListString(pkgInput),
+    feedCurtain: overrides?.feedCurtain ?? guardRules.feedCurtain,
   });
+
+  const handleUpdateFeedCurtain = (patch: Partial<FeedCurtainConfig>) => {
+    const nextCurtain: FeedCurtainConfig = {
+      ...guardRules.feedCurtain,
+      ...patch,
+    };
+    const nextRules = buildRulesFromInputs({ feedCurtain: nextCurtain });
+    setGuardRules(nextRules);
+    saveFocusGuardRules(nextRules);
+    syncAndroidFeedCurtainConfig(nextCurtain);
+    window.setTimeout(() => {
+      void checkAndroidGuardPermissions().then(setAndroidPerms);
+    }, 180);
+  };
+
+  const handlePreviewFeedCurtain = () => {
+    const shown = previewAndroidFeedCurtainBreathing();
+    if (!shown) {
+      setPermFeedback({
+        ok: false,
+        text: '请先开启「置顶悬浮窗权限」，才能预览防推荐流帷幕的 10 秒呼吸效果。',
+      });
+    }
+  };
 
   const handleToggleAppPackage = (pkg: string) => {
     const current = parseListString(pkgInput);
@@ -1967,6 +1995,151 @@ export function SettingsModal({
                 )}
               </div>
 
+              {/* Android 防推荐流帷幕（小红书 / B站 / 微信视频号，专注期与日常全天候生效） */}
+              {isAndroid && (
+                <div className="space-y-3 rounded-2xl border border-[#38BDF8]/32 bg-[#0B1528] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold text-[#E0F2FE]">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                        <span>防推荐流帷幕（日常 &amp; 专注期全天候生效）</span>
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] leading-relaxed text-[#94A3B8]">
+                        100% 实色遮蔽首页推荐流与竖屏短视频，顶部搜索/关注/底栏始终可用；放行到期弹出 10 秒呼吸缓冲（单条普通视频/笔记不打断）
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateFeedCurtain({ enabled: !guardRules.feedCurtain.enabled })
+                        }
+                        className={`rounded-xl px-3 py-1.5 text-[11px] font-semibold transition active:scale-95 ${
+                          guardRules.feedCurtain.enabled
+                            ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/45'
+                            : 'bg-[#1E293B] text-[#94A3B8]'
+                        }`}
+                      >
+                        {guardRules.feedCurtain.enabled ? '已开启' : '已暂停'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePreviewFeedCurtain}
+                        className="rounded-xl bg-[#38BDF8]/20 px-2.5 py-1.5 text-[11px] font-semibold text-[#E0F2FE] ring-1 ring-[#38BDF8]/35 transition hover:bg-[#38BDF8]/30"
+                      >
+                        预览到期呼吸
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 三大目标独立开关 */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          key: 'blockXhs',
+                          title: '小红书',
+                          desc: '发现页推荐流 + 竖屏视频流',
+                          active: guardRules.feedCurtain.blockXhs,
+                        },
+                        {
+                          key: 'blockBilibili',
+                          title: '哔哩哔哩',
+                          desc: '首页推荐/热门 + Story 竖屏',
+                          active: guardRules.feedCurtain.blockBilibili,
+                        },
+                        {
+                          key: 'blockWeChatChannels',
+                          title: '微信视频号',
+                          desc: '全屏遮蔽 + 一键回聊天',
+                          active: guardRules.feedCurtain.blockWeChatChannels,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() =>
+                          handleUpdateFeedCurtain({
+                            [item.key]: !item.active,
+                          } as Partial<FeedCurtainConfig>)
+                        }
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition active:scale-[0.98] ${
+                          item.active && guardRules.feedCurtain.enabled
+                            ? 'border-[#38BDF8]/50 bg-[#38BDF8]/14 text-[#E0F2FE]'
+                            : 'border-[#F4EFE6]/10 bg-[#070D1B] text-[#94A3B8]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-semibold">{item.title}</div>
+                          <div className="mt-0.5 truncate text-[10px] opacity-80">{item.desc}</div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            item.active && guardRules.feedCurtain.enabled
+                              ? 'bg-emerald-500/25 text-emerald-200'
+                              : 'bg-[#1E293B] text-[#64748B]'
+                          }`}
+                        >
+                          {item.active ? '开' : '关'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* 放行时长选择 */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#070D1B]/85 px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10.5px] text-[#94A3B8]">小红书/B站有意识放行：</span>
+                      {[5, 10, 15].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => handleUpdateFeedCurtain({ passDurationMinutes: mins })}
+                          className={`rounded-lg px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                            guardRules.feedCurtain.passDurationMinutes === mins
+                              ? 'bg-[#38BDF8] text-[#070B16]'
+                              : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+                          }`}
+                        >
+                          {mins} 分钟
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10.5px] text-[#94A3B8]">视频号临时看：</span>
+                      {[1, 3, 5].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => handleUpdateFeedCurtain({ weChatPassMinutes: mins })}
+                          className={`rounded-lg px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                            guardRules.feedCurtain.weChatPassMinutes === mins
+                              ? 'bg-[#F59E0B] text-[#070B16]'
+                              : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+                          }`}
+                        >
+                          {mins} 分钟
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 权限就绪提示 */}
+                  {androidPerms.accessibilityEnabled && !androidPerms.feedCurtainCanReadContent && (
+                    <div className="rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-[10.5px] leading-relaxed text-amber-200">
+                      检测到无障碍服务升级为“局部布局坐标读取”模式：请点击下方「4. 无障碍极速拦截」，将「拓荒 · 专注防干扰与推荐流帷幕」<b>关闭后再重新打开一次</b>，小红书/B站推荐流精准遮蔽即可生效。
+                    </div>
+                  )}
+
+                  {androidPerms.feedCurtainStatusNote && (
+                    <div className="text-[10px] text-[#7DD3FC]/85">
+                      帷幕状态：{androidPerms.feedCurtainStatusNote}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Android 原生三项权限引导（仅 Android 端显示） */}
               {isAndroid && (
                 <div className="space-y-2.5 rounded-2xl border border-[#F4EFE6]/12 bg-[#10192D] p-3.5">
@@ -2062,7 +2235,7 @@ export function SettingsModal({
                           <span>4. 无障碍极速拦截（华为/鸿蒙强烈推荐）</span>
                         </div>
                         <div className="text-[10px] text-[#94A3B8]">
-                          仅监听前台应用包名（不读屏幕内容），0 延迟拦截且不受锁屏后台冻结影响
+                          专注期 0 延迟拦截，且支持小红书 / B站 / 微信视频号精准推荐流帷幕（不读聊天与隐私）
                         </div>
                       </div>
                       {androidPerms.accessibilityEnabled ? (

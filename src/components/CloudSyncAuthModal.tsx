@@ -209,6 +209,7 @@ export function CloudSyncAuthModal({
       blockedProcesses: parseList(procInput),
       blockedKeywords: parseList(kwInput),
       blockedAndroidPackages: parseList(pkgInput),
+      feedCurtain: guardRules.feedCurtain,
     };
     setGuardRules(next);
     saveFocusGuardRules(next);

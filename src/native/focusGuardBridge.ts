@@ -25,8 +25,28 @@ export interface AndroidPermissionStatus {
   readonly lastObservedPackage?: string;
   readonly lastCloudPollStatus?: string;
   readonly lastGuardDebugNote?: string;
+  readonly feedCurtainCanReadContent?: boolean;
+  readonly feedCurtainStatusNote?: string;
   readonly platform: 'android' | 'windows' | 'web';
 }
+
+export interface FeedCurtainConfig {
+  readonly enabled: boolean;
+  readonly blockXhs: boolean;
+  readonly blockBilibili: boolean;
+  readonly blockWeChatChannels: boolean;
+  readonly passDurationMinutes: number;
+  readonly weChatPassMinutes: number;
+}
+
+export const DEFAULT_FEED_CURTAIN_CONFIG: FeedCurtainConfig = {
+  enabled: true,
+  blockXhs: true,
+  blockBilibili: true,
+  blockWeChatChannels: true,
+  passDurationMinutes: 10,
+  weChatPassMinutes: 3,
+};
 
 export interface InstalledAndroidApp {
   readonly packageName: string;
@@ -40,6 +60,7 @@ export interface FocusGuardRules {
   readonly blockedProcesses: readonly string[];
   readonly blockedKeywords: readonly string[];
   readonly blockedAndroidPackages: readonly string[];
+  readonly feedCurtain: FeedCurtainConfig;
 }
 
 export const DEFAULT_FOCUS_GUARD_RULES: FocusGuardRules = {
@@ -75,6 +96,7 @@ export const DEFAULT_FOCUS_GUARD_RULES: FocusGuardRules = {
     'com.tencent.mm',
     'com.tencent.mobileqq',
   ],
+  feedCurtain: DEFAULT_FEED_CURTAIN_CONFIG,
 };
 
 export interface PermissionRequestResult {
@@ -99,6 +121,9 @@ interface TerraAndroidGuardNative {
   syncSmartReminders?(remindersJson: string): string;
   sendTestReminderNotification?(): string;
   requestNotificationPermission?(): string;
+  updateFeedCurtainConfig?(configJson: string): string;
+  getFeedCurtainStatus?(): string;
+  previewFeedCurtainBreathing?(): string;
   previewBreathingOverlay(anchorTitle: string, targetLabel: string): string;
   setKeepScreenOn?(enabled: boolean): string;
 }
@@ -135,6 +160,7 @@ export function loadFocusGuardRules(): FocusGuardRules {
     const raw = window.localStorage.getItem(GUARD_RULES_STORAGE_KEY);
     if (!raw) return DEFAULT_FOCUS_GUARD_RULES;
     const parsed = JSON.parse(raw) as Partial<FocusGuardRules>;
+    const rawCurtain = parsed.feedCurtain as Partial<FeedCurtainConfig> | undefined;
     return {
       enabled: parsed.enabled ?? DEFAULT_FOCUS_GUARD_RULES.enabled,
       alwaysOnAndroid: parsed.alwaysOnAndroid ?? DEFAULT_FOCUS_GUARD_RULES.alwaysOnAndroid,
@@ -142,6 +168,21 @@ export function loadFocusGuardRules(): FocusGuardRules {
       blockedKeywords: parsed.blockedKeywords ?? DEFAULT_FOCUS_GUARD_RULES.blockedKeywords,
       blockedAndroidPackages:
         parsed.blockedAndroidPackages ?? DEFAULT_FOCUS_GUARD_RULES.blockedAndroidPackages,
+      feedCurtain: {
+        enabled: rawCurtain?.enabled ?? DEFAULT_FEED_CURTAIN_CONFIG.enabled,
+        blockXhs: rawCurtain?.blockXhs ?? DEFAULT_FEED_CURTAIN_CONFIG.blockXhs,
+        blockBilibili: rawCurtain?.blockBilibili ?? DEFAULT_FEED_CURTAIN_CONFIG.blockBilibili,
+        blockWeChatChannels:
+          rawCurtain?.blockWeChatChannels ?? DEFAULT_FEED_CURTAIN_CONFIG.blockWeChatChannels,
+        passDurationMinutes:
+          typeof rawCurtain?.passDurationMinutes === 'number'
+            ? rawCurtain.passDurationMinutes
+            : DEFAULT_FEED_CURTAIN_CONFIG.passDurationMinutes,
+        weChatPassMinutes:
+          typeof rawCurtain?.weChatPassMinutes === 'number'
+            ? rawCurtain.weChatPassMinutes
+            : DEFAULT_FEED_CURTAIN_CONFIG.weChatPassMinutes,
+      },
     };
   } catch {
     return DEFAULT_FOCUS_GUARD_RULES;
@@ -166,6 +207,33 @@ export interface AndroidCloudFocusSyncPayload {
   readonly alwaysOnAndroid: boolean;
   readonly localFocusActive: boolean;
   readonly localAnchorTitle: string;
+}
+
+/** 将防推荐流帷幕配置（小红书 / B站 / 微信视频号 + 放行时长）同步至 Android 原生服务 */
+export function syncAndroidFeedCurtainConfig(config: FeedCurtainConfig): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.updateFeedCurtainConfig) {
+    return false;
+  }
+  try {
+    return bridge.updateFeedCurtainConfig(JSON.stringify(config)) === 'ok';
+  } catch (err) {
+    console.warn('[TerraFeedCurtain] updateFeedCurtainConfig failed:', err);
+    return false;
+  }
+}
+
+/** 预览 Android 防推荐流帷幕放行到期后的「10 秒呼吸缓冲」实色遮罩 */
+export function previewAndroidFeedCurtainBreathing(): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.previewFeedCurtainBreathing) {
+    return false;
+  }
+  try {
+    return bridge.previewFeedCurtainBreathing() === 'shown';
+  } catch {
+    return false;
+  }
 }
 
 /** 将云端会话与防干扰配置下发至 Android 原生后台服务，支持息屏/后台常驻监听电脑端专注并自动唤起 */
@@ -392,6 +460,9 @@ export async function checkAndroidGuardPermissions(): Promise<AndroidPermissionS
           typeof parsed.lastCloudPollStatus === 'string' ? parsed.lastCloudPollStatus : '',
         lastGuardDebugNote:
           typeof parsed.lastGuardDebugNote === 'string' ? parsed.lastGuardDebugNote : '',
+        feedCurtainCanReadContent: Boolean(parsed.feedCurtainCanReadContent),
+        feedCurtainStatusNote:
+          typeof parsed.feedCurtainStatusNote === 'string' ? parsed.feedCurtainStatusNote : '',
         platform: 'android',
       };
     } catch {

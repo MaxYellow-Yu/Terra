@@ -66,6 +66,8 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             put("lastObservedPackage", FocusGuardForegroundService.lastObservedPackage ?: "")
             put("lastCloudPollStatus", FocusGuardForegroundService.lastCloudPollStatus)
             put("lastGuardDebugNote", FocusGuardForegroundService.lastGuardDebugNote)
+            put("feedCurtainCanReadContent", TerraGuardAccessibilityService.canReadWindowContent)
+            put("feedCurtainStatusNote", FeedCurtainManager.lastStatusNote)
             put("platform", "android")
         }
         return obj.toString()
@@ -335,6 +337,42 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
         } catch (t: Throwable) {
             Log.w(TAG, "getInstalledApps error", t)
             "[]"
+        }
+    }
+
+    @JavascriptInterface
+    fun updateFeedCurtainConfig(configJson: String?): String {
+        return try {
+            if (FeedCurtainManager.updateConfigFromJson(activity.applicationContext, configJson)) {
+                "ok"
+            } else {
+                "invalid"
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "updateFeedCurtainConfig error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
+    fun getFeedCurtainStatus(): String {
+        return try {
+            FeedCurtainManager.getStatusSummaryJson(activity.applicationContext)
+        } catch (t: Throwable) {
+            Log.w(TAG, "getFeedCurtainStatus error", t)
+            "{}"
+        }
+    }
+
+    @JavascriptInterface
+    fun previewFeedCurtainBreathing(): String {
+        if (!hasOverlayPermission()) {
+            return "no_overlay_permission"
+        }
+        return if (FeedCurtainManager.previewExpiredBreathingCurtain(activity.applicationContext)) {
+            "shown"
+        } else {
+            "failed"
         }
     }
 

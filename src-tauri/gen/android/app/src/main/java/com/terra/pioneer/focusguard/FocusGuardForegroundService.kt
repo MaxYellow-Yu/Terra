@@ -153,6 +153,10 @@ class FocusGuardForegroundService : Service() {
         @Volatile
         private var activeInstance: FocusGuardForegroundService? = null
 
+        /** 供 FeedCurtainManager 查询：专注 10 秒呼吸全屏遮罩是否正显示在屏幕上，避免两层悬浮窗重叠 */
+        fun isFocusBreathingShowing(): Boolean =
+            activeInstance?.overlayController?.isActuallyShowing() == true
+
         private val cooldownMap = ConcurrentHashMap<String, Long>()
 
         /** 不会替代真正前台 App 的系统瞬态层（输入法、通知栏、权限弹窗、管家进程等） */
@@ -496,6 +500,7 @@ class FocusGuardForegroundService : Service() {
                     pollHandler?.removeCallbacksAndMessages(burstToken)
                     lastTriggeredPackage = null
                     overlayController?.dismiss()
+                    FeedCurtainManager.onScreenOff()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     syncWakeLockState()
@@ -756,6 +761,7 @@ class FocusGuardForegroundService : Service() {
         lastObservedPackage = packageName
         pollHandler?.removeCallbacksAndMessages(burstToken)
         overlayController?.dismiss()
+        FeedCurtainManager.onLeftTargetApps(packageName)
         syncWakeLockState()
     }
 
@@ -1336,21 +1342,27 @@ class FocusGuardForegroundService : Service() {
                 // 给予 3 秒切回宽限期，避免在 MainActivity 完成恢复且 UsageEvents 刷新前再次读取到旧的干扰包名
                 suppressUntilElapsedMs = SystemClock.elapsedRealtime() + RETURN_GRACE_MS
                 lastTriggeredPackage = null
+                FeedCurtainManager.onFocusBreathingOverlayStateChanged(false)
                 bringTerraToFront(fromCloudWakeup = false)
             },
             onProceedAnyway = {
                 cooldownMap[topPackage] = System.currentTimeMillis() + COOLDOWN_MS
+                // 专注期点击「仍要进入」后，立刻让防推荐流帷幕接管，避免在放行 5 分钟内滑进推荐流！
+                FeedCurtainManager.onFocusBreathingOverlayStateChanged(false)
             },
             onShowFailed = {
                 // 悬浮窗添加失败时立刻释放触发锁并发出高优兜底通知，绝不静默卡死
                 lastTriggeredPackage = null
                 lastGuardDebugNote = "悬浮窗拉起受阻（已回退通知提醒 $friendlyName）"
+                FeedCurtainManager.onFocusBreathingOverlayStateChanged(false)
                 showInterceptFallbackNotification(friendlyName)
             },
             shouldAbortBeforeAttach = {
                 isTerraInForeground || !isShieldActive || isDeviceLocked()
             },
         )
+        // 专注全屏呼吸窗拉起时，暂时让防推荐流帷幕退让，绝不叠窗
+        FeedCurtainManager.onFocusBreathingOverlayStateChanged(true)
     }
 
     /**

@@ -47,6 +47,7 @@ import {
   startNativeFocusGuard,
   stopNativeFocusGuard,
   syncAndroidCloudFocusConfig,
+  syncAndroidFeedCurtainConfig,
   syncAndroidSmartReminders,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
@@ -166,6 +167,7 @@ export function App() {
       const rules = loadFocusGuardRules();
       const platform = detectRuntimePlatform();
       if (platform === 'android') {
+        syncAndroidFeedCurtainConfig(rules.feedCurtain);
         const cfg = getSyncConfig();
         const synced = syncAndroidCloudFocusConfig({
           supabaseUrl: session?.access_token ? cfg.supabaseUrl : '',
