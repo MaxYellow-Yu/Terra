@@ -21,6 +21,7 @@ import {
   HabitEnginePanel,
   HomelandBuildingModal,
   HomelandRtsBar,
+  LectureFloatingPill,
   ModularBuildDock,
   ParchmentClipboard,
   ResidentDialogueDrawer,
@@ -642,6 +643,9 @@ export function App() {
 
       {/* 居民 AI 伴读对话抽屉（支持零 API 本地模式 + OpenAI 兼容模型 + Obsidian 笔记上下文） */}
       <ResidentDialogueDrawer />
+
+      {/* 水课代听迷你悬浮胶囊（关闭抽屉或切入专注界面时保持后台代听状态可见） */}
+      <LectureFloatingPill />
 
       {/* 手机智能提醒管理中心（支持手动 + AI 自动增删改，同步至 Android 原生系统通知推送） */}
       <SmartRemindersModal />

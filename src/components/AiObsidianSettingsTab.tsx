@@ -5,8 +5,11 @@ import {
   Eye,
   EyeOff,
   FolderGit2,
+  Lock,
+  Mic,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Wifi,
   X,
@@ -20,27 +23,42 @@ import {
   testAiConnection,
 } from '@/services/aiResidentService';
 import {
+  ASR_PROVIDER_PRESETS,
+  getAsrProviderPreset,
+  isAsrReady,
+  resolveEffectiveAsrConfig,
+  testAsrConnection,
+} from '@/services/lectureListenService';
+import {
   fetchObsidianTree,
   getCachedObsidianFiles,
   getContinentBoundFolders,
+  getObsidianWriteAllowedFolders,
   isObsidianConfigured,
   listObsidianFolders,
   normalizeObsidianFolderPath,
 } from '@/services/obsidianGitHubService';
 import { useWorldStore } from '@/store/useWorldStore';
-import type { AiProviderPresetId } from '@/types/world';
+import type { AiProviderPresetId, AsrProviderPresetId } from '@/types/world';
 
 export function AiObsidianSettingsTab() {
   const aiSettings = useWorldStore((s) => s.aiSettings ?? DEFAULT_AI_SETTINGS);
   const continents = useWorldStore((s) => s.continents);
   const updateAiSettings = useWorldStore((s) => s.updateAiSettings);
   const setContinentObsidianFolders = useWorldStore((s) => s.setContinentObsidianFolders);
+  const setObsidianWriteFolders = useWorldStore((s) => s.setObsidianWriteFolders);
   const [customFolderDrafts, setCustomFolderDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [writeFolderDraft, setWriteFolderDraft] = useState('');
 
   const [showApiKey, setShowApiKey] = useState(false);
+  const [showAsrKey, setShowAsrKey] = useState(false);
   const [showGhToken, setShowGhToken] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState<{ readonly ok: boolean; readonly text: string } | null>(
+    null,
+  );
+  const [testingAsr, setTestingAsr] = useState(false);
+  const [asrTestMsg, setAsrTestMsg] = useState<{ readonly ok: boolean; readonly text: string } | null>(
     null,
   );
   const [testingObsidian, setTestingObsidian] = useState(false);
@@ -63,8 +81,12 @@ export function AiObsidianSettingsTab() {
 
   const activeContinents = continents.filter((c) => !c.isDeleted);
   const currentPreset = getProviderPreset(aiSettings.providerPreset);
+  const currentAsrPreset = getAsrProviderPreset(aiSettings.asrProviderPreset);
+  const effectiveAsr = resolveEffectiveAsrConfig(aiSettings);
   const aiReady = isAiApiConfigured(aiSettings);
+  const asrReady = isAsrReady(aiSettings);
   const obsidianReady = isObsidianConfigured(aiSettings);
+  const writeAllowedFolders = getObsidianWriteAllowedFolders(aiSettings);
 
   const handleSelectPreset = (presetId: AiProviderPresetId) => {
     const preset = getProviderPreset(presetId);
@@ -74,6 +96,41 @@ export function AiObsidianSettingsTab() {
       model: preset.defaultModel || aiSettings.model,
     });
     setAiTestMsg(null);
+  };
+
+  const handleSelectAsrPreset = (presetId: AsrProviderPresetId) => {
+    const preset = getAsrProviderPreset(presetId);
+    updateAiSettings({
+      asrProviderPreset: presetId,
+      asrBaseUrl: preset.baseUrl,
+      asrModel: preset.defaultModel,
+    });
+    setAsrTestMsg(null);
+  };
+
+  const handleTestAsr = async () => {
+    setTestingAsr(true);
+    setAsrTestMsg(null);
+    try {
+      const res = await testAsrConnection(aiSettings);
+      setAsrTestMsg({ ok: res.ok, text: res.message });
+    } finally {
+      setTestingAsr(false);
+    }
+  };
+
+  const handleAddWriteFolder = (rawFolder: string) => {
+    const clean = normalizeObsidianFolderPath(rawFolder);
+    if (!clean || clean.includes('..') || clean.startsWith('.git') || clean.startsWith('.obsidian')) {
+      return;
+    }
+    if (writeAllowedFolders.includes(clean)) return;
+    setObsidianWriteFolders([...writeAllowedFolders, clean]);
+    setWriteFolderDraft('');
+  };
+
+  const handleRemoveWriteFolder = (target: string) => {
+    setObsidianWriteFolders(writeAllowedFolders.filter((f) => f !== target));
   };
 
   const handleTestAi = async () => {
@@ -294,12 +351,164 @@ export function AiObsidianSettingsTab() {
           )}
         </section>
 
-        {/* 2. Obsidian GitHub 私人仓库只读接入 */}
+        {/* 2. 语音转文字 ASR（水课代听专用） */}
+        <section className="space-y-3 rounded-2xl border border-[#F4EFE6]/12 bg-[#0E162B]/85 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <Mic className="h-4 w-4 text-amber-300" />
+              <span>2. 语音转文字 ASR（水课代听双端专用）</span>
+            </div>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                asrReady
+                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                  : 'border-amber-400/35 bg-amber-500/12 text-amber-200'
+              }`}
+            >
+              {asrReady
+                ? effectiveAsr.reusedChatKey
+                  ? '已就绪 · 自动复用对话Key'
+                  : 'ASR 已就绪'
+                : '待填 ASR Key'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {ASR_PROVIDER_PRESETS.map((preset) => {
+              const active = (aiSettings.asrProviderPreset ?? 'siliconflow') === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectAsrPreset(preset.id)}
+                  className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition ${
+                    active
+                      ? 'border-amber-400/70 bg-amber-500/16 text-white'
+                      : 'border-[#F4EFE6]/10 bg-[#080E1E]/75 text-[#CBD5E1] hover:border-[#F4EFE6]/25'
+                  }`}
+                >
+                  <span className="text-[11.5px] font-bold">{preset.label}</span>
+                  <span className="mt-0.5 rounded bg-white/10 px-1.5 py-0.5 text-[9.5px] text-amber-200">
+                    {preset.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="rounded-xl bg-[#070C1A]/80 px-3 py-2 text-[11px] text-[#94A3B8]">
+            🎙️ {currentAsrPreset.note}
+          </p>
+
+          {currentAsrPreset.id !== 'browser_speech' && (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-[#CBD5E1]">ASR 接口 Base URL</span>
+                  <input
+                    type="text"
+                    value={aiSettings.asrBaseUrl ?? currentAsrPreset.baseUrl}
+                    onChange={(e) => updateAiSettings({ asrBaseUrl: e.target.value })}
+                    placeholder={currentAsrPreset.baseUrl}
+                    className="w-full rounded-xl border border-[#F4EFE6]/16 bg-[#070B16] px-3 py-2 text-xs text-white placeholder-[#64748B] focus:border-amber-400 focus:outline-none"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-[#CBD5E1]">ASR 模型名称</span>
+                  <input
+                    type="text"
+                    value={aiSettings.asrModel ?? currentAsrPreset.defaultModel}
+                    onChange={(e) => updateAiSettings({ asrModel: e.target.value })}
+                    placeholder={currentAsrPreset.defaultModel}
+                    className="w-full rounded-xl border border-[#F4EFE6]/16 bg-[#070B16] px-3 py-2 text-xs text-white placeholder-[#64748B] focus:border-amber-400 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {currentAsrPreset.suggestedModels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10.5px] text-[#94A3B8]">推荐模型：</span>
+                  {currentAsrPreset.suggestedModels.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => updateAiSettings({ asrModel: m })}
+                      className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] transition ${
+                        (aiSettings.asrModel ?? currentAsrPreset.defaultModel) === m
+                          ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                          : 'border-[#F4EFE6]/12 bg-[#080E1E] text-[#94A3B8] hover:text-white'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[#CBD5E1]">
+                  ASR 独立 API Key
+                  {effectiveAsr.reusedChatKey
+                    ? '（已自动复用上方同服务商对话 Key，无需重复填写）'
+                    : '（若与上方对话服务商不同，可在此单独填硅基流动免费 Key）'}
+                </span>
+                <div className="relative">
+                  <input
+                    type={showAsrKey ? 'text' : 'password'}
+                    value={aiSettings.asrApiKey ?? ''}
+                    onChange={(e) => updateAiSettings({ asrApiKey: e.target.value })}
+                    placeholder={
+                      effectiveAsr.reusedChatKey
+                        ? '已自动复用上方对话 Key（也可填独立 Key 覆盖）'
+                        : 'sk-...'
+                    }
+                    className="w-full rounded-xl border border-[#F4EFE6]/16 bg-[#070B16] py-2 pl-3 pr-9 font-mono text-xs text-white placeholder-[#64748B] focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAsrKey((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white"
+                    aria-label="切换 ASR 密钥显示"
+                  >
+                    {showAsrKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </label>
+            </>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={testingAsr || !asrReady}
+              onClick={() => void handleTestAsr()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/22 px-3.5 py-2 text-xs font-semibold text-amber-100 ring-1 ring-amber-400/45 transition hover:bg-amber-500/32 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Wifi className={`h-3.5 w-3.5 ${testingAsr ? 'animate-pulse' : ''}`} />
+              <span>{testingAsr ? '测试语音链路中...' : '测试 ASR 语音转写连通性'}</span>
+            </button>
+          </div>
+
+          {asrTestMsg && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] ${
+                asrTestMsg.ok
+                  ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200'
+                  : 'border-rose-400/40 bg-rose-500/12 text-rose-200'
+              }`}
+            >
+              {asrTestMsg.text}
+            </div>
+          )}
+        </section>
+
+        {/* 3. Obsidian GitHub 私人仓库只读引用 + 白名单安全写入 */}
         <section className="space-y-3 rounded-2xl border border-[#F4EFE6]/12 bg-[#0E162B]/85 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <FolderGit2 className="h-4 w-4 text-violet-300" />
-              <span>2. Obsidian GitHub 私人仓库上下文（无需 AI Key 也可用）</span>
+              <span>3. Obsidian GitHub 私人仓库（上下文引用 & 隔离目录写入）</span>
             </div>
             {cachedNoteCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-violet-200">
@@ -310,10 +519,9 @@ export function AiObsidianSettingsTab() {
           </div>
 
           <p className="text-[11px] leading-relaxed text-[#94A3B8]">
-            在 GitHub 生成仅勾选 Obsidian 仓库、权限为{' '}
-            <strong className="text-[#E2E8F0]">Contents: Read-only</strong> 的 Fine-grained Token。
-            Terra 仅拉取目录树并按文件 <code className="text-violet-300">sha</code> 缓存在本地，居民对话可随时{' '}
-            <code className="text-violet-300">@</code> 引用笔记提灯塔与划水课重点。
+            在 GitHub 生成仅勾选 Obsidian 仓库的 Fine-grained Token：仅阅读引用只需{' '}
+            <strong className="text-[#E2E8F0]">Contents: Read-only</strong>；若需将水课总结一键写入仓库，请开启{' '}
+            <strong className="text-emerald-200">Contents: Read and write</strong>，并在下方明确授权允许写入的目录。
           </p>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -343,7 +551,7 @@ export function AiObsidianSettingsTab() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[#CBD5E1]">
-                GitHub 只读 Token（Fine-grained PAT）
+                GitHub Token（Fine-grained PAT）
               </span>
               <div className="relative">
                 <input
@@ -405,6 +613,101 @@ export function AiObsidianSettingsTab() {
               {obsidianMsg.text}
             </div>
           )}
+
+          {/* 严格安全隔离：允许写入的 Obsidian 文件夹白名单 */}
+          <div className="space-y-2.5 rounded-xl border border-emerald-400/25 bg-[#07111C]/90 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-200">
+                {writeAllowedFolders.length > 0 ? (
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-amber-300" />
+                )}
+                <span>允许写入的 Obsidian 文件夹白名单（安全权限隔离）</span>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  writeAllowedFolders.length > 0
+                    ? 'bg-emerald-500/20 text-emerald-200'
+                    : 'bg-amber-500/18 text-amber-200'
+                }`}
+              >
+                {writeAllowedFolders.length > 0
+                  ? `已授权 ${writeAllowedFolders.length} 个目录`
+                  : '当前全库只读（禁止写入）'}
+              </span>
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-[#94A3B8]">
+              Terra 默认禁止写入任何目录。仅下方明确授权的文件夹（及其子目录）允许写入水课代听纪要等新建{' '}
+              <code className="text-emerald-300">.md</code> 笔记，系统还会自动防路径穿越且遇到同名文件自动加时间戳后缀，绝不误覆盖你的原笔记。
+            </p>
+
+            {writeAllowedFolders.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {writeAllowedFolders.map((folder) => (
+                  <span
+                    key={folder}
+                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/18 px-2 py-0.5 text-[10.5px] text-emerald-100"
+                  >
+                    <span className="truncate">{folder}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveWriteFolder(folder)}
+                      aria-label={`撤销写入权限 ${folder}`}
+                      className="shrink-0 text-emerald-200 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {obsidianFolders.length > 0 && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) handleAddWriteFolder(e.target.value);
+                  }}
+                  className="w-full rounded-lg border border-emerald-400/25 bg-[#070B16] px-2.5 py-1.5 text-[11px] text-[#E2E8F0] focus:border-emerald-400 focus:outline-none"
+                >
+                  <option value="">+ 从已索引目录授权允许写入...</option>
+                  {obsidianFolders
+                    .filter((f) => !writeAllowedFolders.includes(f))
+                    .map((folder) => (
+                      <option key={folder} value={folder}>
+                        {folder}
+                      </option>
+                    ))}
+                </select>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={writeFolderDraft}
+                  onChange={(e) => setWriteFolderDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddWriteFolder(writeFolderDraft);
+                    }
+                  }}
+                  placeholder="手填新目录如 Terra/水课纪要（回车授权）"
+                  className="min-w-0 flex-1 rounded-lg border border-emerald-400/25 bg-[#070B16] px-2.5 py-1.5 text-[11px] text-white placeholder-[#64748B] focus:border-emerald-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAddWriteFolder(writeFolderDraft)}
+                  disabled={!writeFolderDraft.trim()}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-emerald-500/25 px-2.5 py-1.5 text-[10.5px] font-semibold text-emerald-100 ring-1 ring-emerald-400/40 hover:bg-emerald-500/35 disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>授权</span>
+                </button>
+              </div>
+            </div>
+          </div>
 
           {/* 科目大陆 ↔ Obsidian 多文件夹映射 */}
           {activeContinents.length > 0 && (

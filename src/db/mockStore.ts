@@ -359,7 +359,7 @@ export interface WorldUIState {
   readonly settingsTab: SettingsModalTab;
   readonly residentDialogueOpen: boolean;
   readonly residentDialogueCitizenId: EntityId | null;
-  readonly residentDialogueInitialAction: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | null;
+  readonly residentDialogueInitialAction: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | 'listen' | null;
   readonly residentDialogueTargetBountyId: EntityId | null;
   readonly smartRemindersModalOpen: boolean;
   readonly activeFunctionalBuildingId: EntityId | null;
@@ -453,6 +453,7 @@ export interface WorldActions {
   updateAiSettings(patch: Partial<AiResidentSettings>): void;
   setContinentObsidianFolder(continentId: EntityId, folderPath: string): void;
   setContinentObsidianFolders(continentId: EntityId, folders: readonly string[]): void;
+  setObsidianWriteFolders(folders: readonly string[]): void;
   setDailyBriefingCache(cache: DailyBriefingCache | null): void;
   setResidentChatHistory(citizenId: EntityId, messages: readonly ResidentChatMessage[]): void;
   clearResidentChatHistory(citizenId: EntityId): void;
@@ -479,7 +480,7 @@ export interface WorldActions {
   deleteSmartReminder(id: EntityId): boolean;
   openResidentDialogue(options?: {
     readonly citizenId?: EntityId | null;
-    readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | null;
+    readonly action?: 'chat' | 'beacon' | 'keypoints' | 'schedule' | 'rollover' | 'reminder' | 'listen' | null;
     readonly targetBountyId?: EntityId | null;
   }): void;
   closeResidentDialogue(): void;
@@ -2091,6 +2092,44 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ...prev,
               ...patch,
               continentFolders: patch.continentFolders ?? prev.continentFolders ?? {},
+              obsidianWriteFolders: patch.obsidianWriteFolders ?? prev.obsidianWriteFolders ?? [],
+            },
+            worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          };
+        });
+      },
+
+      setObsidianWriteFolders: (folders) => {
+        const cleaned = Array.from(
+          new Set(
+            folders
+              .map((f) => f.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+              .filter(
+                (f) =>
+                  f.length > 0 &&
+                  !f.includes('..') &&
+                  !f.startsWith('.git') &&
+                  !f.startsWith('.obsidian'),
+              ),
+          ),
+        );
+        set((state) => {
+          const prev: AiResidentSettings = state.aiSettings ?? {
+            providerPreset: 'siliconflow',
+            baseUrl: 'https://api.siliconflow.cn/v1',
+            apiKey: '',
+            model: 'deepseek-ai/DeepSeek-V3',
+            obsidianRepo: '',
+            obsidianBranch: 'main',
+            obsidianToken: '',
+            obsidianApiBase: '',
+            continentFolders: {},
+            obsidianWriteFolders: [],
+          };
+          return {
+            aiSettings: {
+              ...prev,
+              obsidianWriteFolders: cleaned,
             },
             worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
           };

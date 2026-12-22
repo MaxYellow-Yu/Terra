@@ -131,11 +131,16 @@ export const DEFAULT_AI_SETTINGS: AiResidentSettings = {
   baseUrl: 'https://api.siliconflow.cn/v1',
   apiKey: '',
   model: 'deepseek-ai/DeepSeek-V3',
+  asrProviderPreset: 'siliconflow',
+  asrBaseUrl: 'https://api.siliconflow.cn/v1',
+  asrApiKey: '',
+  asrModel: 'FunAudioLLM/SenseVoiceSmall',
   obsidianRepo: '',
   obsidianBranch: 'main',
   obsidianToken: '',
   obsidianApiBase: '',
   continentFolders: {},
+  obsidianWriteFolders: [],
 };
 
 export function getProviderPreset(id: AiProviderPresetId): AiProviderPreset {
@@ -342,13 +347,13 @@ function summarizeWorldContextForPrompt(
   return lines.join('\n');
 }
 
-interface OpenAiChatOptions {
+export interface OpenAiChatOptions {
   readonly maxTokens?: number;
   readonly disableThinking?: boolean;
   readonly timeoutMs?: number;
 }
 
-async function callOpenAiChat(
+export async function callOpenAiChat(
   settings: AiResidentSettings,
   messages: readonly { readonly role: 'system' | 'user' | 'assistant'; readonly content: string }[],
   options: OpenAiChatOptions = {},

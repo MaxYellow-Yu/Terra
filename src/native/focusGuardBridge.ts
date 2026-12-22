@@ -27,6 +27,8 @@ export interface AndroidPermissionStatus {
   readonly lastGuardDebugNote?: string;
   readonly feedCurtainCanReadContent?: boolean;
   readonly feedCurtainStatusNote?: string;
+  readonly recordAudioGranted?: boolean;
+  readonly lectureListenRunning?: boolean;
   readonly platform: 'android' | 'windows' | 'web';
 }
 
@@ -126,6 +128,13 @@ interface TerraAndroidGuardNative {
   previewFeedCurtainBreathing?(): string;
   previewBreathingOverlay(anchorTitle: string, targetLabel: string): string;
   setKeepScreenOn?(enabled: boolean): string;
+  hasRecordAudioPermission?(): boolean;
+  requestRecordAudioPermission?(): string;
+  startLectureListen?(configJson: string): string;
+  pauseLectureListen?(paused: boolean): string;
+  stopLectureListen?(): string;
+  getLectureListenSnapshot?(): string;
+  postLectureAlertNotification?(title: string, body: string, urgent: boolean): string;
 }
 
 let activeScreenWakeLock: WakeLockSentinel | null = null;
@@ -758,5 +767,169 @@ export async function listenNativeDistractionEvents(
     });
   } catch {
     return () => {};
+  }
+}
+
+// ============================================================================
+// 水课代听（Android 原生锁屏/后台录音切片 + 静音震动重点通知桥接）
+// ============================================================================
+
+export interface AndroidLectureListenNativeConfig {
+  readonly courseTitle: string;
+  readonly citizenName: string;
+  readonly asrEndpoint: string;
+  readonly asrApiKey: string;
+  readonly asrModel: string;
+  readonly asrPreset: string;
+  readonly llmBaseUrl: string;
+  readonly llmApiKey: string;
+  readonly llmModel: string;
+  readonly llmEnabled: boolean;
+  readonly urgentKeywords: readonly string[];
+  readonly customKeywords: readonly string[];
+  readonly chunkSeconds: number;
+  readonly vibrateOnly: boolean;
+}
+
+export interface AndroidLectureNativeSegment {
+  readonly id: string;
+  readonly elapsedSec: number;
+  readonly createdAt: string;
+  readonly text: string;
+  readonly matchedKeywords?: readonly string[];
+}
+
+export interface AndroidLectureNativeAlert {
+  readonly id: string;
+  readonly elapsedSec: number;
+  readonly createdAt: string;
+  readonly level: 'urgent' | 'important';
+  readonly source: 'keyword' | 'ai';
+  readonly title: string;
+  readonly snippet: string;
+  readonly keywords?: readonly string[];
+}
+
+export interface AndroidLectureNativeSnapshot {
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly courseTitle: string;
+  readonly startedAtMs: number;
+  readonly elapsedSec: number;
+  readonly statusNote: string;
+  readonly audioLevel: number;
+  readonly segments: readonly AndroidLectureNativeSegment[];
+  readonly alerts: readonly AndroidLectureNativeAlert[];
+  readonly skippedSilenceChunks: number;
+  readonly transcribedChunks: number;
+  readonly lastError: string;
+}
+
+export function isAndroidLectureNativeAvailable(): boolean {
+  const bridge = getAndroidNativeBridge();
+  return Boolean(bridge?.startLectureListen && bridge?.getLectureListenSnapshot);
+}
+
+export function hasAndroidRecordAudioPermission(): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.hasRecordAudioPermission) return true;
+  try {
+    return bridge.hasRecordAudioPermission();
+  } catch {
+    return false;
+  }
+}
+
+export function requestAndroidRecordAudioPermission(): PermissionRequestResult {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.requestRecordAudioPermission) {
+    return { ok: false, message: '当前平台无需 Android 原生麦克风权限' };
+  }
+  try {
+    const res = bridge.requestRecordAudioPermission();
+    if (res === 'granted') {
+      return { ok: true, message: '已获得麦克风录音权限，可直接开启后台代听' };
+    }
+    if (res === 'requested') {
+      return { ok: true, message: '已弹出系统麦克风授权请求，请在弹窗中允许「拓荒 · Terra」录音' };
+    }
+    return { ok: false, message: `麦克风授权返回：${res}` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `申请麦克风权限失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+export function startAndroidLectureListen(
+  config: AndroidLectureListenNativeConfig,
+): { readonly ok: boolean; readonly message: string } {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.startLectureListen) {
+    return { ok: false, message: '当前设备未启用 Android 原生后台代听服务' };
+  }
+  try {
+    const res = bridge.startLectureListen(JSON.stringify(config));
+    if (res === 'ok') {
+      return { ok: true, message: 'Android 原生息屏后台代听已启动' };
+    }
+    if (res === 'no_record_permission') {
+      return { ok: false, message: '缺少麦克风录音权限，请先允许录音后再开始代听' };
+    }
+    return { ok: false, message: res || '启动原生后台代听失败' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function pauseAndroidLectureListen(paused: boolean): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.pauseLectureListen) return false;
+  try {
+    return bridge.pauseLectureListen(paused) === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export function stopAndroidLectureListen(): AndroidLectureNativeSnapshot | null {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.stopLectureListen) return null;
+  try {
+    const raw = bridge.stopLectureListen();
+    if (!raw) return null;
+    return JSON.parse(raw) as AndroidLectureNativeSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function getAndroidLectureListenSnapshot(): AndroidLectureNativeSnapshot | null {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.getLectureListenSnapshot) return null;
+  try {
+    const raw = bridge.getLectureListenSnapshot();
+    if (!raw) return null;
+    return JSON.parse(raw) as AndroidLectureNativeSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function postAndroidLectureAlertNotification(
+  title: string,
+  body: string,
+  urgent: boolean,
+): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.postLectureAlertNotification) return false;
+  try {
+    return bridge.postLectureAlertNotification(title, body, urgent) === 'ok';
+  } catch {
+    return false;
   }
 }

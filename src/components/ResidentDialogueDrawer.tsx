@@ -13,6 +13,8 @@ import {
   FolderGit2,
   Heart,
   ListChecks,
+  MessageSquare,
+  Mic,
   Paperclip,
   RefreshCw,
   Send,
@@ -60,11 +62,14 @@ import { useWorldStore } from '@/store/useWorldStore';
 import {
   CITIZEN_PROFESSION_META,
   type AiReminderOperation,
+  type Continent,
   type DailyActivityRecord,
   type SmartReminder,
   type WorldNode,
 } from '@/types/world';
 import { ChatMarkdownContent } from './ChatMarkdownContent';
+import { LectureListenPanel } from './LectureListenPanel';
+import { formatLectureClock, useLectureListenState } from '@/services/lectureListenService';
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const EMPTY_DAILY_STATS: Readonly<Record<string, DailyActivityRecord>> = {};
@@ -199,7 +204,11 @@ function ResidentDialogueDrawerInner() {
 
   const [activeCitizenId, setActiveCitizenId] = useState<string>('');
   const [targetContinentId, setTargetContinentId] = useState<string>('');
+  const [drawerTab, setDrawerTab] = useState<'chat' | 'listen'>(() =>
+    initialAction === 'listen' ? 'listen' : 'chat',
+  );
   const [intent, setIntent] = useState<ResidentActionIntent>('chat');
+  const lectureState = useLectureListenState();
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [briefingCollapsed, setBriefingCollapsed] = useState(false);
@@ -288,9 +297,13 @@ function ResidentDialogueDrawerInner() {
     } else if (!targetContinentId && activeContinents[0]) {
       setTargetContinentId(activeContinents[0].id);
     }
-    if (initialAction) {
+    if (initialAction === 'listen') {
+      setDrawerTab('listen');
+    } else if (initialAction) {
+      setDrawerTab('chat');
       setIntent(initialAction);
     } else {
+      setDrawerTab('chat');
       setIntent('chat');
     }
     if (obsidianReady) {
@@ -736,6 +749,52 @@ function ResidentDialogueDrawerInner() {
     }
   };
 
+  const handlePlantLectureBeacons = (
+    beacons: readonly AiBeaconSuggestion[],
+    anchorCityId: string,
+    targetContinent: Continent | null,
+  ) => {
+    const target = targetContinent ?? activeContinent ?? activeContinents[0] ?? null;
+    if (!target) {
+      showToast('请先在设置中创建至少一片科目大陆后再种植灯塔');
+      return;
+    }
+    let plantedCount = 0;
+    let skippedCount = 0;
+    for (const beacon of beacons) {
+      const latestNodes = useWorldStore.getState().nodes;
+      const existingInCont = latestNodes.filter(
+        (n) => !n.isDeleted && n.continentId === target.id,
+      );
+      const titleKey = normalizeNodeTitleKey(beacon.title);
+      if (existingInCont.some((n) => normalizeNodeTitleKey(n.title) === titleKey)) {
+        skippedCount += 1;
+        continue;
+      }
+      const anchorCity = anchorCityId
+        ? existingInCont.find((n) => n.id === anchorCityId && n.nodeType === 'city') ?? null
+        : null;
+      const spot = computeBeaconSpot(existingInCont, anchorCity);
+      createNode({
+        continentId: target.id,
+        nodeType: 'beacon',
+        title: beacon.title.slice(0, 32),
+        description: beacon.description,
+        x: spot.x,
+        y: spot.y,
+        fogRadius: 195,
+      });
+      plantedCount += 1;
+    }
+    if (plantedCount > 0) {
+      showToast(
+        `🏮 已从水课纪要一键种下 ${plantedCount} 座灯塔至「${target.name}」${skippedCount > 0 ? `（跳过 ${skippedCount} 座已存在）` : ''}！`,
+      );
+    } else {
+      showToast('这组课堂推荐灯塔均已存在，未重复种植');
+    }
+  };
+
   const handleSaveKeypointsToAha = (key: string, keypoints: readonly AiKeypointSuggestion[]) => {
     const summaryText = keypoints.map((kp, i) => `${i + 1}. ${kp.title}：${kp.summary}`).join('\n');
     const targetNode =
@@ -951,6 +1010,61 @@ function ResidentDialogueDrawerInner() {
           </div>
         </header>
 
+        {/* 顶层双模式切换：居民伴读对话 <-> 水课代听工作台 */}
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-[#F4EFE6]/10 bg-[#0A1122] px-4 py-2">
+          <button
+            type="button"
+            onClick={() => setDrawerTab('chat')}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+              drawerTab === 'chat'
+                ? 'bg-[#38BDF8]/22 text-white ring-1 ring-[#38BDF8]/50'
+                : 'bg-white/[0.04] text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>居民伴读对话</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrawerTab('listen')}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+              drawerTab === 'listen'
+                ? 'bg-amber-500/22 text-amber-100 ring-1 ring-amber-400/55'
+                : 'bg-white/[0.04] text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5 text-amber-300" />
+            <span>水课代听</span>
+            {(lectureState.status === 'listening' || lectureState.status === 'paused') && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-1.5 py-0.2 font-mono text-[10px] text-rose-200 ring-1 ring-rose-400/40">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
+                {formatLectureClock(lectureState.elapsedSec)}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {drawerTab === 'listen' ? (
+          <>
+            {actionToast && (
+              <div className="mx-4 mt-2.5 shrink-0 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-100">
+                {actionToast}
+              </div>
+            )}
+            <LectureListenPanel
+              activeCitizen={activeCitizen}
+              activeContinent={activeContinent}
+              onPlantBeacons={handlePlantLectureBeacons}
+              onOpenAiSettings={() => {
+                closeResidentDialogue();
+                setSettingsOpen(true, 'ai');
+              }}
+              onSwitchToChat={() => setDrawerTab('chat')}
+              onToast={showToast}
+            />
+          </>
+        ) : (
+          <>
         {/* 伴读每日纪要提醒卡片（按天缓存） */}
         <div className="shrink-0 border-b border-[#F4EFE6]/10 bg-[#0F1830]/75 px-4 py-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -1621,6 +1735,8 @@ function ResidentDialogueDrawerInner() {
             </button>
           </form>
         </div>
+          </>
+        )}
       </aside>
     </div>
   );

@@ -64,6 +64,19 @@ function decodeBase64Utf8(base64Raw: string): string {
   return new TextDecoder('utf-8').decode(bytes);
 }
 
+function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    for (let j = 0; j < slice.length; j += 1) {
+      binary += String.fromCharCode(slice[j]!);
+    }
+  }
+  return btoa(binary);
+}
+
 function loadTreeCache(): CachedObsidianTree | null {
   try {
     const raw = localStorage.getItem(TREE_CACHE_KEY);
@@ -539,4 +552,228 @@ export function searchObsidianNotes(
   });
 
   return scored.slice(0, limit).map((s) => s.file);
+}
+
+// ============================================================================
+// Obsidian 白名单目录安全写入（仅允许向用户明确授权的文件夹写入新 .md 笔记）
+// ============================================================================
+
+/** 读取用户在设置中明确授权允许写入的 Obsidian 文件夹白名单（默认空数组 = 全库只读禁止写入） */
+export function getObsidianWriteAllowedFolders(
+  settings: AiResidentSettings | undefined,
+): readonly string[] {
+  if (!settings?.obsidianWriteFolders || !Array.isArray(settings.obsidianWriteFolders)) {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      settings.obsidianWriteFolders
+        .map((f) => normalizeObsidianFolderPath(String(f)))
+        .filter(
+          (f) =>
+            f.length > 0 &&
+            !f.includes('..') &&
+            !f.toLowerCase().startsWith('.git') &&
+            !f.toLowerCase().startsWith('.obsidian'),
+        ),
+    ),
+  );
+}
+
+/** 清理文件名中的非法路径字符并强制补全 .md 后缀 */
+export function sanitizeObsidianMarkdownFileName(rawName: string): string {
+  const base = rawName
+    .trim()
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 72);
+  const safeBase = base || `水课纪要_${new Date().toISOString().slice(0, 10)}`;
+  return safeBase.toLowerCase().endsWith('.md') ? safeBase : `${safeBase}.md`;
+}
+
+/** 严格校验目标文件路径是否落在用户授权的写入白名单目录内（防止路径穿越与越权写入） */
+export function isPathAllowedForObsidianWrite(
+  settings: AiResidentSettings | undefined,
+  targetFilePath: string,
+): { readonly allowed: boolean; readonly normalizedPath: string; readonly reason?: string } {
+  const normalized = normalizeObsidianFolderPath(targetFilePath);
+  if (!normalized) {
+    return { allowed: false, normalizedPath: '', reason: '目标文件路径为空' };
+  }
+  if (normalized.includes('..') || /[\x00-\x1f]/.test(normalized)) {
+    return { allowed: false, normalizedPath: normalized, reason: '路径包含非法字符或上级目录跳转（..）' };
+  }
+  const lower = normalized.toLowerCase();
+  if (lower.startsWith('.git/') || lower.startsWith('.obsidian/') || !lower.endsWith('.md')) {
+    return { allowed: false, normalizedPath: normalized, reason: '仅允许在普通目录中写入 Markdown (.md) 文件' };
+  }
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash <= 0) {
+    return {
+      allowed: false,
+      normalizedPath: normalized,
+      reason: '出于安全限制，不允许向仓库根目录直接写入，请选择已授权的子文件夹',
+    };
+  }
+  const parentDirLower = normalized.slice(0, lastSlash).toLowerCase();
+  const allowedFolders = getObsidianWriteAllowedFolders(settings);
+  if (allowedFolders.length === 0) {
+    return {
+      allowed: false,
+      normalizedPath: normalized,
+      reason: '尚未授权任何可写入文件夹，请先在「设置 → AI 与笔记」中勾选允许写入的目录',
+    };
+  }
+  const matched = allowedFolders.some((dir) => {
+    const dirLower = dir.toLowerCase();
+    return parentDirLower === dirLower || parentDirLower.startsWith(`${dirLower}/`);
+  });
+  if (!matched) {
+    return {
+      allowed: false,
+      normalizedPath: normalized,
+      reason: `目标目录「${normalized.slice(0, lastSlash)}」不在允许写入白名单内`,
+    };
+  }
+  return { allowed: true, normalizedPath: normalized };
+}
+
+function encodeGitHubContentsPath(path: string): string {
+  return path
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+/**
+ * 将水课总结或学习纪要安全写入 Obsidian GitHub 私人仓库的「白名单授权文件夹」：
+ * - 双重白名单权限校验（绝不越权修改非授权目录）；
+ * - 若同名文件已存在且未允许覆盖，自动追加时间戳后缀防止误删既有笔记；
+ * - 写入成功后自动清理本地目录树缓存，立即可被 @ 引用。
+ */
+export async function writeObsidianNoteToGitHub(
+  settings: AiResidentSettings,
+  params: {
+    readonly folder: string;
+    readonly fileName: string;
+    readonly content: string;
+    readonly commitMessage?: string;
+    readonly allowOverwrite?: boolean;
+  },
+): Promise<{
+  readonly ok: boolean;
+  readonly path?: string;
+  readonly htmlUrl?: string;
+  readonly error?: string;
+}> {
+  if (!isObsidianConfigured(settings)) {
+    return { ok: false, error: '尚未配置 Obsidian GitHub 仓库或 Token' };
+  }
+  const cleanFolder = normalizeObsidianFolderPath(params.folder);
+  const safeFile = sanitizeObsidianMarkdownFileName(params.fileName);
+  let targetPath = `${cleanFolder}/${safeFile}`;
+
+  const check = isPathAllowedForObsidianWrite(settings, targetPath);
+  if (!check.allowed) {
+    return { ok: false, error: check.reason ?? '目标目录未被授权写入' };
+  }
+  targetPath = check.normalizedPath;
+
+  const repo = normalizeRepo(settings.obsidianRepo);
+  const branch = settings.obsidianBranch.trim() || 'main';
+  const apiBase = getApiBase(settings);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 22_000);
+  try {
+    // 1. 先检查同名文件是否存在，默认绝不静默覆盖既有笔记
+    let existingSha: string | undefined;
+    const probeUrl = `${apiBase}/repos/${repo}/contents/${encodeGitHubContentsPath(targetPath)}?ref=${encodeURIComponent(branch)}`;
+    const probeResp = await fetch(probeUrl, {
+      method: 'GET',
+      headers: buildHeaders(settings.obsidianToken),
+      signal: controller.signal,
+    });
+    if (probeResp.ok) {
+      const existing = (await probeResp.json()) as { readonly sha?: string };
+      if (params.allowOverwrite && existing.sha) {
+        existingSha = existing.sha;
+      } else {
+        const now = new Date();
+        const stamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+        const stem = safeFile.replace(/\.md$/i, '');
+        targetPath = `${cleanFolder}/${stem}-${stamp}.md`;
+      }
+    }
+
+    // 2. 再次校验最终路径（纵深防御）
+    const finalCheck = isPathAllowedForObsidianWrite(settings, targetPath);
+    if (!finalCheck.allowed) {
+      return { ok: false, error: finalCheck.reason ?? '最终路径未通过写入白名单校验' };
+    }
+
+    // 3. 调用 GitHub Contents API PUT 写入
+    const putUrl = `${apiBase}/repos/${repo}/contents/${encodeGitHubContentsPath(finalCheck.normalizedPath)}`;
+    const bodyPayload: Record<string, unknown> = {
+      message: params.commitMessage?.trim() || `docs(terra): add lecture note ${finalCheck.normalizedPath}`,
+      content: encodeBase64Utf8(params.content),
+      branch,
+    };
+    if (existingSha) {
+      bodyPayload.sha = existingSha;
+    }
+
+    const putResp = await fetch(putUrl, {
+      method: 'PUT',
+      headers: {
+        ...buildHeaders(settings.obsidianToken),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: controller.signal,
+    });
+
+    if (!putResp.ok) {
+      if (putResp.status === 401) {
+        return { ok: false, error: 'GitHub Token 无效或已过期，请检查设置' };
+      }
+      if (putResp.status === 403 || putResp.status === 404) {
+        return {
+          ok: false,
+          error: `GitHub 拒绝写入（HTTP ${putResp.status}）：请确认该仓库 Fine-grained Token 已开启「Contents: Read and write」权限`,
+        };
+      }
+      const errText = await putResp.text().catch(() => '');
+      return {
+        ok: false,
+        error: `写入失败（HTTP ${putResp.status}）${errText ? `：${errText.slice(0, 120)}` : ''}`,
+      };
+    }
+
+    const resultJson = (await putResp.json()) as {
+      readonly content?: { readonly path?: string; readonly html_url?: string };
+    };
+    try {
+      localStorage.removeItem(TREE_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+    return {
+      ok: true,
+      path: resultJson.content?.path ?? finalCheck.normalizedPath,
+      htmlUrl: resultJson.content?.html_url,
+    };
+  } catch (err) {
+    const msg =
+      err instanceof DOMException && err.name === 'AbortError'
+        ? '写入 GitHub 超时，请检查网络或代理设置'
+        : err instanceof Error
+          ? err.message
+          : '未知网络异常';
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timeout);
+  }
 }

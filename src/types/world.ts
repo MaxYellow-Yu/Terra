@@ -1099,22 +1099,39 @@ export type AiProviderPresetId =
   | 'ollama'
   | 'custom';
 
-/** AI 居民助手与 Obsidian GitHub 私人仓库配置（仅存本机与当前登录账号的私有云存档，绝不进入 Git） */
+/** 语音转文字（ASR / STT）服务商预设编码 */
+export type AsrProviderPresetId =
+  | 'siliconflow'
+  | 'deepseek'
+  | 'openai_compat'
+  | 'browser_speech';
+
+/** AI 居民助手、水课代听 ASR 与 Obsidian GitHub 私人仓库配置（仅存本机与当前登录账号的私有云存档，绝不进入 Git） */
 export interface AiResidentSettings {
   readonly providerPreset: AiProviderPresetId;
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;
+  /** 语音转文字（ASR）服务商预设（水课代听专用，默认硅基流动免费 SenseVoiceSmall） */
+  readonly asrProviderPreset?: AsrProviderPresetId;
+  /** 语音转文字接口地址（留空则按预设自动填充） */
+  readonly asrBaseUrl?: string;
+  /** 语音转文字独立 API Key（留空且与对话模型同服务商时自动复用 apiKey） */
+  readonly asrApiKey?: string;
+  /** 语音转文字模型名（如 FunAudioLLM/SenseVoiceSmall / deepseek-asr / whisper-1） */
+  readonly asrModel?: string;
   /** Obsidian GitHub 私人仓库，如 "owner/my-obsidian-vault" */
   readonly obsidianRepo: string;
   /** 分支名（默认 main） */
   readonly obsidianBranch: string;
-  /** GitHub Fine-grained Personal Access Token（仅需该仓库 Contents 只读权限） */
+  /** GitHub Fine-grained Personal Access Token（只读引用需 Contents: Read-only；写入指定目录需 Read and write） */
   readonly obsidianToken: string;
   /** 可选 GitHub API 基础地址/代理（留空默认 https://api.github.com） */
   readonly obsidianApiBase?: string;
   /** 科目大陆 ID → 关联的一个或多个 Obsidian 文件夹路径映射（兼容旧版单字符串与新版多目录数组） */
   readonly continentFolders?: Readonly<Record<EntityId, string | readonly string[]>>;
+  /** 允许 AI / 水课纪要写入新笔记的 Obsidian 文件夹白名单（默认空数组 = 禁止任何写入，严禁越权改动其他目录） */
+  readonly obsidianWriteFolders?: readonly string[];
 }
 
 /** 伴读伙伴每日纪要提醒缓存（按自然日缓存，每天最多调用 1 次 AI；未配 API 时自动使用本地引擎生成） */

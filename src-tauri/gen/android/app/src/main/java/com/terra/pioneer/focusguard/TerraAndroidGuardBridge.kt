@@ -68,6 +68,8 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             put("lastGuardDebugNote", FocusGuardForegroundService.lastGuardDebugNote)
             put("feedCurtainCanReadContent", TerraGuardAccessibilityService.canReadWindowContent)
             put("feedCurtainStatusNote", FeedCurtainManager.lastStatusNote)
+            put("recordAudioGranted", LectureListenService.hasRecordPermission(activity.applicationContext))
+            put("lectureListenRunning", LectureListenService.isRunning)
             put("platform", "android")
         }
         return obj.toString()
@@ -409,6 +411,102 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
             }
         }
         return if (enabled) "on" else "off"
+    }
+
+    // ==================== 水课代听（Android 原生息屏后台录音 + 震动通知） ====================
+
+    @JavascriptInterface
+    fun hasRecordAudioPermission(): Boolean {
+        return LectureListenService.hasRecordPermission(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun requestRecordAudioPermission(): String {
+        if (LectureListenService.hasRecordPermission(activity.applicationContext)) {
+            return "granted"
+        }
+        activity.runOnUiThread {
+            try {
+                androidx.core.app.ActivityCompat.requestPermissions(
+                    activity,
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                    20272,
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "requestRecordAudioPermission warning", t)
+            }
+        }
+        return "requested"
+    }
+
+    @JavascriptInterface
+    fun startLectureListen(configJson: String?): String {
+        if (!LectureListenService.hasRecordPermission(activity.applicationContext)) {
+            return "no_record_permission"
+        }
+        return try {
+            val intent = Intent(activity.applicationContext, LectureListenService::class.java).apply {
+                action = LectureListenService.ACTION_START
+                putExtra(LectureListenService.EXTRA_CONFIG_JSON, configJson.orEmpty())
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activity.applicationContext.startForegroundService(intent)
+            } else {
+                activity.applicationContext.startService(intent)
+            }
+            "ok"
+        } catch (t: Throwable) {
+            Log.e(TAG, "startLectureListen failed", t)
+            "error:${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    @JavascriptInterface
+    fun pauseLectureListen(paused: Boolean): String {
+        return try {
+            val intent = Intent(activity.applicationContext, LectureListenService::class.java).apply {
+                action = LectureListenService.ACTION_PAUSE
+                putExtra(LectureListenService.EXTRA_PAUSED, paused)
+            }
+            activity.applicationContext.startService(intent)
+            "ok"
+        } catch (t: Throwable) {
+            "error:${t.message}"
+        }
+    }
+
+    @JavascriptInterface
+    fun stopLectureListen(): String {
+        val snapBeforeStop = LectureListenService.getSnapshotJson()
+        try {
+            val intent = Intent(activity.applicationContext, LectureListenService::class.java).apply {
+                action = LectureListenService.ACTION_STOP
+            }
+            activity.applicationContext.startService(intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "stopLectureListen warning", t)
+        }
+        return snapBeforeStop
+    }
+
+    @JavascriptInterface
+    fun getLectureListenSnapshot(): String {
+        return LectureListenService.getSnapshotJson()
+    }
+
+    @JavascriptInterface
+    fun postLectureAlertNotification(title: String?, body: String?, urgent: Boolean): String {
+        return try {
+            LectureListenService.postSilentVibrateAlert(
+                context = activity.applicationContext,
+                title = title?.ifBlank { "⚡ 课堂重点提醒" } ?: "⚡ 课堂重点提醒",
+                body = body.orEmpty(),
+                urgent = urgent,
+            )
+            "ok"
+        } catch (t: Throwable) {
+            "error:${t.message}"
+        }
     }
 
     fun reapplyKeepScreenOnIfNeeded() {

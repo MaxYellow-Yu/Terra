@@ -59,6 +59,21 @@ class MainActivity : TauriActivity() {
     attachedWebView = webView
     webView.setBackgroundColor(Color.parseColor("#070B16"))
     webView.addJavascriptInterface(guardBridge, "TerraAndroidGuard")
+    com.terra.pioneer.focusguard.LectureListenService.attachWebView(webView)
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    attachedWebView?.post {
+      attachedWebView?.evaluateJavascript(
+        "window.dispatchEvent(new Event('terra:android-resume'));",
+        null,
+      )
+    }
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
@@ -104,6 +119,7 @@ class MainActivity : TauriActivity() {
     if (::guardBridge.isInitialized) {
       guardBridge.dispose()
     }
+    com.terra.pioneer.focusguard.LectureListenService.attachWebView(null)
     attachedWebView = null
     super.onDestroy()
   }
