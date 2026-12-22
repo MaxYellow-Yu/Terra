@@ -38,7 +38,10 @@ class TerraReminderReceiver : BroadcastReceiver() {
  */
 class TerraReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        Log.i("TerraReminderBoot", "Rescheduling reminders after ${intent?.action}")
-        TerraReminderManager.rescheduleAll(context.applicationContext)
+        val appCtx = context.applicationContext
+        Log.i("TerraReminderBoot", "Rescheduling reminders & syncing guard after ${intent?.action}")
+        TerraReminderManager.rescheduleAll(appCtx)
+        // 开机或覆盖安装后，若无障碍服务已连接则顺带触发一次帷幕复检
+        TerraGuardAccessibilityService.requestImmediateReevaluation()
     }
 }

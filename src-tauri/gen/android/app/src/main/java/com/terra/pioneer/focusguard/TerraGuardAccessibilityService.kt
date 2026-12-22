@@ -2,6 +2,7 @@ package com.terra.pioneer.focusguard
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -13,6 +14,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -20,6 +22,7 @@ import android.util.TypedValue
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
@@ -100,7 +103,9 @@ class TerraGuardAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastColorSampleMs = ConcurrentHashMap<String, Long>()
+    private val burstEvalToken = Any()
     private var lastEvalScheduledElapsedMs: Long = 0L
+    private var lastWindowsChangedEvalMs: Long = 0L
 
     @Volatile
     private var isColorSampleInFlight: Boolean = false
@@ -117,10 +122,15 @@ class TerraGuardAccessibilityService : AccessibilityService() {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                FeedCurtainManager.onScreenOff()
-            } else if (intent?.action == Intent.ACTION_USER_PRESENT) {
-                scheduleFeedEvaluation(immediate = false)
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    mainHandler.removeCallbacksAndMessages(burstEvalToken)
+                    FeedCurtainManager.onScreenOff()
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    // 华为/鸿蒙人脸与指纹解锁瞬间窗口层尚未解冻完毕，安排 4 点短脉冲复检跨过解锁过渡动画！
+                    scheduleBurstReevaluation(longArrayOf(160L, 520L, 1_100L, 2_200L))
+                }
             }
         }
     }
@@ -132,6 +142,7 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         try {
             val info = serviceInfo ?: AccessibilityServiceInfo()
             info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_VIEW_SELECTED or
                 AccessibilityEvent.TYPE_VIEW_SCROLLED
@@ -150,6 +161,7 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         try {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -161,11 +173,21 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             Log.w(TAG, "register screen receiver warning", t)
         }
 
+        // 重启开机或系统重新绑定无障碍后，主动巡检一次当前顶层窗口，确保 0 手动干预即刻恢复生效
+        scheduleBurstReevaluation(longArrayOf(400L, 1_500L))
         Log.i(TAG, "TerraGuardAccessibilityService connected (canReadWindowContent=$canReadWindowContent)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+
+        // 窗口栈增删变化（如截屏预览消失、多任务收起露回原 App、锁屏层撤掉）：
+        // 即使底层小红书/B站画面完全静止不发任何事件，也会立即触发真实顶层窗口复检！
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            handleWindowsChanged()
+            return
+        }
+
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         if (pkg.isEmpty()) return
 
@@ -174,8 +196,14 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 过滤输入法、系统通知栏、权限弹窗、管家进程等瞬态系统覆层
+        // 过滤输入法、系统通知栏、截屏录屏浮窗、权限弹窗、管家进程等瞬态系统覆层：
+        // 绝不清除 trackedPackage，同时预约一次轻量补检确保浮窗消失后帷幕自动恢复
         if (FocusGuardForegroundService.isTransientOverlayOrIme(pkg)) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                FeedCurtainManager.isAnyEnabled(applicationContext)
+            ) {
+                scheduleBurstReevaluation(longArrayOf(650L, 1_600L))
+            }
             return
         }
 
@@ -185,6 +213,26 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_SELECTED,
             -> handleContentOrSelectionChanged(pkg)
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> handleViewScrolled(event, pkg)
+        }
+    }
+
+    private fun handleWindowsChanged() {
+        if (!FeedCurtainManager.isAnyEnabled(applicationContext)) return
+        val now = SystemClock.elapsedRealtime()
+        if ((now - lastWindowsChangedEvalMs) < 180L) return
+        lastWindowsChangedEvalMs = now
+        scheduleFeedEvaluation(immediate = false, delayOverrideMs = 120L)
+    }
+
+    private fun scheduleBurstReevaluation(delaysMs: LongArray) {
+        mainHandler.removeCallbacksAndMessages(burstEvalToken)
+        val baseUptime = SystemClock.uptimeMillis()
+        for (delay in delaysMs) {
+            mainHandler.postAtTime(
+                { evaluateCurrentFeedSurface() },
+                burstEvalToken,
+                baseUptime + delay,
+            )
         }
     }
 
@@ -339,22 +387,98 @@ class TerraGuardAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(evalRunnable, delay)
     }
 
-    private fun evaluateCurrentFeedSurface() {
-        var pkg = trackedPackage
-        if (pkg.isEmpty()) {
-            pkg = try {
-                rootInActiveWindow?.packageName?.toString()?.trim().orEmpty()
-            } catch (_: Throwable) {
-                ""
+    private fun isDeviceLockedOrScreenOff(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) return true
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
+    }
+
+    /**
+     * 实时反查屏幕上最顶层的真实应用窗口（TYPE_APPLICATION），彻底摆脱对过期 trackedPackage 的依赖：
+     * 解决截屏浮窗消失、多任务切回原 App、锁屏解锁或重启开机后画面静止不发事件导致帷幕无法唤起的核心问题！
+     */
+    private fun resolveTopApplicationWindow(): Pair<String, AccessibilityNodeInfo?> {
+        val selfPkg = applicationContext.packageName
+        var bestPkg = ""
+        var bestRoot: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+
+        try {
+            val winList = windows
+            if (!winList.isNullOrEmpty()) {
+                for (w in winList) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val root = w.root ?: continue
+                    val wPkg = root.packageName?.toString()?.trim().orEmpty()
+                    if (wPkg.isEmpty() || wPkg == selfPkg) continue
+                    if (FocusGuardForegroundService.isTransientOverlayOrIme(wPkg)) continue
+
+                    // 层级越高、带焦点或激活态的应用窗口得分越高
+                    val score = w.layer * 10 +
+                        (if (w.isFocused) 1000 else 0) +
+                        (if (w.isActive) 500 else 0)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestPkg = wPkg
+                        bestRoot = root
+                    }
+                }
             }
-            if (FeedCurtainDetector.isTargetPackage(pkg)) {
-                trackedPackage = pkg
-            }
+        } catch (_: Throwable) {
         }
+
+        if (bestPkg.isNotEmpty()) {
+            return Pair(bestPkg, bestRoot)
+        }
+
+        // 回退读取 rootInActiveWindow
+        try {
+            val active = rootInActiveWindow
+            val aPkg = active?.packageName?.toString()?.trim().orEmpty()
+            if (aPkg.isNotEmpty() && aPkg != selfPkg && !FocusGuardForegroundService.isTransientOverlayOrIme(aPkg)) {
+                return Pair(aPkg, active)
+            }
+        } catch (_: Throwable) {
+        }
+
+        return Pair(trackedPackage, null)
+    }
+
+    private fun evaluateCurrentFeedSurface() {
+        if (isDeviceLockedOrScreenOff()) {
+            FeedCurtainManager.onScreenOff()
+            return
+        }
+
+        val (resolvedPkg, resolvedRoot) = resolveTopApplicationWindow()
+        val pkg = resolvedPkg.ifEmpty { trackedPackage }
         if (pkg.isEmpty() || !FeedCurtainDetector.isTargetPackage(pkg)) {
+            if (pkg.isNotEmpty() && pkg != trackedPackage) {
+                trackedPackage = pkg
+                trackedActivityClass = ""
+            }
             FeedCurtainManager.onLeftTargetApps(pkg.ifBlank { null })
             return
         }
+
+        // 若实时窗口反查发现已回到目标 App（如多任务热切回/解锁/重启），自动同步包名并补回丢失的 Activity 类名
+        val pkgSwitched = pkg != trackedPackage
+        if (pkgSwitched) {
+            trackedPackage = pkg
+            trackedActivityClass = ""
+        }
+        if (trackedActivityClass.isEmpty()) {
+            val recoveredCls = FocusGuardForegroundService.resolveLatestActivityClassForPackage(
+                applicationContext,
+                pkg,
+            )
+            if (recoveredCls.isNotEmpty()) {
+                trackedActivityClass = recoveredCls
+                lastActivityClassName = recoveredCls
+            }
+        }
+
         if (!FeedCurtainManager.isPackageEnabled(applicationContext, pkg)) {
             FeedCurtainManager.onLeftTargetApps(pkg)
             return
@@ -366,7 +490,7 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        val root = findTargetRootNode(pkg)
+        val root = resolvedRoot ?: findTargetRootNode(pkg)
         if (root != null) {
             canReadWindowContent = true
         }

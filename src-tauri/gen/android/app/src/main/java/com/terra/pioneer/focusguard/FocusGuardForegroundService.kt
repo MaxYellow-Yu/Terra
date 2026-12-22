@@ -159,19 +159,63 @@ class FocusGuardForegroundService : Service() {
 
         private val cooldownMap = ConcurrentHashMap<String, Long>()
 
-        /** 不会替代真正前台 App 的系统瞬态层（输入法、通知栏、权限弹窗、管家进程等） */
+        /** 不会替代真正前台 App 的系统瞬态层（输入法、通知栏、截屏录屏、杂志锁屏、权限弹窗、管家进程等） */
         fun isTransientOverlayOrIme(pkg: String): Boolean {
             val lower = pkg.lowercase(Locale.US)
             return lower == "android" ||
                 lower == "com.android.systemui" ||
                 lower == "com.huawei.systemmanager" ||
                 lower == "com.huawei.powergenie" ||
+                lower == "com.huawei.aod" ||
+                lower == "com.hihonor.aod" ||
+                lower == "com.huawei.magazine" ||
+                lower == "com.hihonor.magazine" ||
+                lower == "com.huawei.hiassistant" ||
+                lower == "com.huawei.vassistant" ||
                 lower == "com.android.permissioncontroller" ||
                 lower == "com.google.android.permissioncontroller" ||
+                lower.contains("screenshot") ||
+                lower.contains("screenrecorder") ||
+                lower.contains("smartscreenshot") ||
                 lower.contains("inputmethod") ||
                 lower.contains(".ime") ||
                 lower.contains("keyguard") ||
                 lower.contains("spellchecker")
+        }
+
+        /**
+         * 辅助恢复目标 App 最近一次处于前台的 Activity 类名：
+         * 解决锁屏解锁、多任务热切回或重启后无障碍未收到新 TYPE_WINDOW_STATE_CHANGED 时
+         * 微信视频号 / 小红书视频流 / B站竖屏播放器类名丢失的问题。
+         */
+        fun resolveLatestActivityClassForPackage(context: Context, targetPkg: String): String {
+            if (targetPkg.isBlank()) return ""
+            return try {
+                val usm = context.applicationContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                    ?: return ""
+                val now = System.currentTimeMillis()
+                val events = usm.queryEvents(now - 15 * 60 * 1000L, now)
+                val ev = UsageEvents.Event()
+                var latestCls = ""
+                var latestTs = 0L
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev)
+                    if (ev.packageName != targetPkg) continue
+                    @Suppress("DEPRECATION")
+                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                        ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+                    ) {
+                        val cls = ev.className.orEmpty()
+                        if (cls.isNotBlank() && ev.timeStamp >= latestTs) {
+                            latestTs = ev.timeStamp
+                            latestCls = cls
+                        }
+                    }
+                }
+                latestCls
+            } catch (_: Throwable) {
+                ""
+            }
         }
 
         /** 真正的桌面 Launcher（用户按 Home 返回桌面时应重置触发锁） */

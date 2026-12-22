@@ -223,10 +223,14 @@ object FeedCurtainManager {
 
     fun onLeftTargetApps(newPackage: String?) {
         val now = SystemClock.elapsedRealtime()
+        val isTransientLauncherSwitch = newPackage != null && FocusGuardForegroundService.isLauncherPackage(newPackage)
         activeAppKey?.let { prevKey ->
             val prevState = stateOf(prevKey)
             prevState.leftAppAtElapsedMs = now
-            prevState.resetVideoSession()
+            // 仅切去其他正常 App 时彻底重置视频会话；若只是滑出多任务视图又立刻切回，保留已触发拦截态防绕过
+            if (!isTransientLauncherSwitch) {
+                prevState.resetVideoSession()
+            }
         }
         activeAppKey = null
         if (overlayController?.isShowing == true) {
@@ -240,9 +244,8 @@ object FeedCurtainManager {
     fun onScreenOff() {
         val now = SystemClock.elapsedRealtime()
         activeAppKey?.let { prevKey ->
-            val prevState = stateOf(prevKey)
-            prevState.leftAppAtElapsedMs = now
-            prevState.resetVideoSession()
+            // 息屏仅收起悬浮窗、记录离开时间，保留 videoSwipeBlocked 防止锁屏再开绕过刚刚拦截的视频帷幕
+            stateOf(prevKey).leftAppAtElapsedMs = now
         }
         activeAppKey = null
         overlayController?.dismiss()
@@ -397,18 +400,21 @@ object FeedCurtainManager {
         val now = SystemClock.elapsedRealtime()
         val st = stateOf(result.appKey)
 
-        // 若之前彻底离开该 App 超过 60 秒且未在放行期内，清理历史到期呼吸状态
+        // 若之前彻底离开该 App 超过 60 秒且未在放行期内，清理历史到期呼吸状态；若离开桌面超过 5 秒也清理旧视频会话
         if (activeAppKey != result.appKey) {
             activeAppKey?.let { prevKey ->
                 if (prevKey != result.appKey) {
                     stateOf(prevKey).leftAppAtElapsedMs = now
                 }
             }
-            if (st.leftAppAtElapsedMs > 0L &&
-                (now - st.leftAppAtElapsedMs) > BREATHING_RESET_AWAY_MS &&
-                st.passExpiresAtElapsedMs <= now
-            ) {
-                st.passExpiredNeedsBreathing = false
+            if (st.leftAppAtElapsedMs > 0L) {
+                val awayMs = now - st.leftAppAtElapsedMs
+                if (awayMs > BREATHING_RESET_AWAY_MS && st.passExpiresAtElapsedMs <= now) {
+                    st.passExpiredNeedsBreathing = false
+                }
+                if (awayMs > 12_000L && !st.videoSwipeBlocked) {
+                    st.resetVideoSession()
+                }
             }
             st.leftAppAtElapsedMs = 0L
             activeAppKey = result.appKey
