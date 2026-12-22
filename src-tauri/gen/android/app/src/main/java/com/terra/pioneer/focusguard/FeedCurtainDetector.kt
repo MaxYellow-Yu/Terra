@@ -175,12 +175,17 @@ object FeedCurtainDetector {
 
         if (isPlayerActivity) {
             val hasLongVideoTabs = snapshot.anyTextMatches("简介") && snapshot.anyTextMatches("评论")
-            // 排除 B站新版 VertexActivity 承载的图文动态/专栏帖子：
-            // 图文动态与竖屏短视频共用 VertexActivity，但图文页无视频播放器控件（无弹幕/倍速/清屏/暂停播放）且含动态详情/平铺评论特征
-            val isGraphicPost = !snapshot.hasStoryResourceId &&
+            // 排除 B站新版 VertexActivity 承载的图文动态/专栏帖子（实机控件树特征）：
+            // 1. 底部常驻独立评论栏（如「点我发评论」「发一条友善的评论」且不含「弹幕」），在任何滚动深度均位于 BFS 前 25 个节点内；
+            // 2. 顶部导航栏右上角出现「转发」图标（竖屏短视频的转发按钮位于右下侧边栏而非顶栏）；
+            // 3. 即使后台音乐/B站音频处于播放态（isMusicActive=true），只要命中上述图文固定栏特征即强制归类为图文帖子！
+            val isExplicitGraphicPost = !snapshot.hasStoryResourceId &&
                 !snapshot.hasFullscreenVideoPlayControl &&
-                !snapshot.hasVideoPlayerControls &&
-                (snapshot.hasGraphicPostMarkers || snapshot.hasOverlaySheetOpen)
+                (
+                    snapshot.hasGraphicBottomCommentBar ||
+                        snapshot.hasGraphicTopShareBar ||
+                        (!snapshot.hasVideoPlayerControls && (snapshot.hasGraphicPostMarkers || snapshot.hasOverlaySheetOpen))
+                    )
 
             val isVideoPlayingNow = try {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -189,8 +194,8 @@ object FeedCurtainDetector {
                 false
             }
 
-            // 只有明确具备视频播放器特征（story ID / 视频播放控制层 / 弹幕倍速清屏控件 / 竖屏全屏翻页且音频正在播放）才判为竖屏短视频流！
-            val isStoryOrVerticalStream = !hasLongVideoTabs && !isGraphicPost && (
+            // 只有明确非图文帖子、非长视频详情，且具备真实视频播放信号时，才判为竖屏短视频流！
+            val isStoryOrVerticalStream = !hasLongVideoTabs && !isExplicitGraphicPost && (
                 snapshot.hasStoryResourceId ||
                     snapshot.hasFullscreenVideoPlayControl ||
                     snapshot.hasVideoPlayerControls ||
@@ -217,8 +222,8 @@ object FeedCurtainDetector {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
                     surface = SurfaceType.SINGLE_CONTENT,
-                    surfaceLabel = if (isGraphicPost) "B站图文动态" else "B站单条视频",
-                    debugReason = if (isGraphicPost) "Bili graphic post ($activityClassName)" else "Bili normal long-form video (2A safe)",
+                    surfaceLabel = if (isExplicitGraphicPost) "B站图文动态" else "B站单条视频",
+                    debugReason = if (isExplicitGraphicPost) "Bili graphic post ($activityClassName)" else "Bili normal long-form video (2A safe)",
                     videoFingerprint = fp,
                     hasOverlaySheetOpen = commentSheetOrTabActive,
                 )
@@ -230,8 +235,21 @@ object FeedCurtainDetector {
             item.label in BILI_BOTTOM_LABELS && item.bounds.bottom >= (screenH * 0.91f).toInt()
         }
         if (bottomTabs.size < 2) {
+            val isFallbackGraphicPost = !snapshot.hasStoryResourceId &&
+                !snapshot.hasFullscreenVideoPlayControl &&
+                (snapshot.hasGraphicBottomCommentBar || snapshot.hasGraphicTopShareBar || snapshot.hasGraphicPostMarkers)
+            if (isFallbackGraphicPost) {
+                return DetectionResult(
+                    appKey = APP_KEY_BILI,
+                    surface = SurfaceType.SINGLE_CONTENT,
+                    surfaceLabel = "B站图文动态",
+                    debugReason = "Bili graphic post via tree fallback",
+                    videoFingerprint = snapshot.buildUpperVideoFingerprint(),
+                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
+                )
+            }
             if (snapshot.hasFullscreenVerticalPager &&
-                (snapshot.hasStoryResourceId || snapshot.hasFullscreenVideoPlayControl || snapshot.hasRightSideActionStack)
+                (snapshot.hasStoryResourceId || snapshot.hasFullscreenVideoPlayControl || snapshot.hasVideoPlayerControls || snapshot.hasRightSideActionStack)
             ) {
                 return DetectionResult(
                     appKey = APP_KEY_BILI,
@@ -555,6 +573,8 @@ object FeedCurtainDetector {
         var hasFullscreenVideoPlayControl = false
         var hasVideoPlayerControls = false
         var hasGraphicPostMarkers = false
+        var hasGraphicBottomCommentBar = false
+        var hasGraphicTopShareBar = false
         var hasTopNoteAuthorBar = false
         var hasOverlaySheetOpen = false
         var isBiliCommentTabSelected = false
@@ -653,7 +673,30 @@ object FeedCurtainDetector {
                         snapshot.hasVideoPlayerControls = true
                     }
 
-                    // 识别 B站图文动态 / 专栏帖子特征（用于与共用 VertexActivity 的竖屏短视频精准区隔）
+                    // 识别 B站图文动态 / 专栏帖子常驻固定栏特征（位于滚动列表外部，无论下滑多深都稳定存在）：
+                    // 1. 底部常驻「点我发评论 / 写评论 / 发一条友善的评论」输入栏（竖屏短视频底栏为「点我发弹幕」）
+                    if (tmpRect.top >= screenH * 0.88f &&
+                        !rawText.contains("弹幕") &&
+                        (
+                            rawText == "点我发评论" ||
+                                rawText.contains("发评论") ||
+                                rawText.contains("写评论") ||
+                                rawText.contains("友善的评论") ||
+                                rawText.contains("善语结善缘")
+                            )
+                    ) {
+                        snapshot.hasGraphicBottomCommentBar = true
+                    }
+
+                    // 2. 顶部导航栏右上角「转发」按钮（实机 bounds=[994,138][1148,306]，竖屏短视频的转发位于右下侧边栏）
+                    if (tmpRect.top <= screenH * 0.16f &&
+                        tmpRect.left >= screenW * 0.65f &&
+                        rawDesc == "转发"
+                    ) {
+                        snapshot.hasGraphicTopShareBar = true
+                    }
+
+                    // 3. 正文内动态详情 / 专栏 / 编辑时间特征
                     if (rawText == "动态详情" || rawText == "图文" || rawText == "专栏" ||
                         rawText.startsWith("编辑于") || rawText.startsWith("发布于") ||
                         rawText.contains("人赞过") || rawText.contains("赞了") ||
