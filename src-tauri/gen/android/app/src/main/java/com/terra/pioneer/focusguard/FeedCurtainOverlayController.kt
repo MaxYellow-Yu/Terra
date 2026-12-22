@@ -68,12 +68,12 @@ class FeedCurtainOverlayController(private val context: Context) {
         val titleText: String,
         val subtitleText: String,
         val primaryButtonText: String,
-        val secondaryButtonText: String,
+        val secondaryButtonText: String? = null,
         val tertiaryButtonText: String? = null,
         val requireBreathing: Boolean = false,
         val pauseAudio: Boolean = false,
         val onPrimaryAction: () -> Unit,
-        val onSecondaryAction: () -> Unit,
+        val onSecondaryAction: (() -> Unit)? = null,
         val onTertiaryAction: (() -> Unit)? = null,
     )
 
@@ -280,35 +280,39 @@ class FeedCurtainOverlayController(private val context: Context) {
             }
         }
 
-        val secondaryBtn = Button(context).apply {
-            text = if (spec.requireBreathing) "${spec.secondaryButtonText} (10s)" else spec.secondaryButtonText
-            isAllCaps = false
-            stateListAnimator = null
-            elevation = 0f
-            isEnabled = !spec.requireBreathing
-            alpha = if (spec.requireBreathing) 0.45f else 1.0f
-            setTextColor(theme.secondaryBtnTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            background = roundedColorDrawable(
-                theme.secondaryBtnBgColor,
-                dp(22).toFloat(),
-                theme.secondaryBtnStrokeColor,
-            )
-            setPadding(dp(18), dp(11), dp(18), dp(11))
-            layoutParams = LinearLayout.LayoutParams(
-                btnMaxWidth,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = dp(10)
+        val secondaryBtn: Button? = if (!spec.secondaryButtonText.isNullOrBlank() && spec.onSecondaryAction != null) {
+            Button(context).apply {
+                text = if (spec.requireBreathing) "${spec.secondaryButtonText} (10s)" else spec.secondaryButtonText
+                isAllCaps = false
+                stateListAnimator = null
+                elevation = 0f
+                isEnabled = !spec.requireBreathing
+                alpha = if (spec.requireBreathing) 0.45f else 1.0f
+                setTextColor(theme.secondaryBtnTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                background = roundedColorDrawable(
+                    theme.secondaryBtnBgColor,
+                    dp(22).toFloat(),
+                    theme.secondaryBtnStrokeColor,
+                )
+                setPadding(dp(18), dp(11), dp(18), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    btnMaxWidth,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(10)
+                }
+                setOnClickListener {
+                    dismiss()
+                    spec.onSecondaryAction.invoke()
+                }
             }
-            setOnClickListener {
-                dismiss()
-                spec.onSecondaryAction()
-            }
+        } else {
+            null
         }
 
         contentColumn.addView(primaryBtn)
-        contentColumn.addView(secondaryBtn)
+        secondaryBtn?.let { contentColumn.addView(it) }
 
         if (!spec.tertiaryButtonText.isNullOrBlank() && spec.onTertiaryAction != null) {
             val tertiaryView = TextView(context).apply {
@@ -451,14 +455,18 @@ class FeedCurtainOverlayController(private val context: Context) {
                     val secs = ((millisUntilFinished + 999L) / 1000L).toInt()
                     val phase = if (secs > 6) "深吸气" else "缓缓呼气"
                     targetCountdown.text = "$phase · ${secs}s"
-                    secondaryBtn.text = "${spec.secondaryButtonText} (${secs}s)"
+                    if (secondaryBtn != null && !spec.secondaryButtonText.isNullOrBlank()) {
+                        secondaryBtn.text = "${spec.secondaryButtonText} (${secs}s)"
+                    }
                 }
 
                 override fun onFinish() {
                     targetCountdown.text = "呼吸完成 · 自主决定下一步"
-                    secondaryBtn.text = spec.secondaryButtonText
-                    secondaryBtn.isEnabled = true
-                    secondaryBtn.alpha = 1.0f
+                    if (secondaryBtn != null && !spec.secondaryButtonText.isNullOrBlank()) {
+                        secondaryBtn.text = spec.secondaryButtonText
+                        secondaryBtn.isEnabled = true
+                        secondaryBtn.alpha = 1.0f
+                    }
                 }
             }.start()
         }

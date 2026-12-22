@@ -2005,7 +2005,7 @@ export function SettingsModal({
                         <span>防推荐流帷幕（日常 &amp; 专注期全天候生效）</span>
                       </div>
                       <div className="mt-0.5 text-[10.5px] leading-relaxed text-[#94A3B8]">
-                        100% 实色遮蔽首页推荐流与竖屏短视频，顶部搜索/关注/底栏始终可用；放行到期弹出 10 秒呼吸缓冲（单条普通视频/笔记不打断）
+                        小红书/B站：100% 实色隐藏首页推荐流（不设放行入口），搜索/关注/单条视频与刷评论不受影响，下滑切下一条视频立刻醒帘；微信视频号支持临时查看与到期 10 秒呼吸缓冲
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -2087,27 +2087,13 @@ export function SettingsModal({
                     ))}
                   </div>
 
-                  {/* 放行时长选择 */}
+                  {/* 微信视频号临时查看时长选择（B站/小红书已移除放行入口，彻底杜绝放纵） */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F4EFE6]/10 bg-[#070D1B]/85 px-3 py-2">
+                    <span className="text-[10.5px] text-[#94A3B8]">
+                      小红书 / B站已关闭放行入口（仅保留搜索、关注与单条内容）
+                    </span>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10.5px] text-[#94A3B8]">小红书/B站有意识放行：</span>
-                      {[5, 10, 15].map((mins) => (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => handleUpdateFeedCurtain({ passDurationMinutes: mins })}
-                          className={`rounded-lg px-2 py-0.5 text-[10.5px] font-semibold transition ${
-                            guardRules.feedCurtain.passDurationMinutes === mins
-                              ? 'bg-[#38BDF8] text-[#070B16]'
-                              : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
-                          }`}
-                        >
-                          {mins} 分钟
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10.5px] text-[#94A3B8]">视频号临时看：</span>
+                      <span className="text-[10.5px] text-[#94A3B8]">微信视频号临时看：</span>
                       {[1, 3, 5].map((mins) => (
                         <button
                           key={mins}

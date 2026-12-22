@@ -278,14 +278,17 @@ class TerraGuardAccessibilityService : AccessibilityService() {
             val dm = resources.displayMetrics
             val screenW = dm.widthPixels.coerceAtLeast(720)
             val screenH = dm.heightPixels.coerceAtLeast(1280)
-            var isFullscreenScroll = isViewPager
+            var isFullscreenScroll = false
             try {
                 val src = event.source
                 if (src != null) {
                     val r = Rect()
                     src.getBoundsInScreen(r)
-                    isFullscreenScroll = r.width() >= (screenW * 0.85f).toInt() &&
-                        r.height() >= (screenH * 0.78f).toInt()
+                    // 关键防评论误触：真正的全屏竖屏视频翻页容器一定从屏幕最顶端开始（top <= 8%）且占满全屏高度（>= 85%）；
+                    // 无论评论区抽屉拉得多高，评论列表的 top 都在屏幕 15%~35% 以下，绝不会命中！
+                    isFullscreenScroll = r.top <= (screenH * 0.08f).toInt() &&
+                        r.width() >= (screenW * 0.85f).toInt() &&
+                        r.height() >= (screenH * 0.85f).toInt()
                 }
             } catch (_: Throwable) {
             }

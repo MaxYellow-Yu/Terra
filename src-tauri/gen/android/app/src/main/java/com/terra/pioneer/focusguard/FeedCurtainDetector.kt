@@ -179,7 +179,13 @@ object FeedCurtainDetector {
             val isStoryOrVerticalStream = snapshot.hasStoryResourceId ||
                 (!hasLongVideoTabs && isBiliComposeVertex) ||
                 (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || snapshot.hasFullscreenVideoPlayControl))
-            val fp = snapshot.buildVideoFingerprint()
+            // 若在 B站普通长视频页选中了「评论」Tab 或展开了评论抽屉，标记为评论浏览态，绝不因刷评论误触帷幕
+            val commentSheetOrTabActive = snapshot.hasOverlaySheetOpen || snapshot.isBiliCommentTabSelected
+            val fp = if (isStoryOrVerticalStream) {
+                snapshot.buildVideoFingerprint()
+            } else {
+                snapshot.buildUpperVideoFingerprint()
+            }
             return if (isStoryOrVerticalStream) {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
@@ -188,7 +194,7 @@ object FeedCurtainDetector {
                     surfaceLabel = "B站竖屏短视频流",
                     debugReason = "Bili vertical/story player ($activityClassName)",
                     videoFingerprint = fp,
-                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
+                    hasOverlaySheetOpen = commentSheetOrTabActive,
                 )
             } else {
                 DetectionResult(
@@ -197,7 +203,7 @@ object FeedCurtainDetector {
                     surfaceLabel = "B站单条视频",
                     debugReason = "Bili normal long-form video (2A safe)",
                     videoFingerprint = fp,
-                    hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
+                    hasOverlaySheetOpen = commentSheetOrTabActive,
                 )
             }
         }
@@ -412,13 +418,11 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS safe bottom tab")
         }
 
-        val bottomBarTop = computeBottomNavContainerTop(
+        val bottomBarTop = computeXhsBottomBarTop(
             context = context,
             bottomTabs = bottomTabs,
             screenW = screenW,
             screenH = screenH,
-            extraInsetDp = 9,
-            allowTallTabTopFlush = true,
         )
 
         val videoBottomTab = bottomTabs.firstOrNull { (it.label == "热门" || it.label == "视频") && it.selected }
@@ -518,6 +522,7 @@ object FeedCurtainDetector {
         val bottomItems = mutableListOf<TabItem>()
         val allShortTexts = HashSet<String>()
         val identityTokens = LinkedHashSet<String>()
+        val upperIdentityTokens = LinkedHashSet<String>()
         var hasFocusedEditText = false
         var hasStoryResourceId = false
         var hasVideoFeedResourceId = false
@@ -525,6 +530,7 @@ object FeedCurtainDetector {
         var hasFullscreenVideoPlayControl = false
         var hasTopNoteAuthorBar = false
         var hasOverlaySheetOpen = false
+        var isBiliCommentTabSelected = false
         var rightEdgeActionCount = 0
 
         val hasRightSideActionStack: Boolean
@@ -535,6 +541,11 @@ object FeedCurtainDetector {
         fun buildVideoFingerprint(): String {
             if (identityTokens.isEmpty()) return ""
             return identityTokens.take(6).joinToString("|")
+        }
+
+        fun buildUpperVideoFingerprint(): String {
+            if (upperIdentityTokens.isEmpty()) return ""
+            return upperIdentityTokens.take(5).joinToString("|")
         }
     }
 
@@ -622,15 +633,17 @@ object FeedCurtainDetector {
                         snapshot.hasTopNoteAuthorBar = true
                     }
 
-                    // 检测评论区/分享抽屉是否展开（展开期间滚动评论区绝不误判为切换下一条视频）
-                    if (rawText.startsWith("共") && rawText.endsWith("条评论") ||
-                        rawText == "全部评论" ||
-                        rawText == "热门评论" ||
-                        rawText == "分享给" ||
-                        rawText == "分享至" ||
-                        rawText == "发送给朋友"
-                    ) {
+                    // 检测评论区/分享抽屉是否展开（展开期间滚动评论区绝不误判为切换下一条视频！）
+                    if (isCommentOrSheetMarker(rawText, rawDesc)) {
                         snapshot.hasOverlaySheetOpen = true
+                    }
+
+                    // 检测 B站视频详情页的「评论」Tab 是否处于选中态
+                    if (rawText == "评论" &&
+                        tmpRect.top in (screenH * 0.20f).toInt()..(screenH * 0.55f).toInt() &&
+                        isNodeOrAncestorSelected(node, rawDesc)
+                    ) {
+                        snapshot.isBiliCommentTabSelected = true
                     }
 
                     // 采集视频身份指纹（作者名/标题/文案），用于精准判断“是否切换到了下一条视频”，免疫点赞/暂停/进度条变化
@@ -639,7 +652,11 @@ object FeedCurtainDetector {
                         tmpRect.bottom <= (screenH * 0.94f).toInt() &&
                         !isTransientVideoUiText(rawText)
                     ) {
-                        snapshot.identityTokens.add(rawText.take(36))
+                        val token = rawText.take(36)
+                        snapshot.identityTokens.add(token)
+                        if (tmpRect.bottom <= (screenH * 0.56f).toInt()) {
+                            snapshot.upperIdentityTokens.add(token)
+                        }
                     }
 
                     val label = normalizeShortLabel(rawText, rawDesc)
@@ -768,6 +785,72 @@ object FeedCurtainDetector {
             return (containerBottom - dp(context, 4)).coerceAtLeast(safeMinBelowUnderline)
         }
         return (tabMaxBottom + dp(context, 4)).coerceAtLeast(safeMinBelowUnderline)
+    }
+
+    /**
+     * 小红书专用底栏贴齐算法：
+     * 无论底栏节点拿到的是纯文字（y≈2716..2780）还是满高单元格（y≈2674..2832），
+     * 它们的垂直中心 centerY 都稳定落在底栏正中（约 2750px），而纯黑底栏顶边位于 centerY 上方约 21dp，
+     * 红「+」号位于 centerY 上方约 19dp，文字位于 centerY 上方约 10dp。
+     * 直接锚定到 centerY - 19dp，即可稳定覆盖至纯黑底栏顶边内侧 ~4~6px，彻底消除白缝且绝不压「+」号与文字！
+     */
+    private fun computeXhsBottomBarTop(
+        context: Context,
+        bottomTabs: List<TabItem>,
+        screenW: Int,
+        screenH: Int,
+    ): Int {
+        val regularTabs = bottomTabs.filter { it.label != "发布" && it.label != "+" }
+        val refTabs = if (regularTabs.isNotEmpty()) regularTabs else bottomTabs
+        val avgCenterY = refTabs.map { it.bounds.centerY() }.average().toInt()
+        // 基于底栏文字垂直中心向上退 20dp（560dpi 下约 70px），落入纯黑底栏顶边内侧 ~6px，0 缝隙且稳居「+」号与文字上方
+        val centerAnchoredEdge = avgCenterY - dp(context, 20)
+
+        val containerTop = bottomTabs
+            .mapNotNull { it.barContainerBounds }
+            .filter {
+                it.width() >= (screenW * 0.85f).toInt() &&
+                    it.bottom >= (screenH * 0.94f).toInt() &&
+                    it.top >= (screenH * 0.88f).toInt()
+            }
+            .minOfOrNull { it.top }
+
+        val candidate = if (containerTop != null) {
+            maxOf(containerTop + dp(context, 9), centerAnchoredEdge)
+        } else {
+            centerAnchoredEdge
+        }
+        // 绝对安全下限：封顶于文字中心上方 19dp，绝不压到中间红色「+」号按钮或文字
+        val absoluteSafeMax = avgCenterY - dp(context, 19)
+        return candidate.coerceAtMost(absoluteSafeMax)
+    }
+
+    private fun isCommentOrSheetMarker(rawText: String, rawDesc: String): Boolean {
+        if (rawText.contains("条评论") || rawText.contains("条回复")) return true
+        if (rawText == "全部评论" ||
+            rawText == "热门评论" ||
+            rawText == "按热度" ||
+            rawText == "按时间" ||
+            rawText == "展开更多回复" ||
+            rawText == "作者赞过" ||
+            rawText == "作者回复过" ||
+            rawText == "分享给" ||
+            rawText == "分享至" ||
+            rawText == "发送给朋友" ||
+            rawText.startsWith("展开") && rawText.endsWith("条回复") ||
+            rawText.startsWith("有爱评论") ||
+            rawText.startsWith("善语结善缘") ||
+            rawText.startsWith("爱评论的人") ||
+            rawText.startsWith("回复 ") ||
+            rawText.startsWith("回复@") ||
+            rawText.contains("发一条友善的评论")
+        ) {
+            return true
+        }
+        if (rawDesc.contains("关闭评论") || rawDesc.contains("收起评论")) {
+            return true
+        }
+        return false
     }
 
     private fun computeBottomNavContainerTop(

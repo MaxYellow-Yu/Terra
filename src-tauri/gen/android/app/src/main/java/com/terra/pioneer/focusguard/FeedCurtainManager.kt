@@ -67,6 +67,7 @@ object FeedCurtainManager {
         var videoEntryGraceUntilElapsedMs: Long = 0L
         var videoSwipeBlocked: Boolean = false
         var lastOverlaySheetOpen: Boolean = false
+        var commentSheetGraceUntilElapsedMs: Long = 0L
 
         fun resetVideoSession() {
             inVideoSession = false
@@ -76,6 +77,7 @@ object FeedCurtainManager {
             videoEntryGraceUntilElapsedMs = 0L
             videoSwipeBlocked = false
             lastOverlaySheetOpen = false
+            commentSheetGraceUntilElapsedMs = 0L
         }
     }
 
@@ -272,15 +274,15 @@ object FeedCurtainManager {
             st.passExpiredNeedsBreathing = true
         }
 
-        if (st.lastOverlaySheetOpen) return
+        if (st.lastOverlaySheetOpen || now < st.commentSheetGraceUntilElapsedMs) return
         if (FocusGuardForegroundService.isFocusBreathingShowing() || FocusGuardForegroundService.isTerraInForeground) {
             return
         }
         if (now < st.exitGraceUntilElapsedMs) return
 
+        // 只在竖屏短视频流（SHORT_VIDEO）中响应全屏翻页切条；普通长视频/单篇图文刷评论绝不触发！
         val inTrackableVideo = st.inVideoSession &&
-            (st.lastSurface == FeedCurtainDetector.SurfaceType.SHORT_VIDEO ||
-                st.lastSurface == FeedCurtainDetector.SurfaceType.SINGLE_CONTENT)
+            st.lastSurface == FeedCurtainDetector.SurfaceType.SHORT_VIDEO
         if (!inTrackableVideo) return
 
         // 刚进入第 1 条视频的 1.1 秒首帧加载期：仅记录初始索引与滚动位置，不误判为下滑切条
@@ -413,12 +415,28 @@ object FeedCurtainManager {
         }
 
         st.lastSurface = result.surface
+        if (st.lastOverlaySheetOpen && !result.hasOverlaySheetOpen) {
+            // 评论区刚关闭后的 700ms 动画缓冲，防止关闭瞬间节点重排被误判为切视频
+            st.commentSheetGraceUntilElapsedMs = now + 700L
+        }
         st.lastOverlaySheetOpen = result.hasOverlaySheetOpen
 
         // 检查放行是否刚好到期（防止极端休眠下 Handler 延迟）
         if (st.passExpiresAtElapsedMs in 1L..now) {
             st.passExpiresAtElapsedMs = 0L
             st.passExpiredNeedsBreathing = true
+        }
+
+        // B站与小红书已移除“放行 10 分钟”机制：彻底清空残留放行计时，仅微信视频号保留临时查看放行
+        if (result.appKey == FeedCurtainDetector.APP_KEY_BILI ||
+            result.appKey == FeedCurtainDetector.APP_KEY_XHS
+        ) {
+            if (st.passExpiresAtElapsedMs > 0L) {
+                st.pendingExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
+                st.pendingExpiryRunnable = null
+                st.passExpiresAtElapsedMs = 0L
+            }
+            st.passExpiredNeedsBreathing = false
         }
 
         // 1. 明确安全区（搜索 / 关注 / 动态 / 消息 / 收藏 / 微信聊天）-> 退出视频会话并 0ms 撤帘
@@ -484,8 +502,8 @@ object FeedCurtainManager {
                 return
             }
 
-            // 评论区/分享弹窗展开时：忽略文本变动
-            if (result.hasOverlaySheetOpen) {
+            // 评论区/分享弹窗展开或刚关闭的缓冲期内：严禁比对指纹或触发切视频拦截
+            if (result.hasOverlaySheetOpen || now < st.commentSheetGraceUntilElapsedMs) {
                 return
             }
 
@@ -828,29 +846,13 @@ object FeedCurtainManager {
                     mode = FeedCurtainOverlayController.CurtainMode.FULLSCREEN_SHORT_VIDEO,
                     bounds = null,
                     theme = theme,
-                    badgeText = if (requireBreathing) {
-                        "放行时间已到 · 10 秒呼吸缓冲"
-                    } else {
-                        "竖屏短视频已隔绝 · TERRA"
-                    },
-                    titleText = if (requireBreathing) {
-                        "本次 ${passMins} 分钟放行已结束"
-                    } else {
-                        "已拦截下滑切下一条视频"
-                    },
-                    subtitleText = if (requireBreathing) {
-                        "已自动暂停播放 · 跟着光环深呼吸 10 秒，清醒决定下一步"
-                    } else {
-                        "已暂停连续刷短视频 · 可退回搜索/关注，或有意识地逛一会儿"
-                    },
+                    badgeText = "纯净防刷短视频 · TERRA",
+                    titleText = "已拦截下滑切下一条视频",
+                    subtitleText = "当前这一条已结束 · 退回搜索或关注页，把碎片时间留给更清醒的休息",
                     primaryButtonText = "收工退出（返回上一页）",
-                    secondaryButtonText = if (requireBreathing) {
-                        "再放行 ${passMins} 分钟"
-                    } else {
-                        "有意识逛 ${passMins} 分钟"
-                    },
+                    secondaryButtonText = null,
                     tertiaryButtonText = "回到拓荒 Terra",
-                    requireBreathing = requireBreathing,
+                    requireBreathing = false,
                     pauseAudio = true,
                     onPrimaryAction = {
                         stateOf(appKey).exitGraceUntilElapsedMs =
@@ -859,9 +861,7 @@ object FeedCurtainManager {
                             bringTerraToFront(context)
                         }
                     },
-                    onSecondaryAction = {
-                        grantTemporaryPass(context, appKey, passMins)
-                    },
+                    onSecondaryAction = null,
                     onTertiaryAction = {
                         bringTerraToFront(context)
                     },
@@ -880,35 +880,17 @@ object FeedCurtainManager {
                     mode = FeedCurtainOverlayController.CurtainMode.PARTIAL_FEED,
                     bounds = result.bounds,
                     theme = theme,
-                    badgeText = if (requireBreathing) {
-                        "放行时间已到 · 10 秒呼吸缓冲"
-                    } else {
-                        "纯净无推荐模式 · TERRA"
-                    },
-                    titleText = if (requireBreathing) {
-                        "本次 ${passMins} 分钟放行已结束"
-                    } else {
-                        "${result.surfaceLabel.ifBlank { "首页推荐" }}已隐藏"
-                    },
-                    subtitleText = if (requireBreathing) {
-                        "跟着光环深呼吸 10 秒 · $navHint"
-                    } else {
-                        navHint
-                    },
+                    badgeText = "纯净无推荐模式 · TERRA",
+                    titleText = "${result.surfaceLabel.ifBlank { "首页推荐" }}已隐藏",
+                    subtitleText = navHint,
                     primaryButtonText = "收工 · 回到拓荒",
-                    secondaryButtonText = if (requireBreathing) {
-                        "再放行 ${passMins} 分钟"
-                    } else {
-                        "有意识逛 ${passMins} 分钟"
-                    },
-                    requireBreathing = requireBreathing,
+                    secondaryButtonText = null,
+                    requireBreathing = false,
                     pauseAudio = result.pauseAudio,
                     onPrimaryAction = {
                         bringTerraToFront(context)
                     },
-                    onSecondaryAction = {
-                        grantTemporaryPass(context, appKey, passMins)
-                    },
+                    onSecondaryAction = null,
                 )
             }
         }
