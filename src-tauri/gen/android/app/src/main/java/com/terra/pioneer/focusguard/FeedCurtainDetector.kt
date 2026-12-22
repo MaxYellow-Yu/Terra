@@ -2,6 +2,7 @@ package com.terra.pioneer.focusguard
 
 import android.content.Context
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Build
 import android.util.TypedValue
 import android.view.WindowManager
@@ -174,11 +175,27 @@ object FeedCurtainDetector {
 
         if (isPlayerActivity) {
             val hasLongVideoTabs = snapshot.anyTextMatches("简介") && snapshot.anyTextMatches("评论")
-            // B站 9.24+ 的竖屏短视频下滑流运行在 kntr.common.compose.launcher.VertexActivity / UserOrientationVertexActivity
-            // （Jetpack Compose 播放器，无「简介/评论」双 Tab 时即为竖屏短视频流）
-            val isStoryOrVerticalStream = snapshot.hasStoryResourceId ||
-                (!hasLongVideoTabs && isBiliComposeVertex) ||
-                (!hasLongVideoTabs && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || snapshot.hasFullscreenVideoPlayControl))
+            // 排除 B站新版 VertexActivity 承载的图文动态/专栏帖子：
+            // 图文动态与竖屏短视频共用 VertexActivity，但图文页无视频播放器控件（无弹幕/倍速/清屏/暂停播放）且含动态详情/平铺评论特征
+            val isGraphicPost = !snapshot.hasStoryResourceId &&
+                !snapshot.hasFullscreenVideoPlayControl &&
+                !snapshot.hasVideoPlayerControls &&
+                (snapshot.hasGraphicPostMarkers || snapshot.hasOverlaySheetOpen)
+
+            val isVideoPlayingNow = try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.isMusicActive == true
+            } catch (_: Throwable) {
+                false
+            }
+
+            // 只有明确具备视频播放器特征（story ID / 视频播放控制层 / 弹幕倍速清屏控件 / 竖屏全屏翻页且音频正在播放）才判为竖屏短视频流！
+            val isStoryOrVerticalStream = !hasLongVideoTabs && !isGraphicPost && (
+                snapshot.hasStoryResourceId ||
+                    snapshot.hasFullscreenVideoPlayControl ||
+                    snapshot.hasVideoPlayerControls ||
+                    (isBiliComposeVertex && snapshot.hasFullscreenVerticalPager && (snapshot.hasRightSideActionStack || isVideoPlayingNow))
+                )
             // 若在 B站普通长视频页选中了「评论」Tab 或展开了评论抽屉，标记为评论浏览态，绝不因刷评论误触帷幕
             val commentSheetOrTabActive = snapshot.hasOverlaySheetOpen || snapshot.isBiliCommentTabSelected
             val fp = if (isStoryOrVerticalStream) {
@@ -200,8 +217,8 @@ object FeedCurtainDetector {
                 DetectionResult(
                     appKey = APP_KEY_BILI,
                     surface = SurfaceType.SINGLE_CONTENT,
-                    surfaceLabel = "B站单条视频",
-                    debugReason = "Bili normal long-form video (2A safe)",
+                    surfaceLabel = if (isGraphicPost) "B站图文动态" else "B站单条视频",
+                    debugReason = if (isGraphicPost) "Bili graphic post ($activityClassName)" else "Bili normal long-form video (2A safe)",
                     videoFingerprint = fp,
                     hasOverlaySheetOpen = commentSheetOrTabActive,
                 )
@@ -355,20 +372,28 @@ object FeedCurtainDetector {
             return DetectionResult(APP_KEY_XHS, SurfaceType.SAFE, debugReason = "XHS input focused")
         }
 
-        // 小红书 9.58+ 的竖屏短视频下滑流运行在 com.xingin.matrix.detail.activity.DetailFeedActivity（xhsdiscover://video_feed），
-        // 且所有 resource-id 均已混淆（0_resource_name_obfuscated）、点赞/收藏/评论位于底栏而非右侧，
-        // 真实结构为：全屏 RecyclerView [0,0][W,H] 内嵌 content-desc="暂停"/"播放" 的全屏视频播放层！
+        // 小红书 9.58+ 严格区分两类详情 Activity：
+        // 1. com.xingin.matrix.notedetail.NoteDetailActivity -> 纯单篇图文笔记（永远为 SINGLE_CONTENT，任意快滑绝不触发拦截！）
+        // 2. com.xingin.matrix.detail.activity.DetailFeedActivity（xhsdiscover://video_feed）-> 竖屏短视频下滑流（SHORT_VIDEO）
+        val isXhsGraphicNoteActivity = lowerCls.contains("notedetail") || lowerCls.contains("noteactivity")
+        if (isXhsGraphicNoteActivity) {
+            return DetectionResult(
+                appKey = APP_KEY_XHS,
+                surface = SurfaceType.SINGLE_CONTENT,
+                surfaceLabel = "小红书图文笔记",
+                debugReason = "XHS graphic note ($activityClassName)",
+                videoFingerprint = snapshot.buildUpperVideoFingerprint(),
+                hasOverlaySheetOpen = snapshot.hasOverlaySheetOpen,
+            )
+        }
+
         val isXhsVideoFeedActivity = lowerCls.contains("detailfeed")
-        val isDetailActivity = isXhsVideoFeedActivity ||
-            lowerCls.contains("notedetail") ||
-            lowerCls.contains("matrixnote") ||
-            lowerCls.contains("noteactivity")
+        val isDetailActivity = isXhsVideoFeedActivity || lowerCls.contains("matrixnote")
 
         if (isDetailActivity) {
             val isVerticalVideoFeed = isXhsVideoFeedActivity ||
                 snapshot.hasVideoFeedResourceId ||
-                (snapshot.hasFullscreenVerticalPager && snapshot.hasFullscreenVideoPlayControl) ||
-                (snapshot.hasFullscreenVerticalPager && snapshot.hasRightSideActionStack && !snapshot.hasTopNoteAuthorBar)
+                (snapshot.hasFullscreenVerticalPager && snapshot.hasFullscreenVideoPlayControl)
             val fp = snapshot.buildVideoFingerprint()
             return if (isVerticalVideoFeed) {
                 DetectionResult(
@@ -528,6 +553,8 @@ object FeedCurtainDetector {
         var hasVideoFeedResourceId = false
         var hasFullscreenVerticalPager = false
         var hasFullscreenVideoPlayControl = false
+        var hasVideoPlayerControls = false
+        var hasGraphicPostMarkers = false
         var hasTopNoteAuthorBar = false
         var hasOverlaySheetOpen = false
         var isBiliCommentTabSelected = false
@@ -613,6 +640,26 @@ object FeedCurtainDetector {
                         (rawDesc == "暂停" || rawDesc == "播放" || rawDesc.contains("暂停播放") || rawDesc.contains("继续播放"))
                     ) {
                         snapshot.hasFullscreenVideoPlayControl = true
+                    }
+
+                    // 识别 B站竖屏/全屏视频播放器特有控件（弹幕/倍速/清屏/投屏/竖屏进度条等），图文动态帖子中绝不存在这些控件
+                    if (rawText == "发弹幕" || rawText == "点我发弹幕" || rawText == "清屏" || rawText == "倍速" ||
+                        rawText == "全屏观看" || rawText == "听视频" ||
+                        rawDesc.contains("发弹幕") || rawDesc.contains("弹幕开关") ||
+                        rawDesc.contains("清屏") || rawDesc.contains("倍速") ||
+                        rawDesc.contains("投屏") || rawDesc.contains("全屏观看") ||
+                        rawDesc == "暂停" || rawDesc == "播放"
+                    ) {
+                        snapshot.hasVideoPlayerControls = true
+                    }
+
+                    // 识别 B站图文动态 / 专栏帖子特征（用于与共用 VertexActivity 的竖屏短视频精准区隔）
+                    if (rawText == "动态详情" || rawText == "图文" || rawText == "专栏" ||
+                        rawText.startsWith("编辑于") || rawText.startsWith("发布于") ||
+                        rawText.contains("人赞过") || rawText.contains("赞了") ||
+                        rawDesc == "动态详情"
+                    ) {
+                        snapshot.hasGraphicPostMarkers = true
                     }
 
                     if (tmpRect.left >= screenW * 0.78f &&
