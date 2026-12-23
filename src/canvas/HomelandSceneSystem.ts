@@ -221,6 +221,9 @@ function pickLandmarkInteractionBubble(
   } else if (code === 'wonder_excerpt_pavilion') {
     pool = ['✒️ 抄下一段闪光的句子', '📖 拾光阁里墨香暖暖的', '💡 这段话好有启发！'];
     accent = TERRA_PALETTE.amberGold;
+  } else if (code === 'wonder_aha_archive') {
+    pool = ['💡 翻阅星海顿悟档案', '✨ 每一道灵光都有迹可循', '📚 看看各片大陆的收获'];
+    accent = TERRA_PALETTE.aetherCyan;
   } else if (code === 'wonder_museum') {
     pool = ['🏛️ 来看馆藏珍品', '📷 照片展区好治愈', '💎 文物闪闪发光'];
   } else if (code === 'wonder_observatory') {

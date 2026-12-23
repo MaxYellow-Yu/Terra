@@ -64,6 +64,7 @@ export function App() {
   const selectedNodeId = useWorldStore((s) => s.selectedNodeId);
   const selectedBuildingId = useWorldStore((s) => s.selectedBuildingId);
   const selectedLinkId = useWorldStore((s) => s.selectedLinkId);
+  const selectionTapNonce = useWorldStore((s) => s.selectionTapNonce);
   const inspectedTerrain = useWorldStore((s) => s.inspectedTerrain);
   const inspectedEcology = useWorldStore((s) => s.inspectedEcology);
   const movingBuildingId = useWorldStore((s) => s.movingBuildingId);
@@ -296,24 +297,39 @@ export function App() {
     };
   }, [session?.user.id]);
 
-  // 2.5 定时巡检习惯生命周期：仅在水合完成后运行，避免冷启动瞬间未水合种子提前触发写入
+  // 2.5 定时巡检习惯生命周期与全天候离线/在线居民资源消耗（水合完成、切回前台、每 20 秒均按真实墙钟时间推进）
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const runTick = () => {
       if (useWorldStore.getState().hasHydrated) {
         useWorldStore.getState().tickHabitLifecycle();
       }
-    }, 20_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    };
+    const timer = window.setInterval(runTick, 20_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runTick();
+      }
+    };
+    window.addEventListener('terra:android-resume', runTick);
+    document.addEventListener('visibilitychange', onVisibility);
+    if (hasHydrated) {
+      runTick();
+    }
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('terra:android-resume', runTick);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasHydrated]);
 
   // 3. 移动端：切换视图或进入放置/移动模式时自动收起抽屉，保证画布视野清晰
   useEffect(() => {
     if (lastViewKeyRef.current !== viewKey) {
       lastViewKeyRef.current = viewKey;
       setMobileDrawer(null);
-      prevSelectionSigRef.current = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}`;
+      prevSelectionSigRef.current = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}|${selectionTapNonce}`;
     }
-  }, [viewKey, selectedNodeId, selectedBuildingId, selectedLinkId, inspectedTerrain, inspectedEcology]);
+  }, [viewKey, selectedNodeId, selectedBuildingId, selectedLinkId, inspectedTerrain, inspectedEcology, selectionTapNonce]);
 
   useEffect(() => {
     if (movingBuildingId || movingNodeId || interactionMode !== 'explore' || activeBuildBrush) {
@@ -321,9 +337,9 @@ export function App() {
     }
   }, [movingBuildingId, movingNodeId, interactionMode, activeBuildBrush]);
 
-  // 4. 移动端：在当前视图内主动点选建筑/节点/连接段/生态时，顺滑弹出记录板抽屉
+  // 4. 移动端：在当前视图内主动点选（含再次点击已选中的）建筑/节点/连接段/生态时，顺滑弹出记录板抽屉
   useEffect(() => {
-    const sig = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}`;
+    const sig = `${selectedNodeId ?? ''}|${selectedBuildingId ?? ''}|${selectedLinkId ?? ''}|${inspectedTerrain ? `${inspectedTerrain.x},${inspectedTerrain.y}` : ''}|${inspectedEcology ? inspectedEcology.kind : ''}|${selectionTapNonce}`;
     if (prevSelectionSigRef.current === '') {
       prevSelectionSigRef.current = sig;
       return;
@@ -353,6 +369,7 @@ export function App() {
     selectedLinkId,
     inspectedTerrain,
     inspectedEcology,
+    selectionTapNonce,
     interactionMode,
     activeBuildBrush,
     movingBuildingId,

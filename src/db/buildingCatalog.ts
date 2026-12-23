@@ -21,6 +21,7 @@ export type BuildingFunctionKind =
   | 'bounty_planner'
   | 'milestone_hall'
   | 'excerpt_pavilion'
+  | 'aha_archive'
   | 'citizen_hall'
   | 'pioneer_academy'
   | 'granary'
@@ -922,6 +923,20 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     constructionDurationSec: 16,
   },
   {
+    moduleCode: 'wonder_aha_archive',
+    moduleType: 'wonder',
+    label: '顿悟档案馆',
+    shortLabel: '顿悟档案馆',
+    description: '【全宇宙 Aha 笔记总览】支持按时间线或按「大陆 + 城邦/灯塔」双视图集中查阅全部顿悟碎片，支持搜索、定位与居民共读！',
+    previewPath: '/assets/sprites/build-aha-archive.png',
+    cost: { aether: 50, stardust: 30 },
+    emitsLight: 'cyan',
+    visualScale: 1.34,
+    functionalKind: 'aha_archive',
+    functionBadge: '全宇宙 Aha 顿悟按时间 / 大陆城邦归档',
+    constructionDurationSec: 18,
+  },
+  {
     moduleCode: 'wonder_observatory',
     moduleType: 'wonder',
     label: '星穹观象台',
@@ -940,13 +955,13 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     moduleType: 'structure',
     label: '东方蓝图藏经阁',
     shortLabel: '藏经阁',
-    description: '【文明图鉴】可叠建 1～4 层！层数越高解锁的可掉落文明图纸越多（1层灯塔 / 2层城邦 / 3层奇观 / 4层全卷加成）。',
+    description: '【文明图鉴】可叠建 1～4 层且多座层数累加！全岛藏经阁总层数越高，解锁的文明图纸越多（1层灯塔 / 2层城邦 / 3层奇观 / 4层全卷加成）。',
     previewPath: '/assets/sprites/build-pavilion.png',
     cost: { aether: 55, stardust: 36 },
     stackable: true,
     emitsLight: 'warm',
     functionalKind: 'blueprint_codex',
-    functionBadge: '藏经阁 · 叠高解锁全套图纸',
+    functionBadge: '藏经阁 · 全岛层数累加解锁全套图纸',
   },
   {
     moduleCode: 'structure_scholar_cabin',
@@ -966,13 +981,13 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     moduleType: 'structure',
     label: '以太炼金温室',
     shortLabel: '炼金舱',
-    description: '【资源转化】支持垂直堆叠的铁艺温室，可互换三源材料；堆叠越高（1~4层）转化率越高！',
+    description: '【资源转化】支持垂直堆叠且多座温室层数累加！全岛总层数越高（1~4层+），三源材料转化效率越高！',
     previewPath: '/assets/sprites/build-structure.png',
     cost: { aether: 55, stardust: 30 },
     stackable: true,
     emitsLight: 'emerald',
     functionalKind: 'alchemy',
-    functionBadge: '资源互换工坊',
+    functionBadge: '资源互换工坊 · 全岛层数累加增效',
   },
 
   // ==================== 主岛新奇特色建筑（想象力扩展） ====================
@@ -1245,15 +1260,26 @@ export function isTeaBuffActive(granaryState: HomelandGranaryState | undefined):
   return new Date(granaryState.teaBuffExpiresAt).getTime() > Date.now();
 }
 
-/** 获取主岛当前「东方蓝图藏经阁」的最高堆叠层数（未建造时返回 0；1~4 层分别对应不同图纸掉落权限） */
+/** 获取主岛所有「东方蓝图藏经阁」的累计堆叠总层数（多座藏经阁层数之和，共同解锁更高阶图纸与掉率加成） */
 export function getMaxPavilionLevel(buildings: readonly HomelandBuilding[]): number {
-  let maxLvl = 0;
+  let totalLvl = 0;
   for (const b of buildings) {
     if (!b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'structure_oriental_pavilion') {
-      maxLvl = Math.max(maxLvl, Math.max(1, b.stackLevel));
+      totalLvl += Math.max(1, b.stackLevel);
     }
   }
-  return maxLvl;
+  return totalLvl;
+}
+
+/** 获取主岛所有「以太炼金温室」的累计堆叠总层数（多座温室层数之和共同提升三源材料转化率） */
+export function getTotalGreenhouseLevel(buildings: readonly HomelandBuilding[]): number {
+  let totalLvl = 0;
+  for (const b of buildings) {
+    if (!b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'structure_glass_greenhouse') {
+      totalLvl += Math.max(1, b.stackLevel);
+    }
+  }
+  return totalLvl;
 }
 
 /** 根据当前藏经阁层数，返回可掉落的文明图纸阶位上限（0~1层=灯塔，2层=灯塔+城邦，3~4层=灯塔+城邦+奇观） */

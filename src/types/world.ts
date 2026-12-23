@@ -1088,6 +1088,8 @@ export interface HomelandGranaryState {
   readonly departedCitizensCount?: number;
   /** 因幸福度归零离开主城、等待在「拓荒驿馆」花费更多资源请回的居民名录 */
   readonly departedCitizens?: readonly DepartedCitizenRecord[];
+  /** 最近一次推进全天候主城生活经济（居民餐馆消耗、幸福度演化与牧场产出）的墙钟毫秒时间戳 */
+  readonly lastLivingEconomyAtMs?: number;
 }
 
 /** AI 模型服务商一键预设编码（均走标准 OpenAI Chat Completions 兼容协议） */

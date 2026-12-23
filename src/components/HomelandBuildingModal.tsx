@@ -21,6 +21,7 @@ import {
   ImagePlus,
   Landmark,
   Layers,
+  Lightbulb,
   Lock,
   Mail,
   MailOpen,
@@ -58,6 +59,7 @@ import {
   getCitizenLevelInfo,
   getCitizenOutfitMeta,
   getMaxPavilionLevel,
+  getTotalGreenhouseLevel,
   getUnlockedCitizenOutfits,
   isBlueprintUnlocked,
   type CivBlueprintTier,
@@ -73,6 +75,7 @@ import {
   type ExhibitRarity,
 } from '@/types/world';
 import { isValidBountyRecord } from '@/utils/bountyUrgency';
+import { AhaArchivePanel } from './AhaArchivePanel';
 import { BountyGuildPanel } from './BountyGuildPanel';
 import { BountyPlannerPanel } from './BountyPlannerPanel';
 import { ExcerptPavilionPanel } from './ExcerptPavilionPanel';
@@ -1161,16 +1164,17 @@ export function HomelandBuildingModal() {
   };
 
   // ==========================================================================
-  // 3. 以太炼金温室（三源材料互换，堆叠层数越高效率越高）
+  // 3. 以太炼金温室（三源材料互换，全岛所有温室堆叠总层数之和决定转化效率）
   // ==========================================================================
   const renderAlchemyBody = () => {
-    const lv = Math.min(4, Math.max(1, building.stackLevel));
+    const totalGreenhouseLv = Math.max(1, getTotalGreenhouseLevel(buildings));
+    const lv = Math.min(4, totalGreenhouseLv);
     const rate = 0.5 + lv * 0.1;
     const expectedOutput = Math.max(1, Math.round(transmuteAmt * rate));
     const resKeys: AlchemyResourceKey[] = ['aether', 'stardust', 'obsidian'];
 
     const handleTransmute = () => {
-      const res = transmuteResources(fromRes, toRes, transmuteAmt, lv);
+      const res = transmuteResources(fromRes, toRes, transmuteAmt, totalGreenhouseLv);
       setAlchemyNotice(
         res.ok
           ? `转化成功！获得 +${res.outputAmount} ${RESOURCE_LABELS[toRes].name}`
@@ -1184,10 +1188,10 @@ export function HomelandBuildingModal() {
           <div>
             <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-200">
               <Layers className="h-4 w-4" />
-              当前温室堆叠：第 {lv} / 4 层 · 转化效率 {Math.round(rate * 100)}%
+              全岛温室累计总层数：{totalGreenhouseLv} 层（生效 {lv} / 4 阶）· 转化效率 {Math.round(rate * 100)}%
             </div>
             <p className="mt-0.5 text-[11px] text-emerald-100/75">
-              垂直堆叠玻璃温室可提升炼金效率（1层 60% → 2层 70% → 3层 80% → 4层 90%）
+              本座第 {building.stackLevel} 层 · 主岛所有以太炼金温室的堆叠层数之和共同提升效率（1层 60% → 2层 70% → 3层 80% → 4层+ 90%）
             </p>
           </div>
           <div className="flex items-center gap-3 font-mono text-xs">
@@ -1500,12 +1504,12 @@ export function HomelandBuildingModal() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-sm font-bold text-[#FEF3C7]">
-                藏经阁当前高度：第 {pavilionLevel} / 4 层 · 当前层图纸 {unlockedVisibleCivCount}/
+                全岛藏经阁累计总层数：{pavilionLevel} 层（生效 {Math.min(4, pavilionLevel)} / 4 阶）· 当前可阅图纸 {unlockedVisibleCivCount}/
                 {visibleCivBlueprints.length} · 纪念碑 {unlockedMonumentCount}/
                 {CONTINENT_MONUMENT_BLUEPRINTS.length}
               </div>
               <p className="mt-0.5 text-[11px] text-[#FDE68A]/75">
-                藏经阁有几层即仅可阅览并建造对应层数的文明图纸；向上加盖藏经阁可解锁更高阶书库，底部建筑栏同步开放！
+                本座第 {building.stackLevel} 层 · 主岛所有藏经阁的堆叠层数之和共同解锁高阶书库，多建或加盖均可叠加生效！
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -2648,6 +2652,8 @@ export function HomelandBuildingModal() {
       <Trophy className="h-4.5 w-4.5 text-[#F59E0B]" />
     ) : kind === 'excerpt_pavilion' ? (
       <Feather className="h-4.5 w-4.5 text-amber-300" />
+    ) : kind === 'aha_archive' ? (
+      <Lightbulb className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'citizen_hall' ? (
       <Users className="h-4.5 w-4.5 text-emerald-400" />
     ) : kind === 'pioneer_academy' ? (
@@ -2726,6 +2732,8 @@ export function HomelandBuildingModal() {
                         ? <MilestoneHallPanel />
                         : kind === 'excerpt_pavilion'
                           ? <ExcerptPavilionPanel onCloseModal={closeModal} />
+                        : kind === 'aha_archive'
+                          ? <AhaArchivePanel onCloseModal={closeModal} />
                         : kind === 'citizen_hall'
                         ? renderCitizenHallBody()
                         : kind === 'pioneer_academy'
