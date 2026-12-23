@@ -95,6 +95,9 @@ class FocusGuardForegroundService : Service() {
         private const val KEY_REMOTE_ANCHOR = "remote_anchor_title"
         private const val KEY_REMOTE_STARTED_AT = "remote_started_at"
         private const val KEY_LAST_WOKEN_STARTED_AT = "last_woken_remote_started_at"
+        private const val KEY_LOCAL_ENDED_AT_MS = "local_focus_ended_at_ms"
+        private const val KEY_LOCAL_ENDED_REMOTE_STARTED_AT = "local_ended_remote_started_at"
+        private const val LOCAL_END_STALE_CLOUD_GRACE_MS = 25_000L
         private const val KEY_SUPA_URL = "supa_url"
         private const val KEY_SUPA_ANON = "supa_anon"
         private const val KEY_SUPA_ACCESS = "supa_access"
@@ -109,6 +112,9 @@ class FocusGuardForegroundService : Service() {
 
         @Volatile
         private var lastNativeRefreshAttemptElapsedMs: Long = 0L
+
+        @Volatile
+        private var localEndedGraceUntilElapsedMs: Long = 0L
 
         @Volatile
         var isRunning: Boolean = false
@@ -348,12 +354,38 @@ class FocusGuardForegroundService : Service() {
             val hasCloud = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank() &&
                 accessToken.isNotBlank() && userId.isNotBlank()
             val p = prefs(appCtx)
+            var localFocusJustEnded = false
             synchronized(tokenSyncLock) {
+                val prevLocalFocus = p.getBoolean(KEY_LOCAL_FOCUS, false)
+                val prevRemoteStartedAt = p.getString(KEY_REMOTE_STARTED_AT, "").orEmpty()
+                localFocusJustEnded = prevLocalFocus && !localFocusActive
+
                 val ed = p.edit()
                     .putBoolean(KEY_GUARD_ENABLED, guardEnabled)
                     .putBoolean(KEY_ALWAYS_ON, alwaysOnAndroid)
                     .putBoolean(KEY_LOCAL_FOCUS, localFocusActive)
                     .putString(KEY_LOCAL_ANCHOR, localAnchorTitle.ifBlank { "当前专注探索任务" })
+
+                if (localFocusActive) {
+                    // 开启新一轮本地专注：重置“刚结束专注”防抖窗口
+                    localEndedGraceUntilElapsedMs = 0L
+                    ed.putLong(KEY_LOCAL_ENDED_AT_MS, 0L)
+                        .putString(KEY_LOCAL_ENDED_REMOTE_STARTED_AT, "")
+                } else if (localFocusJustEnded) {
+                    // 关键修复：结束专注瞬间同步清除本机与云端专注残留态，并开启 25 秒陈旧云端快照防回弹保护，
+                    // 彻底解决结束专注后几秒到十几秒内打开 QQ / 微信仍误弹半透明呼吸遮罩的问题！
+                    val nowWallMs = System.currentTimeMillis()
+                    localEndedGraceUntilElapsedMs = SystemClock.elapsedRealtime() + LOCAL_END_STALE_CLOUD_GRACE_MS
+                    isLocalFocusActive = false
+                    isRemoteFocusActive = false
+                    isShieldActive = guardEnabled && alwaysOnAndroid
+                    ed.putBoolean(KEY_REMOTE_FOCUS, false)
+                        .putString(KEY_REMOTE_ANCHOR, "")
+                        .putString(KEY_REMOTE_STARTED_AT, "")
+                        .putLong(KEY_LOCAL_ENDED_AT_MS, nowWallMs)
+                        .putString(KEY_LOCAL_ENDED_REMOTE_STARTED_AT, prevRemoteStartedAt)
+                }
+
                 if (hasCloud) {
                     val incomingRefresh = refreshToken.trim()
                     val prevConsumed = p.getString(KEY_SUPA_PREV_REFRESH, "").orEmpty()
@@ -387,9 +419,16 @@ class FocusGuardForegroundService : Service() {
                 ed.commit()
             }
 
+            if (localFocusJustEnded) {
+                activeInstance?.dismissForFocusEnded()
+            }
+
             val shouldRun = guardEnabled && (localFocusActive || alwaysOnAndroid || hasCloud)
             if (shouldRun) {
-                sendServiceAction(appCtx, ACTION_SYNC_CLOUD_CONFIG)
+                sendServiceAction(
+                    appCtx,
+                    if (localFocusJustEnded) ACTION_STOP_LOCAL else ACTION_SYNC_CLOUD_CONFIG,
+                )
             } else {
                 stopAll(appCtx)
             }
@@ -436,14 +475,28 @@ class FocusGuardForegroundService : Service() {
             }
         }
 
-        /** 本地专注结束：若有云端联动或常驻护航，则平滑回落待命而非直接杀死服务 */
+        /** 本地专注结束：立刻同步撤防并清除云端旧专注态，若有云端联动或常驻护航则平滑回落待命 */
         fun stopLocalFocus(context: Context) {
             val appCtx = context.applicationContext
             val p = prefs(appCtx)
-            p.edit().putBoolean(KEY_LOCAL_FOCUS, false).apply()
-
+            val prevRemoteStartedAt = p.getString(KEY_REMOTE_STARTED_AT, "").orEmpty()
             val guardEnabled = p.getBoolean(KEY_GUARD_ENABLED, true)
             val alwaysOn = p.getBoolean(KEY_ALWAYS_ON, false)
+            localEndedGraceUntilElapsedMs = SystemClock.elapsedRealtime() + LOCAL_END_STALE_CLOUD_GRACE_MS
+            isLocalFocusActive = false
+            isRemoteFocusActive = false
+            isShieldActive = guardEnabled && alwaysOn
+            p.edit()
+                .putBoolean(KEY_LOCAL_FOCUS, false)
+                .putBoolean(KEY_REMOTE_FOCUS, false)
+                .putString(KEY_REMOTE_ANCHOR, "")
+                .putString(KEY_REMOTE_STARTED_AT, "")
+                .putLong(KEY_LOCAL_ENDED_AT_MS, System.currentTimeMillis())
+                .putString(KEY_LOCAL_ENDED_REMOTE_STARTED_AT, prevRemoteStartedAt)
+                .commit()
+
+            activeInstance?.dismissForFocusEnded()
+
             val hasCloud = !p.getString(KEY_SUPA_ACCESS, null).isNullOrBlank() &&
                 !p.getString(KEY_SUPA_UID, null).isNullOrBlank()
             if (guardEnabled && (alwaysOn || hasCloud)) {
@@ -798,6 +851,17 @@ class FocusGuardForegroundService : Service() {
         }
     }
 
+    private fun dismissForFocusEnded() {
+        cooldownMap.clear()
+        lastTriggeredPackage = null
+        pollHandler?.removeCallbacksAndMessages(burstToken)
+        cancelWakeupNotification()
+        if (!isShieldActive) {
+            overlayController?.dismiss()
+            releaseWakeLock()
+        }
+    }
+
     private fun handleTerraEnteredForeground() {
         suppressUntilElapsedMs = SystemClock.elapsedRealtime() + RESUME_GRACE_MS
         lastTriggeredPackage = null
@@ -1128,8 +1192,19 @@ class FocusGuardForegroundService : Service() {
 
         val wasRemoteActive = p.getBoolean(KEY_REMOTE_FOCUS, false)
         val lastWokenStartedAt = p.getString(KEY_LAST_WOKEN_STARTED_AT, "").orEmpty()
+        val localEndedAtWallMs = p.getLong(KEY_LOCAL_ENDED_AT_MS, 0L)
+        val localEndedRemoteStartedAt = p.getString(KEY_LOCAL_ENDED_REMOTE_STARTED_AT, "").orEmpty()
 
-        if (isRemoteActiveNow) {
+        // 防回弹护盾：若本机刚刚结束专注，云端清零写入尚未完成前拉到的仍是“旧专注会话”（startedAt 早于结束时刻），
+        // 绝不重新开启 isRemoteFocusActive，彻底杜绝结束专注后 10 余秒内打开 QQ/微信误弹呼吸遮罩！
+        val isStaleEndedSession = isRemoteActiveNow && (
+            (localEndedRemoteStartedAt.isNotEmpty() && remoteStartedAt == localEndedRemoteStartedAt) ||
+                (localEndedAtWallMs > 0L && startedMs in 1L..(localEndedAtWallMs + 3_000L)) ||
+                (SystemClock.elapsedRealtime() < localEndedGraceUntilElapsedMs &&
+                    (startedMs <= 0L || startedMs <= localEndedAtWallMs + 3_000L))
+            )
+
+        if (isRemoteActiveNow && !isStaleEndedSession) {
             val cleanAnchor = remoteAnchor.ifBlank { "跨端专注探索中" }
             p.edit()
                 .putBoolean(KEY_REMOTE_FOCUS, true)
@@ -1152,20 +1227,40 @@ class FocusGuardForegroundService : Service() {
                     bringTerraToFront(fromCloudWakeup = true)
                 }
             }
-        } else if (wasRemoteActive) {
-            p.edit()
-                .putBoolean(KEY_REMOTE_FOCUS, false)
-                .putString(KEY_REMOTE_ANCHOR, "")
-                .putString(KEY_REMOTE_STARTED_AT, "")
-                .apply()
-            cancelWakeupNotification()
-            reloadPersistedState()
-            syncWakeLockState()
-            if (!isShieldActive) {
-                overlayController?.dismiss()
+        } else if (isStaleEndedSession) {
+            lastCloudPollStatus = "已结束专注 · 等待云端同步 ($timeFmt)"
+            if (wasRemoteActive) {
+                p.edit()
+                    .putBoolean(KEY_REMOTE_FOCUS, false)
+                    .putString(KEY_REMOTE_ANCHOR, "")
+                    .putString(KEY_REMOTE_STARTED_AT, "")
+                    .apply()
+                reloadPersistedState()
+                if (!isShieldActive) {
+                    overlayController?.dismiss()
+                    releaseWakeLock()
+                }
+                updateNotificationIfChanged()
             }
-            updateNotificationIfChanged()
-            Log.i(TAG, "Remote PC focus session ended; returned to standby")
+        } else {
+            if (localEndedRemoteStartedAt.isNotEmpty()) {
+                p.edit().putString(KEY_LOCAL_ENDED_REMOTE_STARTED_AT, "").apply()
+            }
+            if (wasRemoteActive) {
+                p.edit()
+                    .putBoolean(KEY_REMOTE_FOCUS, false)
+                    .putString(KEY_REMOTE_ANCHOR, "")
+                    .putString(KEY_REMOTE_STARTED_AT, "")
+                    .apply()
+                cancelWakeupNotification()
+                reloadPersistedState()
+                syncWakeLockState()
+                if (!isShieldActive) {
+                    overlayController?.dismiss()
+                }
+                updateNotificationIfChanged()
+                Log.i(TAG, "Remote PC focus session ended; returned to standby")
+            }
         }
     }
 

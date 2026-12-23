@@ -107,6 +107,8 @@ export function computeMeaningfulWorldHash(snapshot: WorldSnapshot): string {
     me: snapshot.museumExhibits ?? [],
     tc: snapshot.timeCapsules ?? [],
     mm: snapshot.milestoneMoments ?? [],
+    ie: snapshot.inspirationExcerpts ?? [],
+    so: snapshot.scheduleTaskOrder ?? {},
     ds: snapshot.dailyStatsByDate ?? {},
     la: snapshot.lastActiveDate ?? null,
     ld: snapshot.lastDailySummaryDate ?? null,

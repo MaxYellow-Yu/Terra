@@ -1242,6 +1242,65 @@ export interface ResidentChatMessage {
   readonly createdAt: string;
 }
 
+/** 拾光摘录阁：灵感片段摘抄分类 */
+export type ExcerptCategory = 'book' | 'article' | 'podcast' | 'lecture' | 'thought' | 'other';
+
+export const EXCERPT_CATEGORY_META: Readonly<
+  Record<ExcerptCategory, { readonly label: string; readonly icon: string; readonly badgeCls: string }>
+> = {
+  book: {
+    label: '书摘',
+    icon: '📖',
+    badgeCls: 'border-amber-400/40 bg-amber-500/18 text-amber-200',
+  },
+  article: {
+    label: '文章/博客',
+    icon: '📰',
+    badgeCls: 'border-sky-400/40 bg-sky-500/18 text-sky-200',
+  },
+  lecture: {
+    label: '课程/讲座',
+    icon: '🎓',
+    badgeCls: 'border-violet-400/40 bg-violet-500/18 text-violet-200',
+  },
+  podcast: {
+    label: '播客/视频',
+    icon: '🎧',
+    badgeCls: 'border-emerald-400/40 bg-emerald-500/18 text-emerald-200',
+  },
+  thought: {
+    label: '灵光一闪',
+    icon: '💡',
+    badgeCls: 'border-rose-400/40 bg-rose-500/18 text-rose-200',
+  },
+  other: {
+    label: '其他拾遗',
+    icon: '✨',
+    badgeCls: 'border-slate-400/35 bg-slate-500/18 text-slate-200',
+  },
+};
+
+/** 拾光摘录阁中珍藏的一段启发摘抄 */
+export interface InspirationExcerpt {
+  readonly id: EntityId;
+  /** 摘抄原文片段（支持 Markdown 与 LaTeX 公式） */
+  readonly quote: string;
+  /** 出处/书名/文章标题（可选） */
+  readonly source?: string;
+  /** 作者/讲者（可选） */
+  readonly author?: string;
+  /** 我的思考与批注（可选） */
+  readonly reflection?: string;
+  /** 分类 */
+  readonly category: ExcerptCategory;
+  /** 自定义标签列表 */
+  readonly tags: readonly string[];
+  /** 是否收藏置顶 */
+  readonly isPinned?: boolean;
+  readonly createdAt: ISODateString;
+  readonly updatedAt: ISODateString;
+}
+
 /** 可完整持久化与同步的世界状态快照 */
 export interface WorldSnapshot {
   readonly schemaVersion: number;
@@ -1270,6 +1329,10 @@ export interface WorldSnapshot {
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];
   readonly milestoneMoments?: readonly MilestoneMoment[];
+  /** 拾光摘录阁：珍藏的启发片段与个人批注列表（随云端快照多端同步） */
+  readonly inspirationExcerpts?: readonly InspirationExcerpt[];
+  /** 星历日程总览自定义拖拽排序（key 为 'all' 或 'day:YYYY-MM-DD'，值为 'bounty:<id>' / 'node:<id>' 顺序列表） */
+  readonly scheduleTaskOrder?: Readonly<Record<string, readonly string[]>>;
   readonly dailyStatsByDate?: Readonly<Record<string, DailyActivityRecord>>;
   /** 最近一次活跃的本地日期 YYYY-MM-DD（用于跨 24:00 触发一日结算页面） */
   readonly lastActiveDate?: string | null;

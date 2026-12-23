@@ -50,6 +50,17 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
     @Volatile
     private var keepScreenOnEnabled: Boolean = false
 
+    @Volatile
+    private var pendingWidgetFocusJson: String = ""
+
+    fun setPendingWidgetFocus(taskType: String, taskId: String, taskTitle: String) {
+        pendingWidgetFocusJson = JSONObject().apply {
+            put("taskType", taskType)
+            put("taskId", taskId)
+            put("taskTitle", taskTitle)
+        }.toString()
+    }
+
     @JavascriptInterface
     fun checkPermissions(): String {
         val obj = JSONObject().apply {
@@ -507,6 +518,30 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
         } catch (t: Throwable) {
             "error:${t.message}"
         }
+    }
+
+    // ==================== 2×2 桌面小组件：同步当日任务 + 一键专注消费 ====================
+
+    @JavascriptInterface
+    fun syncTodayTasksWidget(dateYmd: String?, tasksJson: String?): String {
+        return try {
+            TodayTasksWidgetProvider.saveTasksAndRefresh(
+                activity.applicationContext,
+                dateYmd,
+                tasksJson,
+            )
+            "ok"
+        } catch (t: Throwable) {
+            Log.w(TAG, "syncTodayTasksWidget error", t)
+            "error:${t.message}"
+        }
+    }
+
+    @JavascriptInterface
+    fun consumePendingWidgetFocus(): String {
+        val current = pendingWidgetFocusJson
+        pendingWidgetFocusJson = ""
+        return current
     }
 
     fun reapplyKeepScreenOnIfNeeded() {

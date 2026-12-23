@@ -20,6 +20,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
 
     guardBridge = TerraAndroidGuardBridge(this)
+    captureWidgetFocusIntentIfAny(intent)
 
     // 深空背景填充状态栏与手势导航区，并将系统栏图标设为亮色
     val deepSpaceColor = Color.parseColor("#070B16")
@@ -79,6 +80,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    captureWidgetFocusIntentIfAny(intent)
     if (intent.getBooleanExtra(
         com.terra.pioneer.focusguard.FocusGuardForegroundService.EXTRA_FROM_CLOUD_WAKEUP,
         false,
@@ -90,6 +92,36 @@ class MainActivity : TauriActivity() {
           null,
         )
       }
+    }
+  }
+
+  private fun captureWidgetFocusIntentIfAny(intent: android.content.Intent?) {
+    if (intent == null) return
+    val fromWidget = intent.getBooleanExtra(
+      com.terra.pioneer.focusguard.TodayTasksWidgetProvider.EXTRA_WIDGET_LAUNCH_FOCUS,
+      false,
+    )
+    if (!fromWidget) return
+    val taskType = intent.getStringExtra(
+      com.terra.pioneer.focusguard.TodayTasksWidgetProvider.EXTRA_WIDGET_TASK_TYPE,
+    ).orEmpty()
+    val taskId = intent.getStringExtra(
+      com.terra.pioneer.focusguard.TodayTasksWidgetProvider.EXTRA_WIDGET_TASK_ID,
+    ).orEmpty()
+    val taskTitle = intent.getStringExtra(
+      com.terra.pioneer.focusguard.TodayTasksWidgetProvider.EXTRA_WIDGET_TASK_TITLE,
+    ).orEmpty()
+    if (taskId.isBlank()) return
+    // 消费后清掉 extra 防止旋转屏幕或重建时重复触发
+    intent.removeExtra(com.terra.pioneer.focusguard.TodayTasksWidgetProvider.EXTRA_WIDGET_LAUNCH_FOCUS)
+    if (::guardBridge.isInitialized) {
+      guardBridge.setPendingWidgetFocus(taskType, taskId, taskTitle)
+    }
+    attachedWebView?.post {
+      attachedWebView?.evaluateJavascript(
+        "window.dispatchEvent(new Event('terra:widget-start-focus'));",
+        null,
+      )
     }
   }
 

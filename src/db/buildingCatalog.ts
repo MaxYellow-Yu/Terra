@@ -20,6 +20,7 @@ export type BuildingFunctionKind =
   | 'bounty_guild'
   | 'bounty_planner'
   | 'milestone_hall'
+  | 'excerpt_pavilion'
   | 'citizen_hall'
   | 'pioneer_academy'
   | 'granary'
@@ -905,6 +906,20 @@ export const BUILDING_CATALOG: readonly BuildingBlueprintDef[] = [
     functionalKind: 'milestone_hall',
     functionBadge: '成就感与重要时刻档案',
     constructionDurationSec: 24,
+  },
+  {
+    moduleCode: 'wonder_excerpt_pavilion',
+    moduleType: 'wonder',
+    label: '拾光摘录阁',
+    shortLabel: '拾光摘录阁',
+    description: '【灵感片段摘抄】收集书籍、文章、播客与课堂中令你深受启发的句子，支持出处标签、个人批注、随机拾光与让居民共读！',
+    previewPath: '/assets/sprites/build-excerpt-pavilion.png',
+    cost: { aether: 45, stardust: 25 },
+    emitsLight: 'warm',
+    visualScale: 1.32,
+    functionalKind: 'excerpt_pavilion',
+    functionBadge: '灵感摘抄 · 书摘与感悟阁楼',
+    constructionDurationSec: 16,
   },
   {
     moduleCode: 'wonder_observatory',

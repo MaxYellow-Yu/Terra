@@ -3,4 +3,6 @@
     <string name="main_activity_title">"Terra"</string>
     <string name="terra_accessibility_service_label">拓荒 · 专注防干扰与推荐流帷幕</string>
     <string name="terra_accessibility_service_description">用于专注期 0 延迟防干扰监测，以及仅在小红书、哔哩哔哩、微信视频号内精准识别推荐流与竖屏短视频区域以展开实色帷幕（绝不读取微信聊天、密码或隐私文字）。</string>
+    <string name="terra_today_widget_label">拓荒 · 今日任务 (2×2)</string>
+    <string name="terra_today_widget_desc">展示当日安排的赏金与城邦灯塔任务，一键点击直接进入专注模式。</string>
 </resources>

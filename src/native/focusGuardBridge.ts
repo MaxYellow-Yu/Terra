@@ -135,6 +135,8 @@ interface TerraAndroidGuardNative {
   stopLectureListen?(): string;
   getLectureListenSnapshot?(): string;
   postLectureAlertNotification?(title: string, body: string, urgent: boolean): string;
+  syncTodayTasksWidget?(dateYmd: string, tasksJson: string): string;
+  consumePendingWidgetFocus?(): string;
 }
 
 let activeScreenWakeLock: WakeLockSentinel | null = null;
@@ -931,5 +933,43 @@ export function postAndroidLectureAlertNotification(
     return bridge.postLectureAlertNotification(title, body, urgent) === 'ok';
   } catch {
     return false;
+  }
+}
+
+// ============================================================================
+// Android 2×2 桌面小组件（当日安排任务实时同步 + 一键点击任务启动专注）
+// ============================================================================
+
+export interface PendingWidgetFocusLaunch {
+  readonly taskType: 'bounty' | 'node';
+  readonly taskId: string;
+  readonly taskTitle: string;
+}
+
+export function syncAndroidTodayTasksWidget(dateYmd: string, tasksJson: string): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.syncTodayTasksWidget) return false;
+  try {
+    return bridge.syncTodayTasksWidget(dateYmd, tasksJson) === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export function consumeAndroidPendingWidgetFocus(): PendingWidgetFocusLaunch | null {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.consumePendingWidgetFocus) return null;
+  try {
+    const raw = bridge.consumePendingWidgetFocus();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingWidgetFocusLaunch>;
+    if (!parsed.taskId) return null;
+    return {
+      taskType: parsed.taskType === 'node' ? 'node' : 'bounty',
+      taskId: parsed.taskId,
+      taskTitle: parsed.taskTitle ?? '',
+    };
+  } catch {
+    return null;
   }
 }

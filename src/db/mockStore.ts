@@ -29,6 +29,7 @@ import {
   type DailyLitNodeEntry,
   type DepartedCitizenRecord,
   type EntityId,
+  type ExcerptCategory,
   type FocusSession,
   type HabitCategory,
   type HabitLog,
@@ -38,6 +39,7 @@ import {
   type HomelandGranaryState,
   type HomelandLink,
   type HomelandSpirit,
+  type InspirationExcerpt,
   type LivestockSpeciesId,
   type MilestoneCategory,
   type MilestoneMoment,
@@ -694,6 +696,32 @@ export interface WorldActions {
   ): MilestoneMoment | null;
   toggleMilestonePin(momentId: EntityId): void;
   deleteMilestoneMoment(momentId: EntityId): void;
+
+  // 拾光摘录阁（启发片段摘抄收藏与批注）
+  addInspirationExcerpt(input: {
+    readonly quote: string;
+    readonly source?: string;
+    readonly author?: string;
+    readonly reflection?: string;
+    readonly category: ExcerptCategory;
+    readonly tags?: readonly string[];
+  }): InspirationExcerpt | null;
+  updateInspirationExcerpt(
+    excerptId: EntityId,
+    patch: {
+      readonly quote?: string;
+      readonly source?: string;
+      readonly author?: string;
+      readonly reflection?: string;
+      readonly category?: ExcerptCategory;
+      readonly tags?: readonly string[];
+    },
+  ): InspirationExcerpt | null;
+  toggleExcerptPin(excerptId: EntityId): void;
+  deleteInspirationExcerpt(excerptId: EntityId): void;
+
+  // 星历日程总览自定义拖拽排序（scopeKey: 'all' 或 'day:YYYY-MM-DD'）
+  setScheduleTaskOrder(scopeKey: string, orderedTaskKeys: readonly string[]): void;
 
   // 星露谷风格一日结算页面（跨 24:00 自动触发，亦支持在观象台主动回看）
   openDailySummary(dateStr?: string): void;
@@ -1609,6 +1637,8 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
     museumExhibits: state.museumExhibits ?? [],
     timeCapsules: state.timeCapsules ?? [],
     milestoneMoments: state.milestoneMoments ?? [],
+    inspirationExcerpts: state.inspirationExcerpts ?? [],
+    scheduleTaskOrder: state.scheduleTaskOrder ?? {},
     dailyStatsByDate: state.dailyStatsByDate ?? {},
     lastActiveDate: state.lastActiveDate ?? null,
     lastDailySummaryDate: state.lastDailySummaryDate ?? null,
@@ -5445,6 +5475,96 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         }));
       },
 
+      addInspirationExcerpt: (input) => {
+        const cleanQuote = input.quote.trim();
+        if (!cleanQuote) return null;
+        const nowIso = new Date().toISOString();
+        const cleanTags = Array.from(
+          new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean)),
+        ).slice(0, 8);
+        const excerpt: InspirationExcerpt = {
+          id: generateUUID(),
+          quote: cleanQuote,
+          source: input.source?.trim() || undefined,
+          author: input.author?.trim() || undefined,
+          reflection: input.reflection?.trim() || undefined,
+          category: input.category,
+          tags: cleanTags,
+          isPinned: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        set((state) => ({
+          inspirationExcerpts: [excerpt, ...(state.inspirationExcerpts ?? [])],
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+          lastBuildFeedback: '已在拾光摘录阁珍藏一条新的启发摘抄',
+        }));
+        return excerpt;
+      },
+
+      updateInspirationExcerpt: (excerptId, patch) => {
+        const state = get();
+        const list = state.inspirationExcerpts ?? [];
+        const target = list.find((e) => e.id === excerptId);
+        if (!target) return null;
+        const nextQuote = patch.quote !== undefined ? patch.quote.trim() : target.quote;
+        if (!nextQuote) return null;
+        const nextTags =
+          patch.tags !== undefined
+            ? Array.from(new Set(patch.tags.map((t) => t.trim()).filter(Boolean))).slice(0, 8)
+            : target.tags;
+        const updated: InspirationExcerpt = {
+          ...target,
+          quote: nextQuote,
+          source: patch.source !== undefined ? patch.source.trim() || undefined : target.source,
+          author: patch.author !== undefined ? patch.author.trim() || undefined : target.author,
+          reflection:
+            patch.reflection !== undefined
+              ? patch.reflection.trim() || undefined
+              : target.reflection,
+          category: patch.category ?? target.category,
+          tags: nextTags,
+          updatedAt: new Date().toISOString(),
+        };
+        set((prev) => ({
+          inspirationExcerpts: (prev.inspirationExcerpts ?? []).map((e) =>
+            e.id === excerptId ? updated : e,
+          ),
+          worldEditedAtMs: Math.max(Date.now(), (prev.worldEditedAtMs ?? 0) + 1),
+        }));
+        return updated;
+      },
+
+      toggleExcerptPin: (excerptId) => {
+        const nowIso = new Date().toISOString();
+        set((state) => ({
+          inspirationExcerpts: (state.inspirationExcerpts ?? []).map((e) =>
+            e.id === excerptId ? { ...e, isPinned: !e.isPinned, updatedAt: nowIso } : e,
+          ),
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+      },
+
+      deleteInspirationExcerpt: (excerptId) => {
+        set((state) => ({
+          inspirationExcerpts: (state.inspirationExcerpts ?? []).filter((e) => e.id !== excerptId),
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+      },
+
+      setScheduleTaskOrder: (scopeKey, orderedTaskKeys) => {
+        const cleanKey = scopeKey.trim();
+        if (!cleanKey) return;
+        const deduped = Array.from(new Set(orderedTaskKeys.map((k) => k.trim()).filter(Boolean)));
+        set((state) => ({
+          scheduleTaskOrder: {
+            ...(state.scheduleTaskOrder ?? {}),
+            [cleanKey]: deduped,
+          },
+          worldEditedAtMs: Math.max(Date.now(), (state.worldEditedAtMs ?? 0) + 1),
+        }));
+      },
+
       openDailySummary: (dateStr) => {
         const target = dateStr ?? getLocalDateString();
         set({ pendingDailySummaryDate: target });
@@ -8460,6 +8580,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               snapshot.museumExhibits ?? createSeedMuseumExhibits(new Date().toISOString()),
             timeCapsules: snapshot.timeCapsules ?? [],
             milestoneMoments: snapshot.milestoneMoments ?? [],
+            inspirationExcerpts: snapshot.inspirationExcerpts ?? [],
+            scheduleTaskOrder: snapshot.scheduleTaskOrder ?? {},
             dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
             lastActiveDate: snapshot.lastActiveDate ?? curr.lastActiveDate ?? null,
             lastDailySummaryDate:
@@ -8561,6 +8683,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           museumExhibits: persisted.museumExhibits ?? currentState.museumExhibits ?? [],
           timeCapsules: persisted.timeCapsules ?? currentState.timeCapsules ?? [],
           milestoneMoments: persisted.milestoneMoments ?? currentState.milestoneMoments ?? [],
+          inspirationExcerpts:
+            persisted.inspirationExcerpts ?? currentState.inspirationExcerpts ?? [],
+          scheduleTaskOrder: persisted.scheduleTaskOrder ?? currentState.scheduleTaskOrder ?? {},
           dailyStatsByDate: persisted.dailyStatsByDate ?? currentState.dailyStatsByDate ?? {},
           lastActiveDate: persisted.lastActiveDate ?? currentState.lastActiveDate ?? null,
           lastDailySummaryDate:

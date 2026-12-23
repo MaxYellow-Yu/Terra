@@ -43,6 +43,7 @@ import {
   syncOnAppResume,
 } from '@/db/powerSyncManager';
 import {
+  consumeAndroidPendingWidgetFocus,
   detectRuntimePlatform,
   loadFocusGuardRules,
   startNativeFocusGuard,
@@ -50,9 +51,11 @@ import {
   syncAndroidCloudFocusConfig,
   syncAndroidFeedCurtainConfig,
   syncAndroidSmartReminders,
+  syncAndroidTodayTasksWidget,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
+import { buildOrderedTodayWidgetTasks } from '@/utils/scheduleOrder';
 
 export function App() {
   const focusPhase = useWorldStore((s) => s.focusSession.phase);
@@ -68,14 +71,19 @@ export function App() {
   const interactionMode = useWorldStore((s) => s.interactionMode);
   const activeBuildBrush = useWorldStore((s) => s.activeBuildBrush);
   const fleetStatus = useWorldStore((s) => s.habitState.fleetStatus);
+  const continents = useWorldStore((s) => s.continents);
+  const chapters = useWorldStore((s) => s.chapters);
   const bounties = useWorldStore((s) => s.bounties);
   const nodes = useWorldStore((s) => s.nodes);
+  const scheduleTaskOrder = useWorldStore((s) => s.scheduleTaskOrder);
   const smartReminders = useWorldStore((s) => s.smartReminders);
   const hasHydrated = useWorldStore((s) => s.hasHydrated);
   const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
   const setSmartRemindersModalOpen = useWorldStore((s) => s.setSmartRemindersModalOpen);
   const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
+  const startFocusSession = useWorldStore((s) => s.startFocusSession);
+  const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
   const hasTodayBriefing = dailyBriefingCache?.dateYmd === getLocalDateString();
   const activeReminderCount = (smartReminders ?? []).filter((r) => r.enabled).length;
@@ -218,6 +226,54 @@ export function App() {
       window.removeEventListener('terra:android-resume', syncReminders);
     };
   }, [hasHydrated, smartReminders]);
+
+  // 2.2 将当日排期任务（按用户自定义拖拽顺序）实时同步至 Android 2×2 桌面小组件
+  useEffect(() => {
+    if (!hasHydrated) return;
+    if (detectRuntimePlatform() !== 'android') return;
+    const pushWidgetTasks = () => {
+      const s = useWorldStore.getState();
+      const todayYmd = getLocalDateString();
+      const tasks = buildOrderedTodayWidgetTasks({
+        todayYmd,
+        continents: s.continents,
+        chapters: s.chapters,
+        nodes: s.nodes,
+        bounties: s.bounties,
+        scheduleTaskOrder: s.scheduleTaskOrder,
+      });
+      syncAndroidTodayTasksWidget(todayYmd, JSON.stringify(tasks));
+    };
+    pushWidgetTasks();
+    window.addEventListener('terra:android-resume', pushWidgetTasks);
+    return () => {
+      window.removeEventListener('terra:android-resume', pushWidgetTasks);
+    };
+  }, [hasHydrated, continents, chapters, nodes, bounties, scheduleTaskOrder]);
+
+  // 2.3 监听从 Android 2×2 桌面小组件一键点击某个当日任务进入专注的深链请求
+  useEffect(() => {
+    if (!hasHydrated) return;
+    if (detectRuntimePlatform() !== 'android') return;
+    const handleWidgetFocusLaunch = () => {
+      const pending = consumeAndroidPendingWidgetFocus();
+      if (!pending) return;
+      setBountyOverviewOpen(false);
+      setMobileDrawer(null);
+      if (pending.taskType === 'node') {
+        startFocusSession(pending.taskId);
+      } else {
+        startBountyFocusSession(pending.taskId);
+      }
+    };
+    handleWidgetFocusLaunch();
+    window.addEventListener('terra:widget-start-focus', handleWidgetFocusLaunch);
+    window.addEventListener('terra:android-resume', handleWidgetFocusLaunch);
+    return () => {
+      window.removeEventListener('terra:widget-start-focus', handleWidgetFocusLaunch);
+      window.removeEventListener('terra:android-resume', handleWidgetFocusLaunch);
+    };
+  }, [hasHydrated, startFocusSession, startBountyFocusSession]);
 
   // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，执行安全同步（优先同步专注态，绝不覆盖未上传的本地世界改动）
   useEffect(() => {

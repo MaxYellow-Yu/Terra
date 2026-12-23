@@ -12,6 +12,7 @@ import {
   Clock,
   Compass,
   Crown,
+  Feather,
   Fence,
   Flame,
   FlaskConical,
@@ -74,6 +75,7 @@ import {
 import { isValidBountyRecord } from '@/utils/bountyUrgency';
 import { BountyGuildPanel } from './BountyGuildPanel';
 import { BountyPlannerPanel } from './BountyPlannerPanel';
+import { ExcerptPavilionPanel } from './ExcerptPavilionPanel';
 import { GrandProjectPanel } from './GrandProjectPanel';
 import { GranaryPanel } from './GranaryPanel';
 import { KitchenPanel } from './KitchenPanel';
@@ -2644,6 +2646,8 @@ export function HomelandBuildingModal() {
       <Calendar className="h-4.5 w-4.5 text-[#38BDF8]" />
     ) : kind === 'milestone_hall' ? (
       <Trophy className="h-4.5 w-4.5 text-[#F59E0B]" />
+    ) : kind === 'excerpt_pavilion' ? (
+      <Feather className="h-4.5 w-4.5 text-amber-300" />
     ) : kind === 'citizen_hall' ? (
       <Users className="h-4.5 w-4.5 text-emerald-400" />
     ) : kind === 'pioneer_academy' ? (
@@ -2720,6 +2724,8 @@ export function HomelandBuildingModal() {
                         ? <BountyPlannerPanel onCloseModal={closeModal} />
                         : kind === 'milestone_hall'
                         ? <MilestoneHallPanel />
+                        : kind === 'excerpt_pavilion'
+                          ? <ExcerptPavilionPanel onCloseModal={closeModal} />
                         : kind === 'citizen_hall'
                         ? renderCitizenHallBody()
                         : kind === 'pioneer_academy'
