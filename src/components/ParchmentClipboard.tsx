@@ -37,6 +37,7 @@ import {
   isFarmlandRipe,
   isGrandProjectAwaitingFunding,
 } from '@/db/buildingCatalog';
+import { isCitizenBusyWithTask } from '@/db/mockStore';
 import { selectSelectedNode, useWorldStore } from '@/store/useWorldStore';
 import {
   BIOME_META,
@@ -449,8 +450,15 @@ export function ParchmentClipboard({
           const buildPct = Math.round(selectedBuilding.constructionProgress ?? 0);
           const canOpenFunction = hasSpecialFunction && (completed || Boolean(bpDef?.isGrandProject));
           const allCitizens = citizens ?? [];
-          const builders = allCitizens.filter((c) => c.profession === 'builder');
-          const farmers = allCitizens.filter((c) => c.profession === 'farmer');
+          const idleCitizens = allCitizens.filter((c) => !isCitizenBusyWithTask(c, buildings));
+          const idleBuilders = idleCitizens.filter((c) => c.profession === 'builder');
+          const idleFarmers = idleCitizens.filter((c) => c.profession === 'farmer');
+          const assignedToThisFarm = allCitizens.filter(
+            (c) => c.assignedFarmId === selectedBuilding.id,
+          ).length;
+          const assignedToThisBuild = allCitizens.filter(
+            (c) => c.assignedBuildId === selectedBuilding.id,
+          ).length;
           const isFarm = isFarmlandBuilding(selectedBuilding) && completed;
           const plantedId = selectedBuilding.plantedCropId ?? null;
           const plantedDef = plantedId ? getWarehouseItemDef(plantedId) : undefined;
@@ -531,8 +539,10 @@ export function ParchmentClipboard({
                       {allCitizens.length > 0 && (
                         <button
                           type="button"
+                          disabled={idleCitizens.length === 0}
                           onClick={() => {
-                            const crew = farmers.length > 0 ? farmers : allCitizens;
+                            const crew = idleFarmers.length > 0 ? idleFarmers : idleCitizens;
+                            if (crew.length === 0) return;
                             const ids = crew.map((c) => c.id);
                             const pos = getBuildingWorldPosition(selectedBuilding);
                             selectCitizens(ids);
@@ -544,17 +554,21 @@ export function ParchmentClipboard({
                               targetBuildingId: selectedBuilding.id,
                             });
                           }}
-                          className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#15803D] py-1.5 text-[11px] font-bold text-[#F0FDF4] transition hover:bg-[#166534]"
+                          className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#15803D] py-1.5 text-[11px] font-bold text-[#F0FDF4] transition hover:bg-[#166534] disabled:cursor-not-allowed disabled:bg-[#15803D]/40 disabled:text-[#F0FDF4]/70"
                         >
                           <Wheat className="h-3 w-3" />
                           <span>
-                            {farmRipe
-                              ? farmers.length > 0
-                                ? `派拓荒农夫前来收割（${farmers.length}人）`
-                                : '派居民前来收割'
-                              : farmers.length > 0
-                                ? `派拓荒农夫照料催熟（${farmers.length}人）`
-                                : '派居民前来照料'}
+                            {idleCitizens.length === 0
+                              ? assignedToThisFarm > 0
+                                ? `已有 ${assignedToThisFarm} 人照料（无其他空闲居民）`
+                                : '暂无空闲居民（当前均在忙碌）'
+                              : farmRipe
+                                ? idleFarmers.length > 0
+                                  ? `派空闲农夫前来收割（${idleFarmers.length}人）`
+                                  : `派空闲居民前来收割（${idleCitizens.length}人）`
+                                : idleFarmers.length > 0
+                                  ? `派空闲农夫照料催熟（${idleFarmers.length}人）`
+                                  : `派空闲居民前来照料（${idleCitizens.length}人）`}
                           </span>
                         </button>
                       )}
@@ -586,8 +600,10 @@ export function ParchmentClipboard({
                   {activeSite && allCitizens.length > 0 && (
                     <button
                       type="button"
+                      disabled={idleCitizens.length === 0}
                       onClick={() => {
-                        const crew = builders.length > 0 ? builders : allCitizens;
+                        const crew = idleBuilders.length > 0 ? idleBuilders : idleCitizens;
+                        if (crew.length === 0) return;
                         const ids = crew.map((c) => c.id);
                         const pos = getBuildingWorldPosition(selectedBuilding);
                         selectCitizens(ids);
@@ -599,13 +615,17 @@ export function ParchmentClipboard({
                           targetBuildingId: selectedBuilding.id,
                         });
                       }}
-                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#B45309] py-1.5 text-[11px] font-bold text-[#FEF3C7] transition hover:bg-[#92400E]"
+                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-[#B45309] py-1.5 text-[11px] font-bold text-[#FEF3C7] transition hover:bg-[#92400E] disabled:cursor-not-allowed disabled:bg-[#B45309]/40 disabled:text-[#FEF3C7]/70"
                     >
                       <Hammer className="h-3 w-3" />
                       <span>
-                        {builders.length > 0
-                          ? `召唤工匠加速施工（${builders.length}人）`
-                          : `派全体居民前来施工（${allCitizens.length}人）`}
+                        {idleCitizens.length === 0
+                          ? assignedToThisBuild > 0
+                            ? `已有 ${assignedToThisBuild} 人施工（无其他空闲居民）`
+                            : '暂无空闲居民（当前均在忙碌）'
+                          : idleBuilders.length > 0
+                            ? `召唤空闲工匠加速施工（${idleBuilders.length}人）`
+                            : `派空闲居民前来施工（${idleCitizens.length}人）`}
                       </span>
                     </button>
                   )}

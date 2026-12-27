@@ -62,6 +62,8 @@ import {
 import {
   ALL_RARE_AGRO_UNLOCKS,
   computeWarehouseUsedSlots,
+  FARMLAND_NATURAL_GROWTH_PER_SEC,
+  getCitizenFarmTendSpeedPerSec,
   getCropIdForSeed,
   getCulinaryRecipeDef,
   getLivestockSpeciesDef,
@@ -124,9 +126,11 @@ import {
   hasBuiltGranary,
   hasBuiltTavern,
   isBlueprintUnlocked,
+  isBuildingActiveConstructionSite,
   isBuildingCompleted,
   isCitizenContent,
   isFarmlandBuilding,
+  isFarmlandGrowing,
   isFarmlandRipe,
   isTeaBuffActive,
   MAX_CITIZEN_AFTERGLOW_SEC,
@@ -163,6 +167,158 @@ const SPIRIT_ROLL_MIN_INTERVAL_MS = 20_000;
 let lastChainNodeClickAt = 0;
 let lastChainNodeClickId: string | null = null;
 let lastSpiritRollAt = 0;
+let lastHomelandSceneLiveTickMs = 0;
+
+/** 主岛画布处于前台活跃渲染帧时刷新心跳，防止前台 60fps 与后台墙钟补算重复叠加农牧/建造进度 */
+export function markHomelandSceneLiveTick(nowMs: number = Date.now()): void {
+  lastHomelandSceneLiveTickMs = nowMs;
+}
+
+export function getLastHomelandSceneLiveTickMs(): number {
+  return lastHomelandSceneLiveTickMs;
+}
+
+/** 判定居民当前是否正忙于一项有效的主岛任务（在建工地或已播种农田） */
+export function isCitizenBusyWithTask(
+  citizen: HomelandCitizen,
+  buildings: readonly HomelandBuilding[],
+): boolean {
+  if (citizen.assignedBuildId) {
+    const site = buildings.find(
+      (b) => b.id === citizen.assignedBuildId && !b.isDeleted && b.locationId === 'homeland',
+    );
+    if (site && isBuildingActiveConstructionSite(site)) {
+      return true;
+    }
+  }
+  if (citizen.assignedFarmId) {
+    const farm = buildings.find(
+      (b) => b.id === citizen.assignedFarmId && !b.isDeleted && b.locationId === 'homeland',
+    );
+    if (farm && (isFarmlandGrowing(farm) || isFarmlandRipe(farm))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 为刚完工或空闲的居民智能挑选主岛上最需要人手的下一项待完成工作（在建工地 / 成熟待收或成长中农田）：
+ * - 优先流向无人照料/人数最少的工地或农田（避免所有人扎堆同一目标），人数相同时取最近；
+ * - 建筑完工（或营造工匠）优先寻找下一座待建工地，无工地则转去照料农田；
+ * - 农活完工（或拓荒农夫）优先寻找下一块待收/待照料农田，无农活则转去支援工地。
+ */
+export function pickNextHomelandWorkForCitizen(params: {
+  readonly citizen: HomelandCitizen;
+  readonly buildings: readonly HomelandBuilding[];
+  readonly citizens: readonly HomelandCitizen[];
+  readonly granaryBuilt: boolean;
+  readonly granaryHasRoom: boolean;
+  readonly preferKind?: 'build' | 'farm';
+  readonly originPos?: { readonly x: number; readonly y: number };
+  readonly excludeBuildingId?: EntityId | null;
+}): { readonly kind: 'build' | 'farm'; readonly building: HomelandBuilding } | null {
+  const {
+    citizen,
+    buildings,
+    citizens,
+    granaryBuilt,
+    granaryHasRoom,
+    preferKind,
+    originPos,
+    excludeBuildingId,
+  } = params;
+
+  const activeSites = buildings.filter(
+    (b) =>
+      !b.isDeleted &&
+      b.locationId === 'homeland' &&
+      b.id !== excludeBuildingId &&
+      isBuildingActiveConstructionSite(b),
+  );
+  const canHarvestRipe = granaryBuilt && granaryHasRoom;
+  const ripeFarms = canHarvestRipe
+    ? buildings.filter(
+        (b) =>
+          !b.isDeleted &&
+          b.locationId === 'homeland' &&
+          b.id !== excludeBuildingId &&
+          isFarmlandRipe(b),
+      )
+    : [];
+  const growingFarms = buildings.filter(
+    (b) =>
+      !b.isDeleted &&
+      b.locationId === 'homeland' &&
+      b.id !== excludeBuildingId &&
+      isFarmlandGrowing(b),
+  );
+
+  // 统计每个目标当前已被其他居民认领的人数，让居民自动分散覆盖不同任务
+  const buildWorkerCounts = new Map<string, number>();
+  const farmWorkerCounts = new Map<string, number>();
+  for (const other of citizens) {
+    if (other.id === citizen.id) continue;
+    if (other.assignedBuildId) {
+      buildWorkerCounts.set(
+        other.assignedBuildId,
+        (buildWorkerCounts.get(other.assignedBuildId) ?? 0) + 1,
+      );
+    }
+    if (other.assignedFarmId) {
+      farmWorkerCounts.set(
+        other.assignedFarmId,
+        (farmWorkerCounts.get(other.assignedFarmId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const pickBest = (
+    pool: readonly HomelandBuilding[],
+    counts: Map<string, number>,
+  ): HomelandBuilding | null => {
+    if (pool.length === 0) return null;
+    let best = pool[0]!;
+    let bestScore = Infinity;
+    for (const b of pool) {
+      const assignedCnt = counts.get(b.id) ?? 0;
+      const dist = originPos
+        ? Math.hypot(
+            getBuildingWorldPosition(b).x - originPos.x,
+            getBuildingWorldPosition(b).y - originPos.y,
+          )
+        : 0;
+      const score = assignedCnt * 10_000 + dist;
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+    return best;
+  };
+
+  const farmFirst =
+    preferKind === 'farm' ||
+    (preferKind === undefined && citizen.profession === 'farmer');
+
+  if (farmFirst) {
+    const ripe = pickBest(ripeFarms, farmWorkerCounts);
+    if (ripe) return { kind: 'farm', building: ripe };
+    const growing = pickBest(growingFarms, farmWorkerCounts);
+    if (growing) return { kind: 'farm', building: growing };
+    const site = pickBest(activeSites, buildWorkerCounts);
+    if (site) return { kind: 'build', building: site };
+    return null;
+  }
+
+  const site = pickBest(activeSites, buildWorkerCounts);
+  if (site) return { kind: 'build', building: site };
+  const ripe = pickBest(ripeFarms, farmWorkerCounts);
+  if (ripe) return { kind: 'farm', building: ripe };
+  const growing = pickBest(growingFarms, farmWorkerCounts);
+  if (growing) return { kind: 'farm', building: growing };
+  return null;
+}
 
 /** 本地日期键（YYYY-MM-DD），保证跨午夜 24:00 后每日习惯准确重置 */
 export function getLocalDateString(date: Date = new Date()): string {
@@ -867,7 +1023,10 @@ export interface WorldActions {
     qty: number,
   ): { readonly ok: boolean; readonly reason?: string };
   setTavernServingMode(mode: TavernServingMode): void;
-  tickHomelandLivingEconomy(deltaSeconds: number): void;
+  tickHomelandLivingEconomy(
+    deltaSeconds: number,
+    options?: { readonly agroBuildDeltaSec?: number },
+  ): void;
   recallPioneerAtHarbor(): { readonly ok: boolean; readonly reason?: string };
   packFleetRations(): { readonly ok: boolean; readonly reason?: string };
   brewArtisanTea(): { readonly ok: boolean; readonly reason?: string };
@@ -4978,7 +5137,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           });
         }
 
-        // 5. 按真实墙钟时间全天候推进主城生活经济（含离线、切后台与专注期间的居民餐馆消耗、幸福度演化与牧场产出）
+        // 5. 按真实墙钟时间全天候推进主城生活经济（含离线、切后台与专注期间的居民消耗、牧场、农田生长、建造与完工自动接续）
         if (!options?.skipLivingEconomyTick) {
           const nowWallMs = Date.now();
           const lastEconMs = get().granaryState?.lastLivingEconomyAtMs ?? 0;
@@ -4987,7 +5146,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? Math.min(72 * 3600, Math.floor((nowWallMs - lastEconMs) / 1000))
               : 20;
           if (realDeltaSec >= 1) {
-            get().tickHomelandLivingEconomy(realDeltaSec);
+            // 若主岛画布正处于前台实时渲染（最近 3.5 秒有帧心跳）且未经历长离线跳变，农田/建造由画布逐帧平滑驱动，避免双倍计算；
+            // 一旦切换大陆、息屏、切后台、进入专注或离线重开，则由全天候墙钟步进引擎完整模拟农牧生长、建造与居民自动接续！
+            const isHomelandLive = nowWallMs - getLastHomelandSceneLiveTickMs() < 3500;
+            const agroBuildDeltaSec = isHomelandLive && realDeltaSec <= 30 ? 0 : realDeltaSec;
+            get().tickHomelandLivingEconomy(realDeltaSec, { agroBuildDeltaSec });
           }
         }
       },
@@ -6220,8 +6383,44 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       issueRtsCommand: (command) => {
-        const prevSeq = get().rtsCommandEvent?.seq ?? 0;
+        const state = get();
+        const prevSeq = state.rtsCommandEvent?.seq ?? 0;
+        const idSet = new Set(command.citizenIds);
+        const currentCitizens = state.citizens ?? [];
+        let citizensUpdated = false;
+        const nextCitizens = currentCitizens.map((c) => {
+          if (!idSet.has(c.id)) return c;
+          if (command.kind === 'build' && command.targetBuildingId) {
+            citizensUpdated = true;
+            return {
+              ...c,
+              assignedBuildId: command.targetBuildingId,
+              assignedFarmId: null,
+            };
+          }
+          if (command.kind === 'farm' && command.targetBuildingId) {
+            citizensUpdated = true;
+            return {
+              ...c,
+              assignedFarmId: command.targetBuildingId,
+              assignedBuildId: null,
+            };
+          }
+          if (command.kind === 'move' || command.kind === 'visit_academy') {
+            if (c.assignedBuildId || c.assignedFarmId) {
+              citizensUpdated = true;
+              return {
+                ...c,
+                assignedBuildId: null,
+                assignedFarmId: null,
+              };
+            }
+          }
+          return c;
+        });
+
         set({
+          ...(citizensUpdated ? { citizens: nextCitizens } : {}),
           rtsCommandEvent: {
             ...command,
             seq: prevSeq + 1,
@@ -6981,20 +7180,254 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
       },
 
-      tickHomelandLivingEconomy: (deltaSeconds) => {
+      tickHomelandLivingEconomy: (deltaSeconds, options) => {
         const state = get();
         if (!state.hasHydrated || deltaSeconds <= 0) return;
-        const curr = normalizeGranaryState(state.granaryState);
+
+        // =====================================================================
+        // 0. 后台/离线/非主岛视图全天候步进模拟：农田生长、居民施工与照料、自动收割续种、完工自动接续下一项工作
+        // =====================================================================
+        const agroBuildDeltaSec = Math.max(
+          0,
+          Math.min(72 * 3600, options?.agroBuildDeltaSec ?? deltaSeconds),
+        );
+        const offlineCompletedNames: string[] = [];
+        let offlineHarvestTotal = 0;
+
+        if (agroBuildDeltaSec >= 1) {
+          const stepSec =
+            agroBuildDeltaSec <= 3600 ? 10 : agroBuildDeltaSec <= 24 * 3600 ? 30 : 60;
+          let remainingWorkSec = agroBuildDeltaSec;
+          let safetyIter = 0;
+
+          while (remainingWorkSec > 0 && safetyIter < 1500) {
+            safetyIter += 1;
+            const dt = Math.min(stepSec, remainingWorkSec);
+            remainingWorkSec -= dt;
+
+            const curState = get();
+            const curBuildings = curState.buildings;
+            const curCitizens = curState.citizens ?? [];
+            const curGranary = normalizeGranaryState(curState.granaryState);
+            const curTeaMult = isTeaBuffActive(curGranary) ? 1.5 : 1.0;
+            const granaryCap = computeHomelandGrainCapacity(curBuildings);
+            const granaryBuilt = granaryCap > 0;
+            const granaryUsed = computeWarehouseUsedSlots(curGranary.items);
+            const granaryHasRoom = granaryBuilt && granaryUsed < granaryCap;
+
+            // A. 先为已完成失效任务或原本空闲的工匠/农夫自动匹配待完成工作
+            let reassignedAny = false;
+            const workingCitizens = curCitizens.map((c) => {
+              let nextC = c;
+              const prevBuildId = c.assignedBuildId ?? null;
+              const prevFarmId = c.assignedFarmId ?? null;
+              let hadFinishedTask: 'build' | 'farm' | null = null;
+
+              if (prevBuildId) {
+                const site = curBuildings.find(
+                  (b) => b.id === prevBuildId && !b.isDeleted && b.locationId === 'homeland',
+                );
+                if (!site || !isBuildingActiveConstructionSite(site)) {
+                  nextC = { ...nextC, assignedBuildId: null };
+                  hadFinishedTask = 'build';
+                  reassignedAny = true;
+                }
+              }
+              if (prevFarmId) {
+                const farm = curBuildings.find(
+                  (b) => b.id === prevFarmId && !b.isDeleted && b.locationId === 'homeland',
+                );
+                const ripeAndBlocked = Boolean(farm && isFarmlandRipe(farm) && !granaryHasRoom);
+                if (!farm || (!isFarmlandGrowing(farm) && !isFarmlandRipe(farm)) || ripeAndBlocked) {
+                  nextC = { ...nextC, assignedFarmId: null };
+                  hadFinishedTask = 'farm';
+                  reassignedAny = true;
+                }
+              }
+
+              // 完工居民（不限职业）或空闲工匠/农夫：自动前往地图上其他待完成的工作
+              if (
+                !nextC.assignedBuildId &&
+                !nextC.assignedFarmId &&
+                (hadFinishedTask !== null ||
+                  nextC.profession === 'builder' ||
+                  nextC.profession === 'farmer')
+              ) {
+                const picked = pickNextHomelandWorkForCitizen({
+                  citizen: nextC,
+                  buildings: curBuildings,
+                  citizens: curCitizens,
+                  granaryBuilt,
+                  granaryHasRoom,
+                  preferKind: hadFinishedTask ?? undefined,
+                });
+                if (picked) {
+                  reassignedAny = true;
+                  nextC =
+                    picked.kind === 'build'
+                      ? { ...nextC, assignedBuildId: picked.building.id, assignedFarmId: null }
+                      : { ...nextC, assignedFarmId: picked.building.id, assignedBuildId: null };
+                }
+              }
+              return nextC;
+            });
+
+            if (reassignedAny) {
+              set({ citizens: workingCitizens });
+            }
+
+            // B. 推进所有已播种农田的 24/7 自然生长 + 居民照料加速
+            const farmDeltas: Record<string, number> = {};
+            for (const b of curBuildings) {
+              if (!b.isDeleted && b.locationId === 'homeland' && isFarmlandGrowing(b)) {
+                farmDeltas[b.id] = (farmDeltas[b.id] ?? 0) + FARMLAND_NATURAL_GROWTH_PER_SEC * dt;
+              }
+            }
+
+            const buildDeltas = new Map<string, number>();
+            const ripeHarvestPairs: Array<{ readonly farmId: EntityId; readonly citizenId: EntityId }> = [];
+
+            for (const c of workingCitizens) {
+              const contentMult = isCitizenContent(c) ? CITIZEN_CONTENT_WORK_MULTIPLIER : 1.0;
+              if (c.assignedBuildId) {
+                const site = curBuildings.find(
+                  (b) =>
+                    b.id === c.assignedBuildId &&
+                    !b.isDeleted &&
+                    b.locationId === 'homeland' &&
+                    isBuildingActiveConstructionSite(b),
+                );
+                if (site) {
+                  const profMeta = CITIZEN_PROFESSION_META[c.profession ?? 'novice'];
+                  const speedMult =
+                    (c.professionTier ?? 1) >= 2
+                      ? profMeta.masterBuildSpeedMultiplier
+                      : profMeta.buildSpeedMultiplier;
+                  const durSec = Math.max(8, site.constructionDurationSec ?? 20);
+                  const dProg = (100 / durSec) * speedMult * curTeaMult * contentMult * dt;
+                  buildDeltas.set(site.id, (buildDeltas.get(site.id) ?? 0) + dProg);
+                }
+              } else if (c.assignedFarmId) {
+                const farm = curBuildings.find(
+                  (b) => b.id === c.assignedFarmId && !b.isDeleted && b.locationId === 'homeland',
+                );
+                if (farm && isFarmlandRipe(farm)) {
+                  if (granaryHasRoom) {
+                    ripeHarvestPairs.push({ farmId: farm.id, citizenId: c.id });
+                  }
+                } else if (farm && isFarmlandGrowing(farm)) {
+                  const tendSpeed =
+                    getCitizenFarmTendSpeedPerSec(c.profession, c.professionTier) *
+                    curTeaMult *
+                    contentMult;
+                  farmDeltas[farm.id] = (farmDeltas[farm.id] ?? 0) + tendSpeed * dt;
+                }
+              }
+            }
+
+            // 应用农田生长
+            if (Object.keys(farmDeltas).length > 0) {
+              get().advanceFarmlandGrowth(farmDeltas);
+            }
+
+            // 推进建造进度，并记录离线完工的建筑名；完工居民立即在下一时间片（或立刻）接续下个工地/农田
+            const justFreedCitizenHints = new Map<EntityId, 'build' | 'farm'>();
+            for (const [siteId, dProg] of buildDeltas.entries()) {
+              const beforeSite = get().buildings.find((b) => b.id === siteId);
+              const res = get().advanceBuildingConstruction(siteId, dProg);
+              if (res.completed && beforeSite) {
+                const bpDef = getBlueprintDef(beforeSite.moduleCode);
+                offlineCompletedNames.push(beforeSite.label ?? bpDef?.label ?? '新建筑');
+                for (const c of workingCitizens) {
+                  if (c.assignedBuildId === siteId) {
+                    justFreedCitizenHints.set(c.id, 'build');
+                  }
+                }
+              }
+            }
+
+            // 成熟农田自动由照料居民收割（若开启自动续种则保持原田续种，否则释放居民自动接续下一块田/工地）
+            const harvestedFarmIds = new Set<string>();
+            for (const pair of ripeHarvestPairs) {
+              if (harvestedFarmIds.has(pair.farmId)) continue;
+              harvestedFarmIds.add(pair.farmId);
+              const res = get().harvestFarmland(pair.farmId, pair.citizenId);
+              if (res.ok) {
+                offlineHarvestTotal += res.stored;
+                if (!res.replanted) {
+                  for (const c of workingCitizens) {
+                    if (c.assignedFarmId === pair.farmId) {
+                      justFreedCitizenHints.set(c.id, 'farm');
+                    }
+                  }
+                }
+              }
+            }
+
+            // 立刻把本时间片刚完工的居民派往下一项待完成任务（避免浪费最后一片或延迟接续）
+            if (justFreedCitizenHints.size > 0) {
+              const latestAfter = get();
+              const latestGranary = normalizeGranaryState(latestAfter.granaryState);
+              const latestCap = computeHomelandGrainCapacity(latestAfter.buildings);
+              const latestHasRoom =
+                latestCap > 0 && computeWarehouseUsedSlots(latestGranary.items) < latestCap;
+              let chainedCitizens = [...(latestAfter.citizens ?? [])];
+              let chainedAny = false;
+              for (let idx = 0; idx < chainedCitizens.length; idx += 1) {
+                const c = chainedCitizens[idx]!;
+                const hint = justFreedCitizenHints.get(c.id);
+                if (!hint || c.assignedBuildId || c.assignedFarmId) continue;
+                const picked = pickNextHomelandWorkForCitizen({
+                  citizen: c,
+                  buildings: latestAfter.buildings,
+                  citizens: chainedCitizens,
+                  granaryBuilt: latestCap > 0,
+                  granaryHasRoom: latestHasRoom,
+                  preferKind: hint,
+                });
+                if (picked) {
+                  chainedAny = true;
+                  chainedCitizens[idx] =
+                    picked.kind === 'build'
+                      ? { ...c, assignedBuildId: picked.building.id, assignedFarmId: null }
+                      : { ...c, assignedFarmId: picked.building.id, assignedBuildId: null };
+                }
+              }
+              if (chainedAny) {
+                set({ citizens: chainedCitizens });
+              }
+            }
+
+            // 早停优化：若已无任何在建工地、无已播种成长中/成熟农田，则无需空转剩余时间片
+            const afterState = get();
+            const hasAnyOngoingAgroOrBuild = afterState.buildings.some(
+              (b) =>
+                !b.isDeleted &&
+                b.locationId === 'homeland' &&
+                (isBuildingActiveConstructionSite(b) ||
+                  isFarmlandGrowing(b) ||
+                  (isFarmlandRipe(b) &&
+                    computeHomelandGrainCapacity(afterState.buildings) >
+                      computeWarehouseUsedSlots(afterState.granaryState?.items))),
+            );
+            if (!hasAnyOngoingAgroOrBuild) {
+              break;
+            }
+          }
+        }
+
+        const freshState = get();
+        const curr = normalizeGranaryState(freshState.granaryState);
         const teaMult = isTeaBuffActive(curr) ? 1.5 : 1.0;
-        const citizens = state.citizens ?? [];
+        const citizens = freshState.citizens ?? [];
         const allCitizensContent =
           citizens.length > 0 && citizens.every((c) => isCitizenContent(c));
         const pastureSpeedMult =
           teaMult * (allCitizensContent ? CITIZEN_CONTENT_WORK_MULTIPLIER : 1.0);
         let granaryChanged = false;
 
-        // 1. 牧场动物生长与畜产积累（全城居民「心满意足」额外 +20% 效率）
-        const pastureCap = computeHomelandPastureCapacity(state.buildings);
+        // 1. 牧场动物全天候生长与畜产积累（已调整为原速度 1/10，全城居民「心满意足」额外 +20% 效率）
+        const pastureCap = computeHomelandPastureCapacity(freshState.buildings);
         let nextAnimals = curr.pastureAnimals ?? [];
         if (pastureCap > 0 && nextAnimals.length > 0) {
           nextAnimals = nextAnimals.map((a) => {
@@ -7031,7 +7464,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         // 2. 居民全天候持续消耗餐馆食物、溢出转美食余韵与幸福度演化（无论在线、专注还是离线离开应用均按真实时间演化！）
         const nowWallMs = Date.now();
-        const tavernBuilt = hasBuiltTavern(state.buildings);
+        const tavernBuilt = hasBuiltTavern(freshState.buildings);
         const servingMode: TavernServingMode = curr.tavernServingMode ?? 'smart';
         const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
         let citizensChanged = false;
@@ -7179,16 +7612,28 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
         const nextCompanionId =
           citizensChanged &&
-          state.studyCompanionId &&
-          !survivingCitizens.some((c) => c.id === state.studyCompanionId)
+          freshState.studyCompanionId &&
+          !survivingCitizens.some((c) => c.id === freshState.studyCompanionId)
             ? (survivingCitizens[0]?.id ?? null)
-            : (state.studyCompanionId ?? null);
+            : (freshState.studyCompanionId ?? null);
 
         const nextSelectedIds = citizensChanged
-          ? state.selectedCitizenIds.filter((id) =>
+          ? freshState.selectedCitizenIds.filter((id) =>
               survivingCitizens.some((c) => c.id === id),
             )
-          : state.selectedCitizenIds;
+          : freshState.selectedCitizenIds;
+
+        const offlineWorkSummary =
+          agroBuildDeltaSec >= 30 && (offlineCompletedNames.length > 0 || offlineHarvestTotal > 0)
+            ? `✨ 离线期间居民仍在辛勤劳作：${[
+                offlineCompletedNames.length > 0
+                  ? `建成「${offlineCompletedNames.slice(0, 2).join('、')}${offlineCompletedNames.length > 2 ? ` 等${offlineCompletedNames.length}座` : ''}」`
+                  : '',
+                offlineHarvestTotal > 0 ? `自动收割入库 +${offlineHarvestTotal} 份作物` : '',
+              ]
+                .filter(Boolean)
+                .join('，')}！`
+            : null;
 
         set({
           granaryState: {
@@ -7225,7 +7670,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               }
             : lowHappinessWarn
               ? { lastBuildFeedback: lowHappinessWarn }
-              : {}),
+              : offlineWorkSummary
+                ? { lastBuildFeedback: offlineWorkSummary }
+                : {}),
         });
       },
 
@@ -8058,6 +8505,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             Math.round((elapsedSeconds / 60) * 4) + (resolved ? 25 : 0),
           );
           if (growthGain <= 0) return 0;
+          // 农田与牧场产出速度统一调整为原来的 1/10（专注催熟增幅同步缩放）
+          const farmGrowthGain = Number((growthGain * 0.1).toFixed(2));
           const latest = get();
           let ripenedNow = 0;
           let changed = false;
@@ -8067,7 +8516,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             if (!isFarmlandBuilding(b) || !isBuildingCompleted(b) || !b.plantedCropId) return b;
             const prev = b.cropGrowth ?? 0;
             if (prev >= 100) return b;
-            const next = Math.min(100, prev + growthGain);
+            const next = Math.min(100, Number((prev + farmGrowthGain).toFixed(2)));
             if (prev < 100 && next >= 100) {
               ripenedNow += 1;
             }
@@ -8075,7 +8524,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             return { ...b, cropGrowth: next, updatedAt: nowIso };
           });
 
-          // 同步推进星辉牧场动物成长与畜产积累
+          // 同步推进星辉牧场动物成长与畜产积累（同比缩放至 1/10）
           const currGranary = normalizeGranaryState(latest.granaryState);
           let pastureChanged = false;
           const nextAnimals = (currGranary.pastureAnimals ?? []).map((a) => {
@@ -8083,7 +8532,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             if (!spDef) return a;
             if (a.stage === 'juvenile') {
               pastureChanged = true;
-              const nextG = Math.min(100, a.growthProgress + growthGain);
+              const juvenileGain = Number((growthGain * 0.1).toFixed(2));
+              const nextG = Math.min(100, Number((a.growthProgress + juvenileGain).toFixed(2)));
               return nextG >= 100
                 ? {
                     ...a,
@@ -8098,7 +8548,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             }
             if (a.produceProgress < 100) {
               pastureChanged = true;
-              const pastureProduceGain = Number((growthGain * 0.1).toFixed(2));
+              const pastureProduceGain = Number((growthGain * 0.01).toFixed(2));
               return {
                 ...a,
                 produceProgress: Math.min(100, Number((a.produceProgress + pastureProduceGain).toFixed(2))),

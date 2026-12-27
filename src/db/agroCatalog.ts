@@ -68,6 +68,30 @@ export interface CulinaryRecipeDef {
   readonly isRareUnlock?: boolean;
 }
 
+/**
+ * 农田全天候生长与居民照料速率常量（已调整为原本的 1/10，且支持在线与后台离线 24 小时持续推进）
+ * - 自然生长：0.022 %/秒（基础作物约 75 分钟自然成熟）
+ * - 普通居民照料：+0.15 %/秒
+ * - 拓荒农夫 Lv.1 照料：+0.30 %/秒
+ * - 大师农夫 Lv.2 照料：+0.42 %/秒
+ */
+export const FARMLAND_NATURAL_GROWTH_PER_SEC = 0.022;
+export const FARMLAND_TEND_SPEED_NOVICE_PER_SEC = 0.15;
+export const FARMLAND_TEND_SPEED_FARMER_PER_SEC = 0.3;
+export const FARMLAND_TEND_SPEED_MASTER_FARMER_PER_SEC = 0.42;
+
+export function getCitizenFarmTendSpeedPerSec(
+  profession: string | undefined,
+  professionTier: number | undefined,
+): number {
+  if (profession === 'farmer') {
+    return (professionTier ?? 1) >= 2
+      ? FARMLAND_TEND_SPEED_MASTER_FARMER_PER_SEC
+      : FARMLAND_TEND_SPEED_FARMER_PER_SEC;
+  }
+  return FARMLAND_TEND_SPEED_NOVICE_PER_SEC;
+}
+
 export const WAREHOUSE_ITEMS: readonly WarehouseItemDef[] = [
   // ==================== 🌱 作物种子（6 种：2 基础 + 4 远航/宝箱稀有） ====================
   {
@@ -435,8 +459,8 @@ export const LIVESTOCK_CATALOG: readonly LivestockSpeciesDef[] = [
     maxProduceCycles: 4,
     finalHarvestItemId: 'meat_star_chicken',
     finalHarvestYield: 3,
-    matureDurationSec: 120,
-    produceDurationSec: 950,
+    matureDurationSec: 1200,
+    produceDurationSec: 9500,
     breedFeedCost: { crop_star_wheat: 2 },
   },
   {
@@ -451,8 +475,8 @@ export const LIVESTOCK_CATALOG: readonly LivestockSpeciesDef[] = [
     maxProduceCycles: 4,
     finalHarvestItemId: 'meat_cloud_mutton',
     finalHarvestYield: 3,
-    matureDurationSec: 150,
-    produceDurationSec: 1150,
+    matureDurationSec: 1500,
+    produceDurationSec: 11500,
     breedFeedCost: { crop_star_wheat: 2 },
   },
   {
@@ -467,8 +491,8 @@ export const LIVESTOCK_CATALOG: readonly LivestockSpeciesDef[] = [
     maxProduceCycles: 5,
     finalHarvestItemId: 'meat_morning_beef',
     finalHarvestYield: 3,
-    matureDurationSec: 170,
-    produceDurationSec: 1250,
+    matureDurationSec: 1700,
+    produceDurationSec: 12500,
     breedFeedCost: { crop_star_wheat: 3 },
   },
   {
@@ -483,8 +507,8 @@ export const LIVESTOCK_CATALOG: readonly LivestockSpeciesDef[] = [
     maxProduceCycles: 5,
     finalHarvestItemId: 'meat_royal_jelly',
     finalHarvestYield: 2,
-    matureDurationSec: 150,
-    produceDurationSec: 1200,
+    matureDurationSec: 1500,
+    produceDurationSec: 12000,
     breedFeedCost: { crop_frost_berry: 2 },
     isRareUnlock: true,
   },
@@ -500,8 +524,8 @@ export const LIVESTOCK_CATALOG: readonly LivestockSpeciesDef[] = [
     maxProduceCycles: 4,
     finalHarvestItemId: 'meat_boar_pork',
     finalHarvestYield: 3,
-    matureDurationSec: 185,
-    produceDurationSec: 1500,
+    matureDurationSec: 1850,
+    produceDurationSec: 15000,
     breedFeedCost: { crop_star_wheat: 2, crop_frost_berry: 2 },
     isRareUnlock: true,
   },

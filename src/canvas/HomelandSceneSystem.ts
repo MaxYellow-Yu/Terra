@@ -6,10 +6,16 @@ import {
   type Renderer,
   type Texture,
 } from 'pixi.js';
-import { getWarehouseItemDef } from '@/db/agroCatalog';
+import {
+  computeWarehouseUsedSlots,
+  FARMLAND_NATURAL_GROWTH_PER_SEC,
+  getCitizenFarmTendSpeedPerSec,
+  getWarehouseItemDef,
+} from '@/db/agroCatalog';
 import {
   canAffordCost,
   CITIZEN_CONTENT_WORK_MULTIPLIER,
+  computeHomelandGrainCapacity,
   computeHomelandLinkCost,
   formatResourceCostShort,
   getBlueprintDef,
@@ -25,6 +31,10 @@ import {
   isTeaBuffActive,
   mergeResourceCosts,
 } from '@/db/buildingCatalog';
+import {
+  markHomelandSceneLiveTick,
+  pickNextHomelandWorkForCitizen,
+} from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 import type { WorldStoreState } from '@/store/useWorldStore';
 import {
@@ -2883,6 +2893,8 @@ export class HomelandSceneSystem {
 
   /** 每帧驱动居民步态动画（A* 避障航点 + 逐帧精确防穿模护栏 + 步频锁定不打滑） */
   private updateCitizens(dtSec: number): void {
+    // 刷新主岛前台活跃心跳，通知后台离线经济引擎避免与 60fps 帧循环重复累加
+    markHomelandSceneLiveTick();
     if (this.citizenRigs.size === 0) return;
     const clampedDt = Math.min(dtSec, 0.08);
     const rigs = Array.from(this.citizenRigs.values());
@@ -2899,18 +2911,63 @@ export class HomelandSceneSystem {
     for (const f of [...ripeFarms, ...growingFarms]) {
       allFarmsMap.set(f.id, f);
     }
-    const granaryBuilt = hasBuiltGranary(state.buildings);
+    const granaryCap = computeHomelandGrainCapacity(state.buildings);
+    const granaryBuilt = granaryCap > 0 || hasBuiltGranary(state.buildings);
+    const granaryHasRoom =
+      granaryCap > 0 && computeWarehouseUsedSlots(state.granaryState?.items) < granaryCap;
     const teaMult = isTeaBuffActive(state.granaryState) ? 1.5 : 1.0;
     const liveCitizenMap = new Map<string, HomelandCitizen>();
     for (const c of state.citizens ?? []) {
       liveCitizenMap.set(c.id, c);
     }
 
-    // 所有已竣工成长中的农田均享有温和自然生长（约 13%/分钟）
+    // 所有已竣工已播种成长中的农田均享有全天候自然生长（已调整为原本的 1/10：0.022%/秒）
     for (const gf of growingFarms) {
       const prev = this.farmGrowthAccum.get(gf.id) ?? 0;
-      this.farmGrowthAccum.set(gf.id, prev + 0.22 * clampedDt);
+      this.farmGrowthAccum.set(gf.id, prev + FARMLAND_NATURAL_GROWTH_PER_SEC * clampedDt);
     }
+
+    /** 居民完工后自动寻找地图上其他待完成的工作（工地或农田）并立刻前往 */
+    const tryAutoChainNextWork = (
+      rig: (typeof rigs)[number],
+      liveCitizen: HomelandCitizen | undefined,
+      preferKind: 'build' | 'farm',
+      excludeId?: string | null,
+    ): boolean => {
+      if (!liveCitizen) return false;
+      const latestState = useWorldStore.getState();
+      const latestCap = computeHomelandGrainCapacity(latestState.buildings);
+      const latestHasRoom =
+        latestCap > 0 &&
+        computeWarehouseUsedSlots(latestState.granaryState?.items) < latestCap;
+      const picked = pickNextHomelandWorkForCitizen({
+        citizen: liveCitizen,
+        buildings: latestState.buildings,
+        citizens: latestState.citizens ?? [],
+        granaryBuilt: latestCap > 0,
+        granaryHasRoom: latestHasRoom,
+        preferKind,
+        originPos: { x: rig.x, y: rig.y },
+        excludeBuildingId: excludeId ?? null,
+      });
+      if (!picked) return false;
+      this.dispatchRigToBuilding(rig, picked.building, picked.kind);
+      if (picked.kind === 'build') {
+        useWorldStore.getState().setCitizenAssignedBuild([rig.id], picked.building.id);
+        this.showCitizenBubble(rig, '🔨 完工啦，接着去下一个工地！', 2.6, TERRA_PALETTE.amberGold);
+      } else {
+        useWorldStore.getState().setCitizenAssignedFarm([rig.id], picked.building.id);
+        this.showCitizenBubble(
+          rig,
+          isFarmlandRipe(picked.building)
+            ? '🌾 这边好了，顺便去收下一块田！'
+            : '💧 这边好了，去照料下一块农田！',
+          2.6,
+          0x34d399,
+        );
+      }
+      return true;
+    };
 
     for (const rig of rigs) {
       const liveCitizen = liveCitizenMap.get(rig.id);
@@ -2953,13 +3010,17 @@ export class HomelandSceneSystem {
 
       // 正在工地施工敲打模式
       if (rig.mode === 'hammering') {
-        const site = rig.targetBuildingId ? activeSiteMap.get(rig.targetBuildingId) : undefined;
+        const prevSiteId = rig.targetBuildingId;
+        const site = prevSiteId ? activeSiteMap.get(prevSiteId) : undefined;
         if (!site) {
+          useWorldStore.getState().setCitizenAssignedBuild([rig.id], null);
+          if (tryAutoChainNextWork(rig, liveCitizen, 'build', prevSiteId)) {
+            continue;
+          }
           rig.mode = 'idle';
           rig.taskKind = 'wander';
           rig.targetBuildingId = null;
           rig.idleRemainingSec = 1.2;
-          useWorldStore.getState().setCitizenAssignedBuild([rig.id], null);
           continue;
         }
         const sitePos = getBuildingWorldPosition(site);
@@ -2997,14 +3058,18 @@ export class HomelandSceneSystem {
 
       // 正在农田耕作照料或收割模式
       if (rig.mode === 'farming') {
-        const farm = rig.targetBuildingId ? allFarmsMap.get(rig.targetBuildingId) : undefined;
+        const prevFarmId = rig.targetBuildingId;
+        const farm = prevFarmId ? allFarmsMap.get(prevFarmId) : undefined;
         if (!farm) {
+          useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
+          if (tryAutoChainNextWork(rig, liveCitizen, 'farm', prevFarmId)) {
+            continue;
+          }
           rig.mode = 'idle';
           rig.taskKind = 'wander';
           rig.targetBuildingId = null;
           rig.farmHarvestTimerSec = 0;
           rig.idleRemainingSec = 1.2;
-          useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
           continue;
         }
         const farmPos = getBuildingWorldPosition(farm);
@@ -3085,15 +3150,17 @@ export class HomelandSceneSystem {
               rig.farmHarvestTimerSec = 0;
               rig.buildSparkCooldown = 0.25;
             } else {
-              rig.mode = 'idle';
-              rig.taskKind = 'wander';
-              rig.targetBuildingId = null;
-              rig.idleRemainingSec = 1.4;
               useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
+              if (!tryAutoChainNextWork(rig, liveCitizen, 'farm', farm.id)) {
+                rig.mode = 'idle';
+                rig.taskKind = 'wander';
+                rig.targetBuildingId = null;
+                rig.idleRemainingSec = 1.4;
+              }
             }
           }
         } else {
-          // 生长中作物：浇水照料大幅加速催熟
+          // 生长中作物：浇水照料加速催熟（已同步调整为原本的 1/10）
           rig.farmHarvestTimerSec = 0;
           rig.buildSparkCooldown -= clampedDt;
           if (rig.buildSparkCooldown <= 0) {
@@ -3106,7 +3173,7 @@ export class HomelandSceneSystem {
             );
           }
           const tendSpeed =
-            (isFarmer ? (farmerTier >= 2 ? 4.2 : 3.0) : 1.5) * teaMult * contentMult;
+            getCitizenFarmTendSpeedPerSec(rig.profession, farmerTier) * teaMult * contentMult;
           const prevG = this.farmGrowthAccum.get(farm.id) ?? 0;
           this.farmGrowthAccum.set(farm.id, prevG + tendSpeed * clampedDt);
         }
@@ -3114,69 +3181,75 @@ export class HomelandSceneSystem {
       }
 
       if (rig.mode === 'idle') {
-        // 若仍有未完成的工作指令（防止任何瞬时停顿被自由漫步劫持），立即恢复奔赴目标！
+        // 若仍有未完成的工作指令（防止任何瞬时停顿被自由漫步劫持），立即恢复奔赴目标；若原目标已完工则自动接续下一项！
         if (rig.taskKind === 'build' && rig.targetBuildingId) {
-          const pendingSite = activeSiteMap.get(rig.targetBuildingId);
+          const prevId = rig.targetBuildingId;
+          const pendingSite = activeSiteMap.get(prevId);
           if (pendingSite) {
             this.dispatchRigToBuilding(rig, pendingSite, 'build');
             continue;
           }
-          rig.taskKind = 'wander';
-          rig.targetBuildingId = null;
           useWorldStore.getState().setCitizenAssignedBuild([rig.id], null);
-        }
-        if (rig.taskKind === 'farm' && rig.targetBuildingId) {
-          const pendingFarm = allFarmsMap.get(rig.targetBuildingId);
-          if (pendingFarm) {
-            this.dispatchRigToBuilding(rig, pendingFarm, 'farm');
+          if (tryAutoChainNextWork(rig, liveCitizen, 'build', prevId)) {
             continue;
           }
           rig.taskKind = 'wander';
           rig.targetBuildingId = null;
+        }
+        if (rig.taskKind === 'farm' && rig.targetBuildingId) {
+          const prevId = rig.targetBuildingId;
+          const pendingFarm = allFarmsMap.get(prevId);
+          if (pendingFarm) {
+            this.dispatchRigToBuilding(rig, pendingFarm, 'farm');
+            continue;
+          }
           useWorldStore.getState().setCitizenAssignedFarm([rig.id], null);
+          if (tryAutoChainNextWork(rig, liveCitizen, 'farm', prevId)) {
+            continue;
+          }
+          rig.taskKind = 'wander';
+          rig.targetBuildingId = null;
         }
 
-        // 营造工匠空闲时自动寻找最近未完工工地前往施工！
-        if (rig.profession === 'builder' && rig.taskKind === 'wander' && activeSites.length > 0) {
-          let nearestSite = activeSites[0]!;
-          let bestDist = Infinity;
-          for (const site of activeSites) {
-            const sp = getBuildingWorldPosition(site);
-            const d = Math.hypot(sp.x - rig.x, sp.y - rig.y);
-            if (d < bestDist) {
-              bestDist = d;
-              nearestSite = site;
+        // 营造工匠空闲时自动分散寻找人手最少/最近的未完工工地前往施工！
+        if (rig.profession === 'builder' && rig.taskKind === 'wander' && activeSites.length > 0 && liveCitizen) {
+          const picked = pickNextHomelandWorkForCitizen({
+            citizen: liveCitizen,
+            buildings: state.buildings,
+            citizens: state.citizens ?? [],
+            granaryBuilt,
+            granaryHasRoom,
+            preferKind: 'build',
+            originPos: { x: rig.x, y: rig.y },
+          });
+          if (picked && picked.kind === 'build') {
+            this.dispatchRigToBuilding(rig, picked.building, 'build');
+            useWorldStore.getState().setCitizenAssignedBuild([rig.id], picked.building.id);
+            if (rig.bubbleRemainingSec <= 0) {
+              this.showCitizenBubble(rig, '🔨 发现新工地，我去帮忙！', 2.6, TERRA_PALETTE.amberGold);
             }
+            continue;
           }
-          this.dispatchRigToBuilding(rig, nearestSite, 'build');
-          useWorldStore.getState().setCitizenAssignedBuild([rig.id], nearestSite.id);
-          if (rig.bubbleRemainingSec <= 0) {
-            this.showCitizenBubble(rig, '🔨 发现新工地，我去帮忙！', 2.6, TERRA_PALETTE.amberGold);
-          }
-          continue;
         }
 
-        // 拓荒农夫空闲时自动巡田：建成谷仓后自动收割成熟田，平时自动照料成长中农田！
-        if (rig.profession === 'farmer' && rig.taskKind === 'wander') {
-          const candidatePool =
-            granaryBuilt && ripeFarms.length > 0 ? ripeFarms : growingFarms;
-          if (candidatePool.length > 0) {
-            let nearestFarm = candidatePool[0]!;
-            let bestDist = Infinity;
-            for (const f of candidatePool) {
-              const fp = getBuildingWorldPosition(f);
-              const d = Math.hypot(fp.x - rig.x, fp.y - rig.y);
-              if (d < bestDist) {
-                bestDist = d;
-                nearestFarm = f;
-              }
-            }
-            this.dispatchRigToBuilding(rig, nearestFarm, 'farm');
-            useWorldStore.getState().setCitizenAssignedFarm([rig.id], nearestFarm.id);
+        // 拓荒农夫空闲时自动分散巡田：建成谷仓且有余量时优先收割成熟田，否则照料无人看管的成长中农田！
+        if (rig.profession === 'farmer' && rig.taskKind === 'wander' && liveCitizen) {
+          const picked = pickNextHomelandWorkForCitizen({
+            citizen: liveCitizen,
+            buildings: state.buildings,
+            citizens: state.citizens ?? [],
+            granaryBuilt,
+            granaryHasRoom,
+            preferKind: 'farm',
+            originPos: { x: rig.x, y: rig.y },
+          });
+          if (picked && picked.kind === 'farm') {
+            this.dispatchRigToBuilding(rig, picked.building, 'farm');
+            useWorldStore.getState().setCitizenAssignedFarm([rig.id], picked.building.id);
             if (rig.bubbleRemainingSec <= 0) {
               this.showCitizenBubble(
                 rig,
-                isFarmlandRipe(nearestFarm) ? '🌾 星麦熟啦，前去收割！' : '💧 去照料星麦田啦',
+                isFarmlandRipe(picked.building) ? '🌾 星麦熟啦，前去收割！' : '💧 去照料星麦田啦',
                 2.5,
                 0x34d399,
               );

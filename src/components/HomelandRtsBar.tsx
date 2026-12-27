@@ -22,6 +22,7 @@ import {
   isFarmlandRipe,
   isTeaBuffActive,
 } from '@/db/buildingCatalog';
+import { isCitizenBusyWithTask } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
 import { CITIZEN_PROFESSION_META } from '@/types/world';
 
@@ -104,6 +105,9 @@ export function HomelandRtsBar() {
   );
   const builders = citizens.filter((c) => c.profession === 'builder');
   const farmers = citizens.filter((c) => c.profession === 'farmer');
+  const idleCitizens = citizens.filter((c) => !isCitizenBusyWithTask(c, buildings));
+  const idleBuilders = idleCitizens.filter((c) => c.profession === 'builder');
+  const idleFarmers = idleCitizens.filter((c) => c.profession === 'farmer');
   const completedFarms = buildings.filter(
     (b) =>
       !b.isDeleted &&
@@ -374,6 +378,16 @@ export function HomelandRtsBar() {
               </button>
             )}
 
+            {idleCitizens.length > 0 && (
+              <button
+                type="button"
+                onClick={() => selectCitizens(idleCitizens.map((c) => c.id))}
+                className="rounded-xl border border-emerald-400/35 bg-emerald-500/14 px-2 py-1.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/24"
+              >
+                选空闲({idleCitizens.length})
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => selectCitizens(citizens.map((c) => c.id))}
@@ -411,6 +425,17 @@ export function HomelandRtsBar() {
           <span>{rtsBoxSelectMode ? '拖拽框选中（点此关闭）' : '开启拖拽框选'}</span>
         </button>
 
+        {selectedCitizens.length === 0 && idleCitizens.length > 0 && (
+          <button
+            type="button"
+            onClick={() => selectCitizens(idleCitizens.map((c) => c.id))}
+            className="flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+          >
+            <Users className="h-3 w-3 text-emerald-300" />
+            <span>选空闲({idleCitizens.length})</span>
+          </button>
+        )}
+
         {selectedCitizens.length === 0 && (
           <button
             type="button"
@@ -422,13 +447,15 @@ export function HomelandRtsBar() {
           </button>
         )}
 
-        {ripeFarms.length > 0 && selectedCitizens.length === 0 && (
+        {completedFarms.length > 0 && selectedCitizens.length === 0 && (
           <button
             type="button"
+            disabled={idleCitizens.length === 0}
             onClick={() => {
-              const crew = farmers.length > 0 ? farmers : citizens;
+              const crew = idleFarmers.length > 0 ? idleFarmers : idleCitizens;
+              if (crew.length === 0) return;
               const ids = crew.map((c) => c.id);
-              const farm = ripeFarms[0]!;
+              const farm = ripeFarms[0] ?? completedFarms[0]!;
               const pos = getBuildingWorldPosition(farm);
               selectCitizens(ids);
               issueRtsCommand({
@@ -439,13 +466,17 @@ export function HomelandRtsBar() {
                 targetBuildingId: farm.id,
               });
             }}
-            className="flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 text-[11px] font-semibold text-emerald-100 shadow transition hover:bg-emerald-500/30"
+            className="flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 text-[11px] font-semibold text-emerald-100 shadow transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Wheat className="h-3.5 w-3.5" />
             <span>
-              {builtGranary
-                ? `一键收割（${ripeFarms.length}块成熟）`
-                : `作物已熟（需建物产库）`}
+              {idleCitizens.length === 0
+                ? '农活（无空闲居民）'
+                : ripeFarms.length > 0
+                  ? builtGranary
+                    ? `一键派空闲收割（${idleFarmers.length > 0 ? idleFarmers.length : idleCitizens.length}人）`
+                    : `作物已熟（需建物产库）`
+                  : `一键派空闲照料农田（${idleFarmers.length > 0 ? idleFarmers.length : idleCitizens.length}人）`}
             </span>
           </button>
         )}
@@ -453,8 +484,10 @@ export function HomelandRtsBar() {
         {activeSites.length > 0 && selectedCitizens.length === 0 && (
           <button
             type="button"
+            disabled={idleCitizens.length === 0}
             onClick={() => {
-              const crew = builders.length > 0 ? builders : citizens;
+              const crew = idleBuilders.length > 0 ? idleBuilders : idleCitizens;
+              if (crew.length === 0) return;
               const ids = crew.map((c) => c.id);
               const site = activeSites[0]!;
               const pos = getBuildingWorldPosition(site);
@@ -467,10 +500,14 @@ export function HomelandRtsBar() {
                 targetBuildingId: site.id,
               });
             }}
-            className="flex items-center gap-1 rounded-full border border-[#F59E0B]/45 bg-[#F59E0B]/18 px-3 py-1 text-[11px] font-semibold text-[#FDE68A] shadow transition hover:bg-[#F59E0B]/28"
+            className="flex items-center gap-1 rounded-full border border-[#F59E0B]/45 bg-[#F59E0B]/18 px-3 py-1 text-[11px] font-semibold text-[#FDE68A] shadow transition hover:bg-[#F59E0B]/28 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Hammer className="h-3.5 w-3.5" />
-            <span>一键派人施工（{activeSites.length}处工地）</span>
+            <span>
+              {idleCitizens.length === 0
+                ? `施工（无空闲居民）`
+                : `一键派空闲施工（${idleBuilders.length > 0 ? idleBuilders.length : idleCitizens.length}人）`}
+            </span>
           </button>
         )}
 
