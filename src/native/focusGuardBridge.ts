@@ -941,7 +941,7 @@ export function postAndroidLectureAlertNotification(
 // ============================================================================
 
 export interface PendingWidgetFocusLaunch {
-  readonly taskType: 'bounty' | 'node';
+  readonly taskType: 'bounty' | 'node' | 'blind';
   readonly taskId: string;
   readonly taskTitle: string;
 }
@@ -965,7 +965,12 @@ export function consumeAndroidPendingWidgetFocus(): PendingWidgetFocusLaunch | n
     const parsed = JSON.parse(raw) as Partial<PendingWidgetFocusLaunch>;
     if (!parsed.taskId) return null;
     return {
-      taskType: parsed.taskType === 'node' ? 'node' : 'bounty',
+      taskType:
+        parsed.taskType === 'blind'
+          ? 'blind'
+          : parsed.taskType === 'node'
+            ? 'node'
+            : 'bounty',
       taskId: parsed.taskId,
       taskTitle: parsed.taskTitle ?? '',
     };

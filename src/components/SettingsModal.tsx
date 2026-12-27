@@ -82,6 +82,7 @@ import {
   type HabitCategory,
 } from '@/types/world';
 import { AiObsidianSettingsTab } from './AiObsidianSettingsTab';
+import { DesktopCompanionSettingsCard } from './DesktopCompanionSettingsCard';
 
 export type UnifiedSettingsTab = SettingsModalTab;
 type MobileCourseAccordion = 'subject' | 'chapter';
@@ -2366,6 +2367,9 @@ export function SettingsModal({
                   </button>
                 </div>
               </div>
+
+              {/* Windows 专属：桌面系统托盘、全局快捷键、迷你胶囊与学习/工作软件无感专注捕获 */}
+              {!isAndroid && <DesktopCompanionSettingsCard />}
             </div>
           </div>
           );

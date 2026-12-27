@@ -1,12 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main Terra window",
-  "windows": ["main", "breathing-guard"],
+  "description": "Capability for Terra main, breathing-guard, and mini-focus windows",
+  "windows": ["main", "breathing-guard", "mini-focus"],
   "permissions": [
     "core:default",
     "core:window:allow-hide",
+    "core:window:allow-show",
     "core:window:allow-close",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
     "core:window:allow-set-fullscreen",
     "core:window:allow-set-always-on-top"
   ]

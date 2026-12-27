@@ -658,6 +658,8 @@ export interface FocusSession {
   readonly customSubtaskId?: EntityId | null;
   /** 若为脑力习惯事件唤起的专注会话，记录对应的 CustomHabitItem.id */
   readonly habitId?: EntityId | null;
+  /** 是否为「一键盲开 / 自由探索」模式（无需事前选目标，结束时可多选归属或直接领奖） */
+  readonly isBlindMode?: boolean;
   readonly anchorTitle: string;
   readonly phase: FocusPhase;
   readonly startedAt: ISODateString | null;

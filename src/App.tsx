@@ -5,12 +5,15 @@ import {
   AlertTriangle,
   Bell,
   CalendarDays,
+  Feather,
   MessageSquareHeart,
   ScrollText,
   Settings,
+  Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
-import { getLocalDateString } from '@/db/mockStore';
+import { getLocalDateString, type FocusSettlementSummary } from '@/db/mockStore';
 import { WorldCanvas } from '@/canvas';
 import {
   BountyOverviewModal,
@@ -26,9 +29,11 @@ import {
   ParchmentClipboard,
   ResidentDialogueDrawer,
   ResourcePill,
+  RetroFocusModal,
   SettingsModal,
   SmartRemindersModal,
   WorldTitleHeader,
+  type RetroFocusInitialDraft,
 } from '@/components';
 import { MobileWorldNavBar } from '@/components/WorldTitleHeader';
 import {
@@ -42,6 +47,16 @@ import {
   stopPowerSyncBridge,
   syncOnAppResume,
 } from '@/db/powerSyncManager';
+import {
+  dismissAutoCaptureSuggestionInNative,
+  getAutoCaptureStatusFromNative,
+  isDesktopTauriRuntime,
+  listenDesktopCompanionEvents,
+  loadDesktopCompanionConfig,
+  syncDesktopCompanionConfig,
+  syncMiniFocusStateToNative,
+  type AutoCaptureSuggestion,
+} from '@/native/desktopCompanionBridge';
 import {
   consumeAndroidPendingWidgetFocus,
   detectRuntimePlatform,
@@ -60,6 +75,9 @@ import { buildOrderedTodayWidgetTasks } from '@/utils/scheduleOrder';
 export function App() {
   const focusPhase = useWorldStore((s) => s.focusSession.phase);
   const focusAnchorTitle = useWorldStore((s) => s.focusSession.anchorTitle);
+  const focusStartedAt = useWorldStore((s) => s.focusSession.startedAt);
+  const focusElapsedSeconds = useWorldStore((s) => s.focusSession.elapsedSeconds);
+  const focusIsBlindMode = useWorldStore((s) => Boolean(s.focusSession.isBlindMode));
   const worldView = useWorldStore((s) => s.worldView);
   const selectedNodeId = useWorldStore((s) => s.selectedNodeId);
   const selectedBuildingId = useWorldStore((s) => s.selectedBuildingId);
@@ -85,6 +103,8 @@ export function App() {
   const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
+  const startBlindFocusSession = useWorldStore((s) => s.startBlindFocusSession);
+  const recordRetroFocusLog = useWorldStore((s) => s.recordRetroFocusLog);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
   const hasTodayBriefing = dailyBriefingCache?.dateYmd === getLocalDateString();
   const activeReminderCount = (smartReminders ?? []).filter((r) => r.enabled).length;
@@ -93,7 +113,12 @@ export function App() {
   const [sessionChecked, setSessionChecked] = useState(false);
   const [previewBreathingOpen, setPreviewBreathingOpen] = useState(false);
   const [bountyOverviewOpen, setBountyOverviewOpen] = useState(false);
+  const [retroModalOpen, setRetroModalOpen] = useState(false);
+  const [retroInitialDraft, setRetroInitialDraft] = useState<RetroFocusInitialDraft | null>(null);
+  const [pendingCaptures, setPendingCaptures] = useState<readonly AutoCaptureSuggestion[]>([]);
   const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
+  const pendingCapturesRef = useRef<readonly AutoCaptureSuggestion[]>([]);
+  pendingCapturesRef.current = pendingCaptures;
 
   const scheduleStats = useMemo(() => {
     const todayYmd = getLocalDateString();
@@ -261,7 +286,9 @@ export function App() {
       if (!pending) return;
       setBountyOverviewOpen(false);
       setMobileDrawer(null);
-      if (pending.taskType === 'node') {
+      if (pending.taskType === 'blind') {
+        startBlindFocusSession(pending.taskTitle || undefined);
+      } else if (pending.taskType === 'node') {
         startFocusSession(pending.taskId);
       } else {
         startBountyFocusSession(pending.taskId);
@@ -274,7 +301,118 @@ export function App() {
       window.removeEventListener('terra:widget-start-focus', handleWidgetFocusLaunch);
       window.removeEventListener('terra:android-resume', handleWidgetFocusLaunch);
     };
-  }, [hasHydrated, startFocusSession, startBountyFocusSession]);
+  }, [hasHydrated, startFocusSession, startBountyFocusSession, startBlindFocusSession]);
+
+  // 2.4 Windows 桌面伴随系统：同步托盘/无感捕获配置 + 同步实时专注态至悬浮迷你胶囊 + 监听全局快捷键与认领事件
+  useEffect(() => {
+    if (!isDesktopTauriRuntime()) return;
+    const pushCompanionConfig = () => {
+      void syncDesktopCompanionConfig(loadDesktopCompanionConfig());
+    };
+    pushCompanionConfig();
+    void getAutoCaptureStatusFromNative().then((st) => {
+      if (st?.pendingSuggestions?.length) {
+        setPendingCaptures(st.pendingSuggestions);
+      }
+    });
+    window.addEventListener('terra:desktop-companion-updated', pushCompanionConfig);
+
+    let unlisten: (() => void) | null = null;
+    void listenDesktopCompanionEvents({
+      onHotkeyToggleFocus: () => {
+        const s = useWorldStore.getState();
+        const activeNow =
+          s.focusSession.phase === 'takeoff' || s.focusSession.phase === 'cruise';
+        if (activeNow) {
+          window.dispatchEvent(new Event('terra:open-focus-settle'));
+        } else {
+          s.startBlindFocusSession();
+        }
+      },
+      onOpenRetroLog: () => {
+        setRetroInitialDraft(null);
+        setRetroModalOpen(true);
+      },
+      onAutoCaptureSuggestion: (suggestion) => {
+        setPendingCaptures((prev) => [
+          ...prev.filter((item) => item.id !== suggestion.id),
+          suggestion,
+        ]);
+      },
+      onMiniCapsuleAction: (payload) => {
+        const s = useWorldStore.getState();
+        if (payload.action === 'start_blind') {
+          s.startBlindFocusSession();
+        } else if (payload.action === 'finish_focus') {
+          window.dispatchEvent(new Event('terra:open-focus-settle'));
+        } else if (payload.action === 'open_retro') {
+          setRetroInitialDraft(null);
+          setRetroModalOpen(true);
+        } else if (payload.action === 'dismiss_capture' && payload.suggestionId) {
+          setPendingCaptures((prev) => prev.filter((item) => item.id !== payload.suggestionId));
+        } else if (payload.action === 'claim_capture_quick' && payload.suggestionId) {
+          const target = pendingCapturesRef.current.find(
+            (item) => item.id === payload.suggestionId,
+          );
+          if (target) {
+            const summary = s.recordRetroFocusLog({
+              durationMinutes: target.durationMinutes,
+              attributions: [],
+              source: 'auto_capture',
+              appName: target.appLabel,
+            });
+            setPendingCaptures((prev) => prev.filter((item) => item.id !== target.id));
+            if (summary) {
+              window.dispatchEvent(
+                new CustomEvent<FocusSettlementSummary>('terra:show-focus-summary', {
+                  detail: summary,
+                }),
+              );
+            }
+          }
+        } else if (payload.action === 'claim_capture_assign' && payload.suggestionId) {
+          const target = pendingCapturesRef.current.find(
+            (item) => item.id === payload.suggestionId,
+          );
+          if (target) {
+            setRetroInitialDraft({
+              durationMinutes: target.durationMinutes,
+              source: 'auto_capture',
+              appName: target.appLabel,
+              suggestionId: target.id,
+            });
+            setRetroModalOpen(true);
+          }
+        }
+      },
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      window.removeEventListener('terra:desktop-companion-updated', pushCompanionConfig);
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktopTauriRuntime()) return;
+    void syncMiniFocusStateToNative({
+      active: isInSanctum,
+      anchorTitle: focusAnchorTitle,
+      phase: focusPhase,
+      startedAt: focusStartedAt,
+      elapsedSeconds: focusElapsedSeconds,
+      isBlindMode: focusIsBlindMode,
+    });
+  }, [
+    isInSanctum,
+    focusAnchorTitle,
+    focusPhase,
+    focusStartedAt,
+    focusElapsedSeconds,
+    focusIsBlindMode,
+  ]);
 
   // 2.2 Android 从后台返回或被电脑端跨端专注唤醒时，执行安全同步（优先同步专注态，绝不覆盖未上传的本地世界改动）
   useEffect(() => {
@@ -398,8 +536,35 @@ export function App() {
         }`}
       >
         {/* ==================== 桌面端 (>= lg) 四角沉浸布局 ==================== */}
-        <div className="fixed left-5 top-5 hidden items-center gap-2 lg:flex">
+        <div className="fixed left-5 top-5 hidden flex-wrap items-center gap-2 lg:flex">
           <ResourcePill />
+
+          {/* 零摩擦双入口：一键盲开专注（无需选目标） + 3 秒补录航程 */}
+          <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-2xl border border-[#38BDF8]/40 bg-[#0D1A2E]/88 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)]">
+            <button
+              type="button"
+              onClick={() => startBlindFocusSession()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/22 hover:text-white"
+              title="一键盲开自由专注（不用提前选城邦或任务，先干 5 分钟试试，结束时可多选归档；桌面端也可随时按 Alt+Shift+F）"
+            >
+              <Zap className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <span>闪电专注</span>
+            </button>
+            <span className="h-4 w-px bg-[#38BDF8]/25" />
+            <button
+              type="button"
+              onClick={() => {
+                setRetroInitialDraft(null);
+                setRetroModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-2.5 text-xs font-medium text-[#FDE68A] transition hover:bg-[#F59E0B]/18 hover:text-white"
+              title="事后补录刚刚忘了计时的专注（支持多选归档多个任务，桌面端快捷键 Alt+Shift+L）"
+            >
+              <Feather className="h-3.5 w-3.5 text-[#F59E0B]" />
+              <span>补录</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setBountyOverviewOpen(true)}
@@ -546,6 +711,31 @@ export function App() {
 
         {/* 移动端右侧轻量浮窗开关胶囊（默认收起抽屉，地图视野 85%+ 无遮挡） */}
         <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col gap-2 sm:top-[56px] lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDrawer(null);
+              startBlindFocusSession();
+            }}
+            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#38BDF8]/55 bg-[#0C1C33]/92 px-3 py-2 text-[11px] font-bold text-[#E0F2FE] backdrop-blur-xl shadow-lg transition active:scale-95"
+          >
+            <Zap className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <span>盲开</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDrawer(null);
+              setRetroInitialDraft(null);
+              setRetroModalOpen(true);
+            }}
+            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/45 bg-[#1B1710]/90 px-3 py-2 text-[11px] font-semibold text-[#FDE68A] backdrop-blur-xl shadow-lg transition active:scale-95"
+          >
+            <Feather className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <span>补录</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -734,6 +924,92 @@ export function App() {
           onClose={() => setPreviewBreathingOpen(false)}
         />
       )}
+
+      {/* 桌面端无感捕获待认领横幅（主界面内兜底展示，避免错过角落胶囊） */}
+      {!isInSanctum && pendingCaptures.length > 0 && (() => {
+        const latest = pendingCaptures[pendingCaptures.length - 1]!;
+        return (
+          <div className="pointer-events-auto fixed left-1/2 top-[76px] z-30 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-[#F59E0B]/45 bg-[#10182B]/95 px-4 py-2.5 text-xs text-[#FEF3C7] backdrop-blur-xl shadow-[0_14px_40px_rgba(0,0,0,0.72)]">
+            <Sparkles className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <span>
+              无感捕获：刚才在 <strong>{latest.appLabel}</strong> 投入了{' '}
+              <strong>{latest.durationMinutes} 分钟</strong>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const summary = recordRetroFocusLog({
+                    durationMinutes: latest.durationMinutes,
+                    attributions: [],
+                    source: 'auto_capture',
+                    appName: latest.appLabel,
+                  });
+                  setPendingCaptures((prev) => prev.filter((item) => item.id !== latest.id));
+                  void dismissAutoCaptureSuggestionInNative(latest.id);
+                  if (summary) {
+                    window.dispatchEvent(
+                      new CustomEvent<FocusSettlementSummary>('terra:show-focus-summary', {
+                        detail: summary,
+                      }),
+                    );
+                  }
+                }}
+                className="rounded-xl bg-[#F59E0B] px-2.5 py-1 text-[11px] font-bold text-[#1A120B] transition hover:brightness-110"
+              >
+                一键收进 Terra
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRetroInitialDraft({
+                    durationMinutes: latest.durationMinutes,
+                    source: 'auto_capture',
+                    appName: latest.appLabel,
+                    suggestionId: latest.id,
+                  });
+                  setRetroModalOpen(true);
+                }}
+                className="rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-2.5 py-1 text-[11px] font-semibold text-[#BAE6FD] transition hover:bg-[#38BDF8]/25"
+              >
+                多选归属
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCaptures((prev) => prev.filter((item) => item.id !== latest.id));
+                  void dismissAutoCaptureSuggestionInNative(latest.id);
+                }}
+                aria-label="忽略此次无感捕获"
+                className="rounded-lg p-1 text-[#94A3B8] hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 事后补录航程弹窗（3 秒补记刚刚忘了计时的专注，支持一次多选归属） */}
+      <RetroFocusModal
+        open={retroModalOpen}
+        initialDraft={retroInitialDraft}
+        onClose={() => {
+          setRetroModalOpen(false);
+          setRetroInitialDraft(null);
+        }}
+        onLogged={(summary, suggestionId) => {
+          if (suggestionId) {
+            setPendingCaptures((prev) => prev.filter((item) => item.id !== suggestionId));
+            void dismissAutoCaptureSuggestionInNative(suggestionId);
+          }
+          window.dispatchEvent(
+            new CustomEvent<FocusSettlementSummary>('terra:show-focus-summary', {
+              detail: summary,
+            }),
+          );
+        }}
+      />
 
       {/* 沉浸潜行专注模式（Focus Sanctum）与赏金盲盒开箱仪式 */}
       <FocusSanctum />

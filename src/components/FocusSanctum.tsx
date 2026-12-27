@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Eye,
   EyeOff,
@@ -11,6 +13,7 @@ import {
   Heart,
   Lightbulb,
   MessageCircle,
+  Minimize2,
   Moon,
   ScrollText,
   Shield,
@@ -19,6 +22,7 @@ import {
   Star,
   Sun,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   canAffordCost,
@@ -31,12 +35,18 @@ import {
   isCitizenContent,
   isGrandProjectAwaitingFunding,
 } from '@/db/buildingCatalog';
+import {
+  isDesktopTauriRuntime,
+  shrinkMainToMiniCapsule,
+} from '@/native/desktopCompanionBridge';
 import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
   computeFocusDurationReward,
+  type FocusAttributionTarget,
   type FocusSettlementSummary,
 } from '@/db/mockStore';
+import { FocusAttributionPicker } from './FocusAttributionPicker';
 
 const EMPTY_CITIZENS: readonly never[] = [];
 const COMPANION_FOCUS_WHISPERS: readonly string[] = [
@@ -180,6 +190,10 @@ export function FocusSanctum() {
 
   // 结算弹窗状态：确认弹窗 -> 赏金盲盒开箱 -> 主地图回报横幅
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [selectedAttributions, setSelectedAttributions] = useState<
+    readonly FocusAttributionTarget[]
+  >([]);
+  const [showExtraAttributions, setShowExtraAttributions] = useState(false);
   const [bountyChestSummary, setBountyChestSummary] = useState<FocusSettlementSummary | null>(null);
   const [chestOpened, setChestOpened] = useState(false);
   const [postExitToast, setPostExitToast] = useState<FocusSettlementSummary | null>(null);
@@ -201,9 +215,36 @@ export function FocusSanctum() {
   const isActive =
     focusSession.phase === 'takeoff' || focusSession.phase === 'cruise';
   const isCruise = focusSession.phase === 'cruise';
+  const isBlindMode =
+    Boolean(focusSession.isBlindMode) ||
+    (!focusSession.nodeId && !focusSession.bountyId && !focusSession.habitId);
   const isBountyMode = focusSession.bountyId !== null;
   const isHabitMode = Boolean(focusSession.habitId) && !focusSession.nodeId;
   const isNoNodeMode = !focusSession.nodeId;
+  const isDesktopNative = isDesktopTauriRuntime();
+
+  // 监听来自迷你悬浮胶囊 / 全局快捷键的「打开结算确认框」指令
+  useEffect(() => {
+    const handleOpenSettle = () => {
+      if (!isActive) return;
+      tickFocusSession();
+      setSelectedAttributions([]);
+      setShowExtraAttributions(false);
+      setShowConfirmModal(true);
+    };
+    const handleShowExternalSummary = (ev: Event) => {
+      const detail = (ev as CustomEvent<FocusSettlementSummary>).detail;
+      if (detail) {
+        setPostExitToast(detail);
+      }
+    };
+    window.addEventListener('terra:open-focus-settle', handleOpenSettle);
+    window.addEventListener('terra:show-focus-summary', handleShowExternalSummary);
+    return () => {
+      window.removeEventListener('terra:open-focus-settle', handleOpenSettle);
+      window.removeEventListener('terra:show-focus-summary', handleShowExternalSummary);
+    };
+  }, [isActive, tickFocusSession]);
 
   // 专注计时推进 + 息屏/切后台唤醒瞬间按墙钟时间戳补齐时长
   useEffect(() => {
@@ -375,8 +416,10 @@ export function FocusSanctum() {
   };
 
   const handleSettle = (resolved: boolean) => {
-    const summary = settleFocusSession(resolved);
+    const summary = settleFocusSession(resolved, selectedAttributions);
     setShowConfirmModal(false);
+    setSelectedAttributions([]);
+    setShowExtraAttributions(false);
     setShowElapsedHint(false);
     setBrainDumpText('');
     setAhaText('');
@@ -586,15 +629,19 @@ export function FocusSanctum() {
           <Sparkles className="h-4 w-4 shrink-0 text-[#38BDF8]" />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-medium">
-              {postExitToast.habitId
-                ? postExitToast.fleetLaunchedNow
-                  ? '探索者帆船已启航！24:00 按专注时长与习惯完成率带回奖励'
-                  : '已计入今日远航专注时长，返航奖品将更丰厚'
-                : postExitToast.resolved
-                  ? '探索圆满结算，灯塔已照亮迷雾'
-                  : postExitToast.durationQualified
-                    ? `连续专注 ${Math.max(30, Math.round(postExitToast.elapsedSeconds / 60))} 分钟，心流收获已全额入账`
-                    : '已保存全部思考资产，祝你自由休息'}
+              {postExitToast.residentGreeting
+                ? postExitToast.residentGreeting
+                : postExitToast.habitId
+                  ? postExitToast.fleetLaunchedNow
+                    ? '探索者帆船已启航！24:00 按专注时长与习惯完成率带回奖励'
+                    : '已计入今日远航专注时长，返航奖品将更丰厚'
+                  : postExitToast.attributedLabels && postExitToast.attributedLabels.length > 0
+                    ? `探索已结算并归档至：${postExitToast.attributedLabels.slice(0, 3).join('、')}${postExitToast.attributedLabels.length > 3 ? ` 等 ${postExitToast.attributedLabels.length} 项` : ''}`
+                    : postExitToast.resolved
+                      ? '探索圆满结算，星光已汇入主城'
+                      : postExitToast.durationQualified
+                        ? `连续专注 ${Math.max(30, Math.round(postExitToast.elapsedSeconds / 60))} 分钟，心流收获已全额入账`
+                        : '已保存全部思考资产，祝你自由休息'}
             </span>
             {postExitToast.durationQualified && postExitToast.flowTierLabel && (
               <span className="rounded-full border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A]">
@@ -747,7 +794,9 @@ export function FocusSanctum() {
       {/* 顶部栏：常驻好奇心问题锚点 / 作业目标 */}
       <header className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-1 sm:px-10 sm:pt-8 sm:pb-0">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-[#F4EFE6]/55 sm:gap-2">
-          {isHabitMode ? (
+          {isBlindMode ? (
+            <Zap className="h-3.5 w-3.5 shrink-0 text-[#38BDF8] sm:h-4 sm:w-4" />
+          ) : isHabitMode ? (
             <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#F59E0B] sm:h-4 sm:w-4" />
           ) : isBountyMode ? (
             <ScrollText className="h-3.5 w-3.5 shrink-0 text-[#F59E0B] sm:h-4 sm:w-4" />
@@ -755,11 +804,13 @@ export function FocusSanctum() {
             <Compass className="h-3.5 w-3.5 shrink-0 text-[#38BDF8] sm:h-4 sm:w-4" />
           )}
           <span className="truncate text-[11px] tracking-[0.1em] sm:text-xs sm:tracking-[0.12em]">
-            {isHabitMode
-              ? '脑力习惯 · 沉浸潜行'
-              : isBountyMode
-                ? '城市作业赏金 · 潜行攻坚'
-                : '观测灯塔 · 沉浸潜行'}
+            {isBlindMode
+              ? '一键盲开 · 自由探索（干完再归档）'
+              : isHabitMode
+                ? '脑力习惯 · 沉浸潜行'
+                : isBountyMode
+                  ? '城市作业赏金 · 潜行攻坚'
+                  : '观测灯塔 · 沉浸潜行'}
           </span>
           <span
             className="hidden items-center gap-1 rounded-full border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] tracking-normal text-[#FDE68A]/85 sm:inline-flex"
@@ -771,6 +822,18 @@ export function FocusSanctum() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {isDesktopNative && (
+            <button
+              type="button"
+              onClick={() => void shrinkMainToMiniCapsule()}
+              className="hidden shrink-0 items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-1.5 text-xs font-medium text-[#BAE6FD] backdrop-blur-xl transition hover:border-[#38BDF8]/65 hover:bg-[#38BDF8]/22 sm:inline-flex"
+              title="将主窗口隐藏至托盘，仅保留右上角迷你悬浮计时胶囊（可随时 Alt+Shift+F 呼出结算）"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>迷你胶囊</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() =>
@@ -790,6 +853,8 @@ export function FocusSanctum() {
             type="button"
             onClick={() => {
               tickFocusSession();
+              setSelectedAttributions([]);
+              setShowExtraAttributions(false);
               setShowConfirmModal(true);
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#F4EFE6]/18 bg-[#F4EFE6]/[0.09] px-3 py-1 text-[11px] font-medium text-[#F4EFE6]/92 backdrop-blur-xl transition hover:border-[#38BDF8]/45 hover:bg-[#38BDF8]/15 hover:text-white sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-xs"
@@ -1127,21 +1192,23 @@ export function FocusSanctum() {
         </div>
       </footer>
 
-      {/* 结算确认仪式弹窗 */}
+      {/* 结算确认仪式弹窗（支持盲开事后多选归属，以及常规专注中途切换任务的顺带多选归档） */}
       {showConfirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#040710]/70 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md rounded-3xl border border-[#F4EFE6]/16 bg-gradient-to-b from-[#131B2E] to-[#0B0F19] p-6 text-[#F4EFE6] shadow-2xl">
-            <div className="flex items-start justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#040710]/75 p-3.5 backdrop-blur-md">
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-[#F4EFE6]/16 bg-gradient-to-b from-[#131B2E] to-[#0B0F19] text-[#F4EFE6] shadow-2xl">
+            <div className="flex items-start justify-between px-5 pt-5 pb-3">
               <div>
                 <div className="text-[11px] tracking-[0.14em] text-[#38BDF8]">
-                  探索结算仪式
+                  {isBlindMode ? '自由探索 · 事后归档与结算' : '探索结算仪式'}
                 </div>
                 <h2 className="mt-1 text-base font-semibold text-[#F4EFE6]">
-                  {isHabitMode
-                    ? '本次脑力习惯专注是否已完成今日打卡？'
-                    : isBountyMode
-                      ? '这项城市作业赏金是否已完成？'
-                      : '本次探索的好奇心问题是否已解决？'}
+                  {isBlindMode
+                    ? '本次自由专注收工！要顺便归档到哪些任务吗？'
+                    : isHabitMode
+                      ? '本次脑力习惯专注是否已完成今日打卡？'
+                      : isBountyMode
+                        ? '这项城市作业赏金是否已完成？'
+                        : '本次探索的好奇心问题是否已解决？'}
                 </h2>
               </div>
               <button
@@ -1153,115 +1220,190 @@ export function FocusSanctum() {
               </button>
             </div>
 
-            <p className="mt-2 rounded-xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.03] px-3 py-2 text-xs text-[#F4EFE6]/78">
-              {focusSession.anchorTitle}
-            </p>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-4">
+              <p className="rounded-xl border border-[#F4EFE6]/10 bg-[#F4EFE6]/[0.03] px-3 py-2 text-xs text-[#F4EFE6]/78">
+                {focusSession.anchorTitle}
+              </p>
 
-            {/* 本次潜行沉淀预览 */}
-            <div className="mt-4 grid grid-cols-3 gap-2 rounded-2xl border border-[#F4EFE6]/10 bg-[#070B16]/75 p-3 text-center">
-              <div>
-                <div className="text-[10px] text-[#F4EFE6]/50">潜行时长</div>
-                <div className="mt-0.5 text-xs font-semibold text-[#F4EFE6]">
-                  {formatFriendlyElapsed(focusSession.elapsedSeconds)}
+              {/* 本次潜行沉淀预览 */}
+              <div className="grid grid-cols-3 gap-2 rounded-2xl border border-[#F4EFE6]/10 bg-[#070B16]/75 p-3 text-center">
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/50">潜行时长</div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#F4EFE6]">
+                    {formatFriendlyElapsed(focusSession.elapsedSeconds)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/50">
+                    {isNoNodeMode ? '顿悟碎片' : '塔周顿悟建筑'}
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#F59E0B]">
+                    +{focusSession.pendingAhaNotes.length} {isNoNodeMode ? '枚' : '座'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#F4EFE6]/50">
+                    {isNoNodeMode ? '格挡黑曜石' : '塔下格挡遗骸'}
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#38BDF8]">
+                    +{focusSession.pendingBrainDumps.length} 枚
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[10px] text-[#F4EFE6]/50">
-                  {isNoNodeMode ? '顿悟碎片' : '塔周顿悟建筑'}
-                </div>
-                <div className="mt-0.5 text-xs font-semibold text-[#F59E0B]">
-                  +{focusSession.pendingAhaNotes.length} {isNoNodeMode ? '枚' : '座'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-[#F4EFE6]/50">
-                  {isNoNodeMode ? '格挡黑曜石' : '塔下格挡遗骸'}
-                </div>
-                <div className="mt-0.5 text-xs font-semibold text-[#38BDF8]">
-                  +{focusSession.pendingBrainDumps.length} 枚
-                </div>
-              </div>
-            </div>
 
-            {/* 连续专注非线性保底收获预览（不论是否点亮任务均可全额领取） */}
-            <div className="mt-3 rounded-2xl border border-[#F59E0B]/28 bg-[#F59E0B]/[0.07] px-3.5 py-2.5">
-              {durationReward.qualified ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#FEF3C7]">
-                      <Sparkles className="h-3 w-3 text-[#F59E0B]" />
-                      {durationReward.tierLabel} · 心流保底收获
-                    </span>
-                    <span className="rounded-full bg-[#F59E0B]/18 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
-                      {durationReward.flowMultiplier.toFixed(2)}x 非线性加成
-                      {isGoldenVitality ? ' · 生机+25%' : ''}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] font-semibold">
-                    <span className="text-[#38BDF8]">+{previewDurationAether} 以太</span>
-                    <span className="text-[#F59E0B]">+{previewDurationStardust} 星尘</span>
-                    <span className="text-slate-300">+{previewDurationObsidian} 黑曜石</span>
-                    {durationReward.bonusInsightShards > 0 && (
-                      <span className="text-purple-300">
-                        +{durationReward.bonusInsightShards} 顿悟碎片
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-[10px] text-[#F4EFE6]/62">
-                    无论是否点亮或完成目标，本次连续专注奖励都将全额入账。
-                  </div>
-                </>
+              {/* 盲开模式直接展示多选归属；常规专注提供一键展开“顺便归档中途切换的其他任务” */}
+              {isBlindMode ? (
+                <FocusAttributionPicker
+                  selected={selectedAttributions}
+                  onChange={setSelectedAttributions}
+                  compact
+                />
               ) : (
-                <div className="text-[10.5px] leading-relaxed text-[#FDE68A]/85">
-                  连续专注满 <strong>30 分钟</strong> 起即解锁非线性心流保底收获，专注越久单分钟产出越高。
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowExtraAttributions((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-xl border border-[#38BDF8]/25 bg-[#38BDF8]/[0.06] px-3 py-2 text-[11px] font-medium text-[#BAE6FD] transition hover:bg-[#38BDF8]/12"
+                  >
+                    <span>
+                      中途切换了其他任务？顺便多选归档一并录入
+                      {selectedAttributions.length > 0
+                        ? `（已追加 ${selectedAttributions.length} 项）`
+                        : ''}
+                    </span>
+                    {showExtraAttributions ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {showExtraAttributions && (
+                    <FocusAttributionPicker
+                      selected={selectedAttributions}
+                      onChange={setSelectedAttributions}
+                      excludeNodeId={focusSession.nodeId}
+                      excludeBountyId={focusSession.bountyId}
+                      excludeHabitId={focusSession.habitId ?? null}
+                      compact
+                    />
+                  )}
                 </div>
               )}
-            </div>
 
-            <div className="mt-5 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleSettle(true)}
-                className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                  isHabitMode || isBountyMode
-                    ? 'bg-gradient-to-r from-[#D97706] to-[#F59E0B] text-[#1A120B] hover:brightness-110'
-                    : 'bg-[#38BDF8] text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] hover:bg-[#7DD3FC]'
-                }`}
-              >
-                {isHabitMode ? (
+              {/* 连续专注非线性保底收获预览 */}
+              <div className="rounded-2xl border border-[#F59E0B]/28 bg-[#F59E0B]/[0.07] px-3.5 py-2.5">
+                {durationReward.qualified ? (
                   <>
-                    <Ship className="h-4 w-4" />
-                    <span>完成该习惯 · 令探索者帆船启航并累积航程</span>
-                  </>
-                ) : isBountyMode ? (
-                  <>
-                    <Gift className="h-4 w-4" />
-                    <span>作业已完成 · 开启城邦盲盒宝箱</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#FEF3C7]">
+                        <Sparkles className="h-3 w-3 text-[#F59E0B]" />
+                        {durationReward.tierLabel} · 心流保底收获
+                      </span>
+                      <span className="rounded-full bg-[#F59E0B]/18 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                        {durationReward.flowMultiplier.toFixed(2)}x 非线性加成
+                        {isGoldenVitality ? ' · 生机+25%' : ''}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] font-semibold">
+                      <span className="text-[#38BDF8]">+{previewDurationAether} 以太</span>
+                      <span className="text-[#F59E0B]">+{previewDurationStardust} 星尘</span>
+                      <span className="text-slate-300">+{previewDurationObsidian} 黑曜石</span>
+                      {durationReward.bonusInsightShards > 0 && (
+                        <span className="text-purple-300">
+                          +{durationReward.bonusInsightShards} 顿悟碎片
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-[10px] text-[#F4EFE6]/62">
+                      无论是否点亮或完成目标，本次连续专注奖励都将全额入账。
+                    </div>
                   </>
                 ) : (
-                  <>
-                    <Flame className="h-4 w-4" />
-                    <span>问题已解决 · 点亮灯塔并驱散迷雾</span>
-                  </>
+                  <div className="text-[10.5px] leading-relaxed text-[#FDE68A]/85">
+                    {isBlindMode && focusSession.elapsedSeconds >= 180
+                      ? '已满 3 分钟热身门槛，现在收工也可领取自由探索基础收获；满 30 分钟更解锁非线性心流加成！'
+                      : '连续专注满 30 分钟起即解锁非线性心流保底收获（盲开满 3 分钟亦享热身微奖）。'}
+                  </div>
                 )}
-              </button>
+              </div>
+            </div>
 
-              <button
-                type="button"
-                onClick={() => handleSettle(false)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#F4EFE6]/14 bg-[#F4EFE6]/[0.05] py-2.5 text-xs font-medium text-[#F4EFE6]/82 transition hover:bg-[#F4EFE6]/10 hover:text-white"
-              >
-                <Moon className="h-3.5 w-3.5 text-[#F4EFE6]/65" />
-                <span>
-                  {isHabitMode
-                    ? durationReward.qualified
-                      ? '先休息 · 领取专注收获并令帆船启航'
-                      : '先休息 · 保留专注时长并令帆船启航'
-                    : durationReward.qualified
-                      ? '暂未完全解决 · 领取本次专注收获并自由休息'
-                      : '暂未完全解决 · 保留全部沉淀并自由休息'}
-                </span>
-              </button>
+            <div className="space-y-2 border-t border-[#F4EFE6]/10 bg-[#070B16]/75 px-5 py-3.5">
+              {isBlindMode ? (
+                <button
+                  type="button"
+                  onClick={() => handleSettle(true)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] py-2.5 text-xs font-semibold text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] transition hover:brightness-110"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>
+                    {selectedAttributions.length > 0
+                      ? `收工领奖 · 一并归档 ${selectedAttributions.length} 项`
+                      : '收工 · 按自由探索直接领奖'}
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleSettle(true)}
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
+                      isHabitMode || isBountyMode
+                        ? 'bg-gradient-to-r from-[#D97706] to-[#F59E0B] text-[#1A120B] hover:brightness-110'
+                        : 'bg-[#38BDF8] text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] hover:bg-[#7DD3FC]'
+                    }`}
+                  >
+                    {isHabitMode ? (
+                      <>
+                        <Ship className="h-4 w-4" />
+                        <span>
+                          完成该习惯 · 令帆船启航
+                          {selectedAttributions.length > 0
+                            ? `（含追加 ${selectedAttributions.length} 项）`
+                            : ''}
+                        </span>
+                      </>
+                    ) : isBountyMode ? (
+                      <>
+                        <Gift className="h-4 w-4" />
+                        <span>
+                          作业已完成 · 开启城邦盲盒宝箱
+                          {selectedAttributions.length > 0
+                            ? `（含追加 ${selectedAttributions.length} 项）`
+                            : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Flame className="h-4 w-4" />
+                        <span>
+                          问题已解决 · 点亮灯塔并驱散迷雾
+                          {selectedAttributions.length > 0
+                            ? `（含追加 ${selectedAttributions.length} 项）`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSettle(false)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#F4EFE6]/14 bg-[#F4EFE6]/[0.05] py-2.5 text-xs font-medium text-[#F4EFE6]/82 transition hover:bg-[#F4EFE6]/10 hover:text-white"
+                  >
+                    <Moon className="h-3.5 w-3.5 text-[#F4EFE6]/65" />
+                    <span>
+                      {isHabitMode
+                        ? durationReward.qualified
+                          ? '先休息 · 领取专注收获并令帆船启航'
+                          : '先休息 · 保留专注时长并令帆船启航'
+                        : durationReward.qualified
+                          ? '暂未完全解决 · 领取本次专注收获并自由休息'
+                          : '暂未完全解决 · 保留全部沉淀并自由休息'}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

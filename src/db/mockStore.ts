@@ -30,6 +30,7 @@ import {
   type DepartedCitizenRecord,
   type EntityId,
   type ExcerptCategory,
+  type FocusDraftNote,
   type FocusSession,
   type HabitCategory,
   type HabitLog,
@@ -400,6 +401,21 @@ export interface CompanionSettlementReport {
   readonly encouragement: string;
 }
 
+/** 事后多选归属目标（支持专注结束或补录航程时一次勾选多个城邦/灯塔/赏金/脑力习惯） */
+export type FocusAttributionTarget =
+  | { readonly kind: 'node'; readonly nodeId: EntityId; readonly markCompleted?: boolean }
+  | { readonly kind: 'bounty'; readonly bountyId: EntityId; readonly markCompleted?: boolean }
+  | { readonly kind: 'habit'; readonly habitId: EntityId; readonly markCompleted?: boolean };
+
+export interface RetroFocusLogInput {
+  readonly durationMinutes: number;
+  readonly attributions?: readonly FocusAttributionTarget[];
+  readonly label?: string;
+  readonly note?: string;
+  readonly source?: 'manual' | 'auto_capture';
+  readonly appName?: string;
+}
+
 export interface FocusSettlementSummary {
   readonly nodeId: EntityId | null;
   readonly bountyId: EntityId | null;
@@ -421,6 +437,12 @@ export interface FocusSettlementSummary {
   readonly companionReport?: CompanionSettlementReport | null;
   /** 本次专注星光催熟至可收割状态的星麦农田数量 */
   readonly farmlandsRipenedCount?: number;
+  /** 是否为事后补录 / 桌面端无感捕获认领的航程 */
+  readonly isRetroLog?: boolean;
+  /** 本次多选归档命中的任务/节点/习惯名称列表 */
+  readonly attributedLabels?: readonly string[];
+  /** 居民的暖心补录/收工寄语 */
+  readonly residentGreeting?: string;
 }
 
 export interface WorldActions {
@@ -852,15 +874,20 @@ export interface WorldActions {
   craftBattleRations(): { readonly ok: boolean; readonly reason?: string };
   hostHarvestTeaParty(): { readonly ok: boolean; readonly reason?: string };
 
-  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金、自建子任务 & 脑力习惯事件）
+  // 沉浸潜行专注工作台（Focus Sanctum：支持大陆节点/赏金、独立赏金、自建子任务、脑力习惯、一键盲开与事后补录）
   startFocusSession(nodeId: EntityId, bountyId?: EntityId): void;
   startBountyFocusSession(bountyId: EntityId): void;
   startCustomSubtaskFocusSession(bountyId: EntityId, subtaskId: EntityId): void;
   startHabitFocusSession(habitId: EntityId): void;
+  startBlindFocusSession(label?: string): void;
   tickFocusSession(deltaSeconds?: number): void;
   captureFocusBrainDump(content: string): void;
   captureFocusAhaNote(content: string): void;
-  settleFocusSession(resolved: boolean): FocusSettlementSummary | null;
+  settleFocusSession(
+    resolved: boolean,
+    extraAttributions?: readonly FocusAttributionTarget[],
+  ): FocusSettlementSummary | null;
+  recordRetroFocusLog(input: RetroFocusLogInput): FocusSettlementSummary | null;
   endFocusSession(): void;
 
   // 快照操作与独立专注态注入（专注快车道与世界数据通道解耦）
@@ -1056,6 +1083,7 @@ const INITIAL_FOCUS_SESSION: FocusSession = {
   bountyId: null,
   customSubtaskId: null,
   habitId: null,
+  isBlindMode: false,
   anchorTitle: '',
   phase: 'idle',
   startedAt: null,
@@ -1231,7 +1259,7 @@ function persistActiveFocusSession(session: FocusSession | null): void {
   try {
     if (
       !session ||
-      (!session.nodeId && !session.habitId && !session.bountyId) ||
+      (!session.nodeId && !session.habitId && !session.bountyId && !session.isBlindMode) ||
       (session.phase !== 'takeoff' && session.phase !== 'cruise')
     ) {
       window.localStorage.removeItem(ACTIVE_FOCUS_STORAGE_KEY);
@@ -1260,9 +1288,10 @@ function loadPersistedActiveFocusSession(
     const hasNode = typeof parsed?.nodeId === 'string' && parsed.nodeId.length > 0;
     const hasHabit = typeof parsed?.habitId === 'string' && parsed.habitId.length > 0;
     const hasBounty = typeof parsed?.bountyId === 'string' && parsed.bountyId.length > 0;
+    const isBlindMode = parsed?.isBlindMode === true;
     if (
       !parsed ||
-      (!hasNode && !hasHabit && !hasBounty) ||
+      (!hasNode && !hasHabit && !hasBounty && !isBlindMode) ||
       typeof parsed.startedAt !== 'string' ||
       (parsed.phase !== 'takeoff' && parsed.phase !== 'cruise')
     ) {
@@ -1271,11 +1300,13 @@ function loadPersistedActiveFocusSession(
     }
     const startedMs = Date.parse(parsed.startedAt);
     const nowMs = Date.now();
-    const targetValid = hasNode
-      ? nodes.some((n) => n.id === parsed.nodeId && !n.isDeleted)
-      : hasHabit
-        ? customHabits.some((h) => h.id === parsed.habitId)
-        : bounties.some((b) => b.id === parsed.bountyId && !b.isDeleted);
+    const targetValid = isBlindMode
+      ? true
+      : hasNode
+        ? nodes.some((n) => n.id === parsed.nodeId && !n.isDeleted)
+        : hasHabit
+          ? customHabits.some((h) => h.id === parsed.habitId)
+          : bounties.some((b) => b.id === parsed.bountyId && !b.isDeleted);
     if (
       Number.isNaN(startedMs) ||
       nowMs - startedMs > MAX_RESTORE_FOCUS_AGE_MS ||
@@ -1288,6 +1319,7 @@ function loadPersistedActiveFocusSession(
       nodeId: hasNode ? parsed.nodeId! : null,
       bountyId: hasBounty ? parsed.bountyId! : null,
       habitId: hasHabit ? parsed.habitId! : null,
+      isBlindMode,
       anchorTitle: typeof parsed.anchorTitle === 'string' ? parsed.anchorTitle : '',
       phase: parsed.phase,
       startedAt: parsed.startedAt,
@@ -1336,7 +1368,7 @@ function applyGoldenBonus(baseAmount: number, habitState: HabitState): number {
  */
 function normalizeFocusSessionForSync(session: FocusSession): FocusSession | null {
   if (
-    (!session.nodeId && !session.habitId && !session.bountyId) ||
+    (!session.nodeId && !session.habitId && !session.bountyId && !session.isBlindMode) ||
     !session.startedAt ||
     (session.phase !== 'takeoff' && session.phase !== 'cruise')
   ) {
@@ -1346,6 +1378,7 @@ function normalizeFocusSessionForSync(session: FocusSession): FocusSession | nul
     nodeId: session.nodeId,
     bountyId: session.bountyId,
     habitId: session.habitId ?? null,
+    isBlindMode: session.isBlindMode ?? false,
     anchorTitle: session.anchorTitle,
     phase: 'takeoff',
     startedAt: session.startedAt,
@@ -1363,9 +1396,10 @@ function hydrateFocusSessionFromRemote(
   bounties: readonly CityBounty[] = [],
   allowUnresolvedTarget = false,
 ): FocusSession {
+  const isBlindMode = remote?.isBlindMode === true;
   if (
     !remote ||
-    (!remote.nodeId && !remote.habitId && !remote.bountyId && !remote.anchorTitle) ||
+    (!remote.nodeId && !remote.habitId && !remote.bountyId && !remote.anchorTitle && !isBlindMode) ||
     !remote.startedAt ||
     (remote.phase !== 'takeoff' && remote.phase !== 'cruise')
   ) {
@@ -1373,7 +1407,7 @@ function hydrateFocusSessionFromRemote(
   }
   const startedMs = Date.parse(remote.startedAt);
   const nowMs = Date.now();
-  const targetValid = allowUnresolvedTarget
+  const targetValid = allowUnresolvedTarget || isBlindMode
     ? true
     : remote.nodeId
       ? nodes.some((n) => n.id === remote.nodeId && !n.isDeleted)
@@ -1392,6 +1426,7 @@ function hydrateFocusSessionFromRemote(
     nodeId: remote.nodeId ?? null,
     bountyId: remote.bountyId ?? null,
     habitId: remote.habitId ?? null,
+    isBlindMode,
     anchorTitle: remote.anchorTitle || '',
     phase: syncedElapsed >= TAKEOFF_DURATION_SECONDS ? 'cruise' : 'takeoff',
     startedAt: remote.startedAt,
@@ -7551,7 +7586,33 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           nodeId: null,
           bountyId: null,
           habitId: habit.id,
+          isBlindMode: false,
           anchorTitle: habit.name,
+          phase: 'takeoff',
+          startedAt: new Date().toISOString(),
+          elapsedSeconds: 0,
+          sessionDistractionsBlocked: 0,
+          pendingBrainDumps: [],
+          pendingAhaNotes: [],
+        };
+        persistActiveFocusSession(nextSession);
+
+        set({
+          activeFunctionalBuildingId: null,
+          inspectedEcology: null,
+          focusSession: nextSession,
+        });
+      },
+
+      startBlindFocusSession: (label) => {
+        const cleanLabel = label?.trim();
+        const nextSession: FocusSession = {
+          nodeId: null,
+          bountyId: null,
+          customSubtaskId: null,
+          habitId: null,
+          isBlindMode: true,
+          anchorTitle: cleanLabel || '自由探索 · 先干 5 分钟试试',
           phase: 'takeoff',
           startedAt: new Date().toISOString(),
           elapsedSeconds: 0,
@@ -7653,7 +7714,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         });
       },
 
-      settleFocusSession: (resolved) => {
+      settleFocusSession: (resolved, extraAttributions = []) => {
         const state = get();
         const session = state.focusSession;
         const now = new Date();
@@ -7669,6 +7730,327 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const durationStardust = applyGoldenBonus(durationReward.baseStardust, state.habitState);
         const durationObsidian = applyGoldenBonus(durationReward.baseObsidian, state.habitState);
         const durationBonusShards = durationReward.bonusInsightShards;
+
+        /**
+         * 统一的多选归属结算助手：
+         * 用于盲开专注结束时一次归档多个任务/节点/习惯，或普通专注中途切换任务时顺便一并结算。
+         * 注意：时长奖励/伴读成长/农田催熟仅按会话发放一次，此处仅发放各归属目标自身的点亮/赏金/习惯奖励，绝不重复叠时长。
+         */
+        const applyMultiAttributions = (
+          targets: readonly FocusAttributionTarget[],
+          options: {
+            readonly attachDraftsToFirstNode?: boolean;
+            readonly skipNodeId?: EntityId | null;
+            readonly skipBountyId?: EntityId | null;
+            readonly skipHabitId?: EntityId | null;
+            readonly draftAhaNotes?: readonly FocusDraftNote[];
+            readonly draftBrainDumps?: readonly FocusDraftNote[];
+          } = {},
+        ): {
+          readonly extraAether: number;
+          readonly extraStardust: number;
+          readonly extraObsidian: number;
+          readonly discoveredCityTitles: string[];
+          readonly unlockedBlueprintName: string | null;
+          readonly completedBountyId: EntityId | null;
+          readonly fleetLaunchedNow: boolean;
+          readonly attributedLabels: string[];
+          readonly firstNodeId: EntityId | null;
+        } => {
+          let extraAether = 0;
+          let extraStardust = 0;
+          let extraObsidian = 0;
+          const discoveredCityTitles: string[] = [];
+          let unlockedBlueprintName: string | null = null;
+          let completedBountyId: EntityId | null = null;
+          let fleetLaunchedNow = false;
+          const attributedLabels: string[] = [];
+          let firstNodeId: EntityId | null = null;
+          let draftsAttached = false;
+          let habitVoyageCredited = false;
+
+          const seenKeys = new Set<string>();
+          for (const target of targets) {
+            const key =
+              target.kind === 'node'
+                ? `node:${target.nodeId}`
+                : target.kind === 'bounty'
+                  ? `bounty:${target.bountyId}`
+                  : `habit:${target.habitId}`;
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+
+            if (target.kind === 'node') {
+              if (options.skipNodeId && target.nodeId === options.skipNodeId) continue;
+              const node = get().nodes.find((n) => n.id === target.nodeId && !n.isDeleted);
+              if (!node) continue;
+              if (!firstNodeId) firstNodeId = node.id;
+              attributedLabels.push(node.title);
+
+              const shouldAttachDrafts = Boolean(options.attachDraftsToFirstNode && !draftsAttached);
+              const draftsAha = shouldAttachDrafts ? (options.draftAhaNotes ?? []) : [];
+              const draftsDump = shouldAttachDrafts ? (options.draftBrainDumps ?? []) : [];
+              if (shouldAttachDrafts) draftsAttached = true;
+
+              const newNodeAhas: AhaNote[] = draftsAha.map((draft, idx) => ({
+                id: draft.id,
+                content: draft.content,
+                buildingVariant:
+                  AHA_VARIANTS[(node.ahaNotes.length + idx) % AHA_VARIANTS.length] ??
+                  'scholar_pavilion',
+                createdAt: draft.createdAt,
+                updatedAt: nowIso,
+              }));
+              const newNodeDumps = draftsDump.map((draft) => ({
+                id: draft.id,
+                content: draft.content,
+                isResolved: false,
+                createdAt: draft.createdAt,
+              }));
+
+              const shareSeconds = Math.max(
+                60,
+                Math.round(elapsedSeconds / Math.max(1, targets.length)),
+              );
+              set((curr) => ({
+                nodes: curr.nodes.map((n) =>
+                  n.id === node.id
+                    ? {
+                        ...n,
+                        ahaNotes: newNodeAhas.length > 0 ? [...n.ahaNotes, ...newNodeAhas] : n.ahaNotes,
+                        brainDumps:
+                          newNodeDumps.length > 0 ? [...n.brainDumps, ...newNodeDumps] : n.brainDumps,
+                        blockedDistractionsCount: n.blockedDistractionsCount + newNodeDumps.length,
+                        totalFocusSeconds: n.totalFocusSeconds + shareSeconds,
+                        lastVisitedAt: nowIso,
+                        updatedAt: nowIso,
+                      }
+                    : n,
+                ),
+              }));
+
+              if (target.markCompleted !== false) {
+                const wasAlreadyLit = node.status === 'lit';
+                const lightResult = get().lightNode(node.id);
+                if (lightResult) {
+                  extraAether += lightResult.earnedAether;
+                  extraStardust += lightResult.earnedStardust;
+                  discoveredCityTitles.push(...lightResult.discoveredCities.map((c) => c.title));
+                }
+                if (wasAlreadyLit) {
+                  const revisitStardust = applyGoldenBonus(4, get().habitState);
+                  extraStardust += revisitStardust;
+                  set((curr) => ({
+                    habitState: {
+                      ...curr.habitState,
+                      resources: {
+                        ...curr.habitState.resources,
+                        stardust: curr.habitState.resources.stardust + revisitStardust,
+                      },
+                      updatedAt: nowIso,
+                    },
+                  }));
+                }
+              }
+            } else if (target.kind === 'bounty') {
+              if (options.skipBountyId && target.bountyId === options.skipBountyId) continue;
+              const bounty = get().bounties.find(
+                (b) => b.id === target.bountyId && !b.isDeleted,
+              );
+              if (!bounty) continue;
+              attributedLabels.push(bounty.title);
+
+              if (target.markCompleted !== false && bounty.status !== 'completed') {
+                completedBountyId = completedBountyId ?? bounty.id;
+                const diffMeta = BOUNTY_DIFFICULTY_META[bounty.difficulty ?? 'medium'];
+                const reward = bounty.rewardPreview ?? diffMeta.reward;
+                const bAether = applyGoldenBonus(reward.aether ?? diffMeta.reward.aether, get().habitState);
+                const bStardust = applyGoldenBonus(reward.stardust ?? diffMeta.reward.stardust, get().habitState);
+                const bObsidian = applyGoldenBonus(reward.obsidian ?? diffMeta.reward.obsidian, get().habitState);
+
+                extraAether += bAether;
+                extraStardust += bStardust;
+                extraObsidian += bObsidian;
+
+                const existingCodes = new Set(get().unlockedBlueprints.map((bp) => bp.moduleCode));
+                const targetContinent = bounty.continentId
+                  ? get().continents.find((c) => c.id === bounty.continentId && !c.isDeleted) ?? null
+                  : null;
+                const pavilionLevel = getMaxPavilionLevel(get().buildings);
+                const maxTier = getPavilionUnlockTier(pavilionLevel);
+                const luckBonus = pavilionLevel >= 4 ? 0.03 : 0;
+                const deepFocusBpBonus =
+                  elapsedSeconds >= 7200
+                    ? 0.12
+                    : elapsedSeconds >= 5400
+                      ? 0.08
+                      : elapsedSeconds >= 3600
+                        ? 0.04
+                        : 0;
+                const styleCandidates = targetContinent
+                  ? getCivBlueprintsForStyle(targetContinent.civilizationStyle, maxTier).filter(
+                      (bp) => !existingCodes.has(bp.moduleCode),
+                    )
+                  : [];
+                const fallbackAll =
+                  maxTier >= 1
+                    ? CIVILIZATION_BLUEPRINTS.filter(
+                        (bp) =>
+                          !existingCodes.has(bp.moduleCode) &&
+                          (bp.requiredPavilionLevel ?? 1) <= pavilionLevel,
+                      )
+                    : [];
+                const pool = styleCandidates.length > 0 ? styleCandidates : fallbackAll;
+                const pickedDef =
+                  pool.length > 0 ? (pool[Math.floor(Math.random() * pool.length)] ?? null) : null;
+                const dropChance =
+                  (bounty.difficulty === 'epic'
+                    ? 0.18
+                    : bounty.difficulty === 'hard'
+                      ? 0.12
+                      : bounty.difficulty === 'easy'
+                        ? 0.05
+                        : 0.08) +
+                  luckBonus +
+                  deepFocusBpBonus;
+                const canRollBlueprint: boolean = unlockedBlueprintName === null;
+                const rolledBlueprint: {
+                  readonly moduleCode: string;
+                  readonly moduleType: NonNullable<typeof pickedDef>['moduleType'];
+                  readonly name: string;
+                } | null =
+                  canRollBlueprint && pickedDef && Math.random() < dropChance
+                    ? {
+                        moduleCode: pickedDef.moduleCode,
+                        moduleType: pickedDef.moduleType,
+                        name: pickedDef.label,
+                      }
+                    : null;
+                if (rolledBlueprint) {
+                  unlockedBlueprintName = rolledBlueprint.name;
+                }
+
+                set((curr) => ({
+                  bounties: curr.bounties.map((b) =>
+                    b.id === bounty.id
+                      ? {
+                          ...b,
+                          status: 'completed',
+                          lootClaimed: true,
+                          customSubtasks: b.customSubtasks
+                            ? b.customSubtasks.map((sub) => ({ ...sub, completed: true }))
+                            : undefined,
+                          updatedAt: nowIso,
+                        }
+                      : b,
+                  ),
+                  habitState: {
+                    ...curr.habitState,
+                    resources: {
+                      ...curr.habitState.resources,
+                      aether: curr.habitState.resources.aether + bAether,
+                      stardust: curr.habitState.resources.stardust + bStardust,
+                      obsidian: curr.habitState.resources.obsidian + bObsidian,
+                    },
+                    updatedAt: nowIso,
+                  },
+                  unlockedBlueprints: rolledBlueprint
+                    ? [
+                        ...curr.unlockedBlueprints,
+                        {
+                          id: generateUUID(),
+                          userId: curr.userId,
+                          moduleCode: rolledBlueprint.moduleCode,
+                          moduleType: rolledBlueprint.moduleType,
+                          name: rolledBlueprint.name,
+                          unlockedVia: 'city_bounty',
+                          unlockedAt: nowIso,
+                        },
+                      ]
+                    : curr.unlockedBlueprints,
+                  dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+                    aether: bAether,
+                    stardust: bStardust,
+                    obsidian: bObsidian,
+                    completedBounty: {
+                      id: bounty.id,
+                      title: bounty.title,
+                      difficulty: bounty.difficulty ?? 'medium',
+                    },
+                  }),
+                }));
+
+                if (targetContinent) {
+                  get().checkAndRecordContinentClear(targetContinent.id);
+                }
+              }
+            } else if (target.kind === 'habit') {
+              if (options.skipHabitId && target.habitId === options.skipHabitId) continue;
+              const list = get().customHabits ?? DEFAULT_FALLBACK_HABITS;
+              const habit = list.find((h) => h.id === target.habitId);
+              if (!habit) continue;
+              attributedLabels.push(habit.name);
+
+              const wasDoneToday = habit.lastCompletedDate === todayStr;
+              const markDoneNow = target.markCompleted !== false && !wasDoneToday;
+              const nextHabits: readonly CustomHabitItem[] = markDoneNow
+                ? list.map((h) =>
+                    h.id === habit.id ? { ...h, lastCompletedDate: todayStr } : h,
+                  )
+                : list;
+              const mentalHabits = nextHabits.filter((h) => h.category === 'mental');
+              const completedMental = mentalHabits.filter((h) => h.lastCompletedDate === todayStr).length;
+              const latestHs = get().habitState;
+              const prevFocusSec =
+                latestHs.fleetStatus === 'docked'
+                  ? 0
+                  : (latestHs.fleetFocusSeconds ?? 0);
+              const nextVoyageFocusSec = habitVoyageCredited
+                ? prevFocusSec
+                : prevFocusSec + elapsedSeconds;
+              habitVoyageCredited = true;
+
+              const canLaunch =
+                habit.category === 'mental' && latestHs.fleetStatus === 'docked';
+              if (canLaunch) fleetLaunchedNow = true;
+
+              set((curr) => ({
+                customHabits: nextHabits,
+                habitState: {
+                  ...curr.habitState,
+                  mentalDoneCount: completedMental,
+                  mentalTotalCount: Math.max(1, mentalHabits.length),
+                  fleetFocusSeconds: nextVoyageFocusSec,
+                  ...(canLaunch
+                    ? {
+                        fleetStatus: 'sailing' as const,
+                        fleetDepartedAt: nowIso,
+                        fleetReturnsAt: getEndOfTodayIso(now),
+                      }
+                    : {}),
+                  updatedAt: nowIso,
+                },
+                dailyStatsByDate: markDoneNow
+                  ? mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+                      completedHabit: { name: habit.name, category: habit.category },
+                    })
+                  : curr.dailyStatsByDate,
+              }));
+            }
+          }
+
+          return {
+            extraAether,
+            extraStardust,
+            extraObsidian,
+            discoveredCityTitles,
+            unlockedBlueprintName,
+            completedBountyId,
+            fleetLaunchedNow,
+            attributedLabels,
+            firstNodeId,
+          };
+        };
 
         const ripenFarmlandsFromFocus = (): number => {
           const growthGain = Math.min(
@@ -7813,6 +8195,107 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         };
 
         // ====================================================================
+        // 分支 A0：一键盲开 / 自由探索专注结算（支持 0 个直接领奖，或事后多选任意城邦/灯塔/赏金/习惯一并归档）
+        // ====================================================================
+        if (session.isBlindMode || (!session.nodeId && !session.bountyId && !session.habitId)) {
+          const minsInt = Math.floor(elapsedSeconds / 60);
+          const microQualified = !durationReward.qualified && elapsedSeconds >= 180;
+          const baseMicroAether = microQualified
+            ? applyGoldenBonus(Math.max(3, Math.round(minsInt * 0.6)), state.habitState)
+            : 0;
+          const baseMicroStardust = microQualified
+            ? applyGoldenBonus(Math.max(2, Math.round(minsInt * 0.4)), state.habitState)
+            : 0;
+          const baseMicroObsidian = microQualified
+            ? applyGoldenBonus(Math.max(1, Math.round(minsInt * 0.25)), state.habitState)
+            : 0;
+
+          const stardustFromAha = applyGoldenBonus(ahaCount * 12, state.habitState);
+          const obsidianFromDumps = applyGoldenBonus(dumpCount * 6, state.habitState);
+          const earnedInsightShards = ahaCount + durationBonusShards;
+
+          const baseAether = durationAether + baseMicroAether;
+          const baseStardust = durationStardust + baseMicroStardust + stardustFromAha;
+          const baseObsidian = durationObsidian + baseMicroObsidian + obsidianFromDumps;
+
+          set((curr) => ({
+            habitState: {
+              ...curr.habitState,
+              resources: {
+                ...curr.habitState.resources,
+                aether: curr.habitState.resources.aether + baseAether,
+                stardust: curr.habitState.resources.stardust + baseStardust,
+                obsidian: curr.habitState.resources.obsidian + baseObsidian,
+                insightShards:
+                  (curr.habitState.resources.insightShards ?? 0) + earnedInsightShards,
+              },
+              updatedAt: nowIso,
+            },
+          }));
+
+          const multiRes = applyMultiAttributions(extraAttributions, {
+            attachDraftsToFirstNode: true,
+            draftAhaNotes: session.pendingAhaNotes,
+            draftBrainDumps: session.pendingBrainDumps,
+          });
+
+          const totalAether = baseAether + multiRes.extraAether;
+          const totalStardust = baseStardust + multiRes.extraStardust;
+          const totalObsidian = baseObsidian + multiRes.extraObsidian;
+
+          const companionReport = applyCompanionSettlement();
+          const farmlandsRipenedCount = ripenFarmlandsFromFocus();
+
+          const feedbackSuffix =
+            multiRes.attributedLabels.length > 0
+              ? `，并归档至 ${multiRes.attributedLabels.slice(0, 3).join('、')}${multiRes.attributedLabels.length > 3 ? ` 等 ${multiRes.attributedLabels.length} 项` : ''}`
+              : '（自由探索）';
+
+          persistActiveFocusSession(null);
+          set((curr) => ({
+            dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+              aether: baseAether,
+              stardust: baseStardust,
+              obsidian: baseObsidian,
+              insightShards: earnedInsightShards,
+              focusSeconds: elapsedSeconds,
+              focusSessions: 1,
+            }),
+            lastBuildFeedback: `自由专注 ${Math.max(1, Math.round(elapsedSeconds / 60))} 分钟已结算${feedbackSuffix}`,
+            focusSession: {
+              ...INITIAL_FOCUS_SESSION,
+              phase: 'resting',
+            },
+          }));
+
+          return {
+            nodeId: multiRes.firstNodeId,
+            bountyId: multiRes.completedBountyId,
+            fleetLaunchedNow: multiRes.fleetLaunchedNow,
+            resolved: resolved || multiRes.attributedLabels.length > 0,
+            elapsedSeconds,
+            ahaNotesAdded: ahaCount,
+            distractionsBlocked: dumpCount,
+            earnedAether: totalAether,
+            earnedStardust: totalStardust,
+            earnedObsidian: totalObsidian,
+            earnedInsightShards,
+            flowTierLabel: durationReward.qualified
+              ? durationReward.tierLabel
+              : microQualified
+                ? '热身启程'
+                : durationReward.tierLabel,
+            flowMultiplier: durationReward.flowMultiplier,
+            durationQualified: durationReward.qualified,
+            discoveredCityTitles: multiRes.discoveredCityTitles,
+            unlockedBlueprintName: multiRes.unlockedBlueprintName,
+            companionReport,
+            farmlandsRipenedCount,
+            attributedLabels: multiRes.attributedLabels,
+          };
+        }
+
+        // ====================================================================
         // 分支 A：脑力习惯专注结算（只要在任意脑力习惯上专注过，帆船即可启航！）
         // ====================================================================
         if (session.habitId && !session.nodeId) {
@@ -7914,6 +8397,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               : `已累计「${habit.name}」专注时长（当前航程专注 ${Math.round(voyagePreview.focusMinutes)}m · 习惯完成 ${voyagePreview.completionPercent}% · 预计倍率 ${voyagePreview.multiplier}x）`,
           }));
 
+          const extraRes =
+            extraAttributions.length > 0
+              ? applyMultiAttributions(extraAttributions, { skipHabitId: habit.id })
+              : null;
           const companionReport = applyCompanionSettlement();
           const farmlandsRipenedCount = ripenFarmlandsFromFocus();
 
@@ -7926,25 +8413,26 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           });
 
           return {
-            nodeId: null,
-            bountyId: null,
+            nodeId: extraRes?.firstNodeId ?? null,
+            bountyId: extraRes?.completedBountyId ?? null,
             habitId: habit.id,
-            fleetLaunchedNow,
+            fleetLaunchedNow: fleetLaunchedNow || Boolean(extraRes?.fleetLaunchedNow),
             resolved,
             elapsedSeconds,
             ahaNotesAdded: ahaCount,
             distractionsBlocked: dumpCount,
-            earnedAether,
-            earnedStardust,
-            earnedObsidian,
+            earnedAether: earnedAether + (extraRes?.extraAether ?? 0),
+            earnedStardust: earnedStardust + (extraRes?.extraStardust ?? 0),
+            earnedObsidian: earnedObsidian + (extraRes?.extraObsidian ?? 0),
             earnedInsightShards,
             flowTierLabel: durationReward.tierLabel,
             flowMultiplier: durationReward.flowMultiplier,
             durationQualified: durationReward.qualified,
-            discoveredCityTitles: [],
-            unlockedBlueprintName: null,
+            discoveredCityTitles: extraRes?.discoveredCityTitles ?? [],
+            unlockedBlueprintName: extraRes?.unlockedBlueprintName ?? null,
             companionReport,
             farmlandsRipenedCount,
+            attributedLabels: extraRes?.attributedLabels ?? [],
           };
         }
 
@@ -8131,6 +8619,10 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             }
           }
 
+          const extraRes =
+            extraAttributions.length > 0
+              ? applyMultiAttributions(extraAttributions, { skipBountyId: bounty.id })
+              : null;
           const companionReport = applyCompanionSettlement();
           const farmlandsRipenedCount = ripenFarmlandsFromFocus();
           persistActiveFocusSession(null);
@@ -8157,23 +8649,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }));
 
           return {
-            nodeId: null,
-            bountyId: completedWholeBounty ? bounty.id : null,
+            nodeId: extraRes?.firstNodeId ?? null,
+            bountyId: completedWholeBounty ? bounty.id : (extraRes?.completedBountyId ?? null),
+            fleetLaunchedNow: extraRes?.fleetLaunchedNow,
             resolved,
             elapsedSeconds,
             ahaNotesAdded: ahaCount,
             distractionsBlocked: dumpCount,
-            earnedAether,
-            earnedStardust,
-            earnedObsidian,
+            earnedAether: earnedAether + (extraRes?.extraAether ?? 0),
+            earnedStardust: earnedStardust + (extraRes?.extraStardust ?? 0),
+            earnedObsidian: earnedObsidian + (extraRes?.extraObsidian ?? 0),
             earnedInsightShards,
             flowTierLabel: durationReward.tierLabel,
             flowMultiplier: durationReward.flowMultiplier,
             durationQualified: durationReward.qualified,
-            discoveredCityTitles: [],
-            unlockedBlueprintName,
+            discoveredCityTitles: extraRes?.discoveredCityTitles ?? [],
+            unlockedBlueprintName: unlockedBlueprintName ?? extraRes?.unlockedBlueprintName ?? null,
             companionReport,
             farmlandsRipenedCount,
+            attributedLabels: extraRes?.attributedLabels ?? [],
           };
         }
 
@@ -8469,7 +8963,24 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
-        // 3. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
+        // 3. 若中途切换了任务，顺便一并结算本次额外勾选的归属项
+        const extraRes =
+          extraAttributions.length > 0
+            ? applyMultiAttributions(extraAttributions, {
+                skipNodeId: targetNode.id,
+                skipBountyId: session.bountyId,
+              })
+            : null;
+        if (extraRes) {
+          earnedAether += extraRes.extraAether;
+          earnedStardust += extraRes.extraStardust;
+          earnedObsidian += extraRes.extraObsidian;
+          discoveredCityTitles = [...discoveredCityTitles, ...extraRes.discoveredCityTitles];
+          unlockedBlueprintName = unlockedBlueprintName ?? extraRes.unlockedBlueprintName;
+          completedBountyIdForModal = completedBountyIdForModal ?? extraRes.completedBountyId;
+        }
+
+        // 4. 若选定了专注伴读伙伴，将本次专注时长、顿悟与点亮成果转化为 TA 的经验值与亲密值
         const companionReport = applyCompanionSettlement();
           const farmlandsRipenedCount = ripenFarmlandsFromFocus();
 
@@ -8486,9 +8997,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         persistActiveFocusSession(null);
         set((curr) => ({
           dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
-            aether: Math.max(0, earnedAether - lightNodeAether),
-            stardust: Math.max(0, earnedStardust - lightNodeStardust),
-            obsidian: earnedObsidian,
+            aether: Math.max(0, earnedAether - lightNodeAether - (extraRes?.extraAether ?? 0)),
+            stardust: Math.max(0, earnedStardust - lightNodeStardust - (extraRes?.extraStardust ?? 0)),
+            obsidian: Math.max(0, earnedObsidian - (extraRes?.extraObsidian ?? 0)),
             insightShards: earnedInsightShards,
             focusSeconds: elapsedSeconds,
             focusSessions: 1,
@@ -8523,7 +9034,131 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           discoveredCityTitles,
           unlockedBlueprintName,
           companionReport,
-            farmlandsRipenedCount,
+          farmlandsRipenedCount,
+          attributedLabels: extraRes?.attributedLabels ?? [],
+        };
+      },
+
+      recordRetroFocusLog: (input) => {
+        const clampedMins = Math.max(5, Math.min(360, Math.round(input.durationMinutes)));
+        const elapsedSeconds = clampedMins * 60;
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const startedIso = new Date(now.getTime() - elapsedSeconds * 1000).toISOString();
+        const cleanNote = input.note?.trim() ?? '';
+        const attributions = input.attributions ?? [];
+
+        // 借助盲开会话通道统一执行结算，保证时长奖励、多选归属、伴读成长、农田催熟与云端账本 100% 一致
+        const prevSession = get().focusSession;
+        const wasActive = prevSession.phase === 'takeoff' || prevSession.phase === 'cruise';
+        if (wasActive) {
+          // 若当前正好在进行实时专注，避免覆盖实时专注态，直接用独立补录逻辑入账
+          const todayStr = getLocalDateString(now);
+          const hs = get().habitState;
+          const durationReward = computeFocusDurationReward(elapsedSeconds);
+          const microQualified = !durationReward.qualified && elapsedSeconds >= 180;
+          const earnedAether = durationReward.qualified
+            ? applyGoldenBonus(durationReward.baseAether, hs)
+            : microQualified
+              ? applyGoldenBonus(Math.max(3, Math.round(clampedMins * 0.6)), hs)
+              : 0;
+          const earnedStardust = durationReward.qualified
+            ? applyGoldenBonus(durationReward.baseStardust, hs)
+            : microQualified
+              ? applyGoldenBonus(Math.max(2, Math.round(clampedMins * 0.4)), hs)
+              : 0;
+          const earnedObsidian = durationReward.qualified
+            ? applyGoldenBonus(durationReward.baseObsidian, hs)
+            : microQualified
+              ? applyGoldenBonus(Math.max(1, Math.round(clampedMins * 0.25)), hs)
+              : 0;
+          set((curr) => ({
+            habitState: {
+              ...curr.habitState,
+              resources: {
+                ...curr.habitState.resources,
+                aether: curr.habitState.resources.aether + earnedAether,
+                stardust: curr.habitState.resources.stardust + earnedStardust,
+                obsidian: curr.habitState.resources.obsidian + earnedObsidian,
+              },
+              updatedAt: nowIso,
+            },
+            dailyStatsByDate: mergeDailyLedger(curr.dailyStatsByDate, todayStr, {
+              aether: earnedAether,
+              stardust: earnedStardust,
+              obsidian: earnedObsidian,
+              focusSeconds: elapsedSeconds,
+              focusSessions: 1,
+            }),
+            lastBuildFeedback: `已补录一段 ${clampedMins} 分钟航程日志`,
+          }));
+          return {
+            nodeId: null,
+            bountyId: null,
+            resolved: true,
+            elapsedSeconds,
+            ahaNotesAdded: 0,
+            distractionsBlocked: 0,
+            earnedAether,
+            earnedStardust,
+            earnedObsidian,
+            earnedInsightShards: 0,
+            flowTierLabel: durationReward.qualified ? durationReward.tierLabel : '航程补录',
+            flowMultiplier: durationReward.flowMultiplier,
+            durationQualified: durationReward.qualified,
+            discoveredCityTitles: [],
+            unlockedBlueprintName: null,
+            isRetroLog: true,
+            residentGreeting:
+              input.source === 'auto_capture' && input.appName
+                ? `刚才见你在 ${input.appName} 投入了 ${clampedMins} 分钟，已经悄悄帮你记进航海日志啦！`
+                : `刚才见你太投入了没打扰你，我帮你把这段 ${clampedMins} 分钟的航程记进日志啦！`,
+          };
+        }
+
+        const syntheticSession: FocusSession = {
+          nodeId: null,
+          bountyId: null,
+          customSubtaskId: null,
+          habitId: null,
+          isBlindMode: true,
+          anchorTitle:
+            input.label?.trim() ||
+            (input.source === 'auto_capture' && input.appName
+              ? `${input.appName} · 无感专注捕获`
+              : '补录航海日志'),
+          phase: 'cruise',
+          startedAt: startedIso,
+          elapsedSeconds,
+          sessionDistractionsBlocked: 0,
+          pendingBrainDumps: [],
+          pendingAhaNotes: cleanNote
+            ? [
+                {
+                  id: generateUUID(),
+                  content: cleanNote,
+                  createdAt: nowIso,
+                },
+              ]
+            : [],
+        };
+
+        set({ focusSession: syntheticSession });
+        const summary = get().settleFocusSession(true, attributions);
+        if (!summary) {
+          return null;
+        }
+        const greeting =
+          input.source === 'auto_capture' && input.appName
+            ? `刚才见你在 ${input.appName} 持续投入了 ${clampedMins} 分钟，已经稳稳收进 Terra 航海日志啦！`
+            : `刚才见你太投入了没打扰你，我帮你把这段 ${clampedMins} 分钟的航程记进日志啦！`;
+        set({
+          lastBuildFeedback: greeting,
+        });
+        return {
+          ...summary,
+          isRetroLog: true,
+          residentGreeting: greeting,
         };
       },
 

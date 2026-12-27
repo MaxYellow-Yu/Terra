@@ -23,3 +23,6 @@ export * from './TavernPanel';
 export * from './ResidentDialogueDrawer';
 export * from './SmartRemindersModal';
 export * from './LectureFloatingPill';
+export * from './FocusAttributionPicker';
+export * from './RetroFocusModal';
+export * from './MiniFocusCapsule';
