@@ -13,7 +13,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { getLocalDateString, type FocusSettlementSummary } from '@/db/mockStore';
+import {
+  getLocalDateString,
+  predictTavernEmptyAtMs,
+  type FocusSettlementSummary,
+} from '@/db/mockStore';
 import { WorldCanvas } from '@/canvas';
 import {
   BountyOverviewModal,
@@ -48,11 +52,13 @@ import {
   syncOnAppResume,
 } from '@/db/powerSyncManager';
 import {
+  clearDesktopTavernEmptyAlert,
   dismissAutoCaptureSuggestionInNative,
   getAutoCaptureStatusFromNative,
   isDesktopTauriRuntime,
   listenDesktopCompanionEvents,
   loadDesktopCompanionConfig,
+  notifyDesktopTavernEmpty,
   syncDesktopCompanionConfig,
   syncMiniFocusStateToNative,
   type AutoCaptureSuggestion,
@@ -61,11 +67,13 @@ import {
   consumeAndroidPendingWidgetFocus,
   detectRuntimePlatform,
   loadFocusGuardRules,
+  postAndroidSystemNotification,
   startNativeFocusGuard,
   stopNativeFocusGuard,
   syncAndroidCloudFocusConfig,
   syncAndroidFeedCurtainConfig,
   syncAndroidSmartReminders,
+  syncAndroidTavernEmptyAlert,
   syncAndroidTodayTasksWidget,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
@@ -94,6 +102,11 @@ export function App() {
   const chapters = useWorldStore((s) => s.chapters);
   const bounties = useWorldStore((s) => s.bounties);
   const nodes = useWorldStore((s) => s.nodes);
+  const buildings = useWorldStore((s) => s.buildings);
+  const citizens = useWorldStore((s) => s.citizens);
+  const granaryState = useWorldStore((s) => s.granaryState);
+  const openFunctionalBuilding = useWorldStore((s) => s.openFunctionalBuilding);
+  const enterHomeland = useWorldStore((s) => s.enterHomeland);
   const scheduleTaskOrder = useWorldStore((s) => s.scheduleTaskOrder);
   const smartReminders = useWorldStore((s) => s.smartReminders);
   const hasHydrated = useWorldStore((s) => s.hasHydrated);
@@ -116,6 +129,10 @@ export function App() {
   const [retroModalOpen, setRetroModalOpen] = useState(false);
   const [retroInitialDraft, setRetroInitialDraft] = useState<RetroFocusInitialDraft | null>(null);
   const [pendingCaptures, setPendingCaptures] = useState<readonly AutoCaptureSuggestion[]>([]);
+  const [tavernEmptyBanner, setTavernEmptyBanner] = useState<{
+    readonly title: string;
+    readonly body: string;
+  } | null>(null);
   const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
   const pendingCapturesRef = useRef<readonly AutoCaptureSuggestion[]>([]);
   pendingCapturesRef.current = pendingCaptures;
@@ -454,11 +471,90 @@ export function App() {
       runTick();
     }
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('terra:android-resume', runTick);
+      window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [hasHydrated]);
+
+  // 2.6 暖灯小馆食物耗尽双端实时通知 + Android 离线精确预约（即便 App 彻底关闭，在最后一道菜被吃完时手机依然准时推送通知）
+  useEffect(() => {
+    const onTavernEmpty = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ title?: string; body?: string; atMs?: number }>).detail;
+      const title = detail?.title || '🍽️ 暖灯小馆存粮已耗尽';
+      const body =
+        detail?.body || '餐台上的食物已被居民吃光啦！快回主城做饭补货，避免幸福度下降。';
+      const atMs = detail?.atMs ?? Date.now();
+
+      setTavernEmptyBanner({ title, body });
+
+      const platform = detectRuntimePlatform();
+      if (platform === 'android') {
+        postAndroidSystemNotification(title, body, `tavern_empty:${atMs}`);
+      } else {
+        void notifyDesktopTavernEmpty(title, body);
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          if (Notification.permission === 'granted') {
+            try {
+              new Notification(title, { body });
+            } catch {
+              // ignore
+            }
+          } else if (Notification.permission === 'default') {
+            void Notification.requestPermission().then((perm) => {
+              if (perm === 'granted') {
+                try {
+                  new Notification(title, { body });
+                } catch {
+                  // ignore
+                }
+              }
+            });
+          }
+        }
+      }
+    };
+    window.addEventListener('terra:tavern-empty', onTavernEmpty);
+    return () => {
+      window.removeEventListener('terra:tavern-empty', onTavernEmpty);
+    };
+  }, []);
+
+  const lastScheduledTavernEmptyAtRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!hasHydrated) return;
+    const menuValues = Object.values(granaryState?.tavernMenu ?? {});
+    const totalDishes = menuValues.reduce(
+      (sum, q) => sum + (typeof q === 'number' && q > 0 ? Math.floor(q) : 0),
+      0,
+    );
+    if (totalDishes > 0 && tavernEmptyBanner) {
+      setTavernEmptyBanner(null);
+      void clearDesktopTavernEmptyAlert();
+    }
+    if (detectRuntimePlatform() !== 'android') return;
+
+    const predictedMs = predictTavernEmptyAtMs({
+      buildings,
+      citizens: citizens ?? [],
+      granaryState,
+    });
+    const nextScheduleMs = predictedMs ?? 0;
+    // 允许 90 秒内抖动防重，避免每次 20s tick 反复重写闹钟
+    if (
+      lastScheduledTavernEmptyAtRef.current >= 0 &&
+      Math.abs(nextScheduleMs - lastScheduledTavernEmptyAtRef.current) < 90_000 &&
+      (nextScheduleMs === 0) === (lastScheduledTavernEmptyAtRef.current === 0)
+    ) {
+      return;
+    }
+    lastScheduledTavernEmptyAtRef.current = nextScheduleMs;
+    syncAndroidTavernEmptyAlert(
+      nextScheduleMs,
+      '🍽️ 暖灯小馆存粮已耗尽',
+      `餐台上的美食已被 ${Math.max(1, (citizens ?? []).length)} 位居民吃光啦！快回主城补充美食以免幸福度下降。`,
+    );
+  }, [hasHydrated, buildings, citizens, granaryState, tavernEmptyBanner]);
 
   // 3. 移动端：切换视图或进入放置/移动模式时自动收起抽屉，保证画布视野清晰
   useEffect(() => {
@@ -923,6 +1019,44 @@ export function App() {
           targetLabel="哔哩哔哩 - 推荐视频"
           onClose={() => setPreviewBreathingOpen(false)}
         />
+      )}
+
+      {/* 暖灯小馆存粮耗尽醒目提醒横幅（一键直达主城暖灯小馆补货） */}
+      {!isInSanctum && tavernEmptyBanner && (
+        <div className="pointer-events-auto fixed left-1/2 top-[76px] z-30 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-rose-400/55 bg-gradient-to-r from-[#28131E]/96 to-[#141628]/96 px-4 py-2.5 text-xs text-rose-100 backdrop-blur-xl shadow-[0_14px_40px_rgba(0,0,0,0.72)]">
+          <span className="font-bold text-rose-200">{tavernEmptyBanner.title}</span>
+          <span className="text-[11px] text-rose-100/85">{tavernEmptyBanner.body}</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setTavernEmptyBanner(null);
+                void clearDesktopTavernEmptyAlert();
+                enterHomeland();
+                const tavern = buildings.find(
+                  (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_tavern',
+                );
+                if (tavern) {
+                  openFunctionalBuilding(tavern.id);
+                }
+              }}
+              className="rounded-xl bg-[#F59E0B] px-2.5 py-1 text-[11px] font-bold text-[#1A120B] transition hover:brightness-110"
+            >
+              前往小馆补货
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTavernEmptyBanner(null);
+                void clearDesktopTavernEmptyAlert();
+              }}
+              aria-label="关闭小馆耗尽提醒"
+              className="rounded-lg p-1 text-rose-200/70 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* 桌面端无感捕获待认领横幅（主界面内兜底展示，避免错过角落胶囊） */}

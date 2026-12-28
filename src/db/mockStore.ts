@@ -178,6 +178,108 @@ export function getLastHomelandSceneLiveTickMs(): number {
   return lastHomelandSceneLiveTickMs;
 }
 
+/**
+ * 确定性预测「暖灯小馆」餐台存粮耗尽的真实墙钟时间戳（毫秒）：
+ * - 用于在 Android 彻底关闭 App 离线期间，通过系统 AlarmManager 精准在最后一道菜被吃光时推送提醒；
+ * - 若未建成小馆、无居民、餐台已空、或 7 天内不会被吃完，则返回 null。
+ */
+export function predictTavernEmptyAtMs(params: {
+  readonly buildings: readonly HomelandBuilding[];
+  readonly citizens: readonly HomelandCitizen[];
+  readonly granaryState: HomelandGranaryState | undefined;
+  readonly nowMs?: number;
+}): number | null {
+  const { buildings, citizens, granaryState, nowMs = Date.now() } = params;
+  if (!hasBuiltTavern(buildings) || citizens.length === 0) return null;
+  const curr = normalizeGranaryState(granaryState);
+  const simMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
+  let totalDishes = 0;
+  for (const qty of Object.values(simMenu)) {
+    if (typeof qty === 'number' && qty > 0) totalDishes += Math.floor(qty);
+  }
+  if (totalDishes <= 0) return null;
+
+  const servingMode: TavernServingMode = curr.tavernServingMode ?? 'smart';
+  const simCitizens = citizens.map((c) => ({
+    afterglow: Math.max(0, c.afterglowSeconds ?? 0),
+    hunger: c.hungerProgress ?? 0,
+    happiness: c.happiness ?? 80,
+  }));
+
+  const MAX_SIM_SEC = 7 * 24 * 3600;
+  const STEP_SEC = 60;
+  let elapsed = 0;
+
+  while (elapsed < MAX_SIM_SEC && totalDishes > 0) {
+    const dt = STEP_SEC;
+    elapsed += dt;
+    for (const c of simCitizens) {
+      if (c.happiness <= 0 || totalDishes <= 0) continue;
+      let rem = dt;
+      let guard = 0;
+      while (rem > 0 && c.happiness > 0 && totalDishes > 0 && guard < 10) {
+        guard += 1;
+        if (c.afterglow > 0) {
+          const used = Math.min(rem, c.afterglow);
+          c.afterglow = Math.max(0, c.afterglow - used);
+          rem -= used;
+          c.hunger = 0;
+          continue;
+        }
+        const toNext = Math.max(0.1, ((100 - c.hunger) / 100) * CITIZEN_HUNGER_CYCLE_SEC);
+        if (rem < toNext) {
+          c.hunger = Math.min(99.9, c.hunger + (rem / CITIZEN_HUNGER_CYCLE_SEC) * 100);
+          rem = 0;
+          break;
+        }
+        rem -= toNext;
+        c.hunger = 0;
+        c.happiness = Math.max(0, c.happiness - 2);
+
+        if (c.happiness <= CITIZEN_EAT_HAPPINESS_THRESHOLD) {
+          const dishes: { readonly id: WarehouseItemId; readonly boost: number }[] = [];
+          for (const [k, qty] of Object.entries(simMenu)) {
+            if ((qty ?? 0) <= 0) continue;
+            const boost = getWarehouseItemDef(k as WarehouseItemId)?.happinessBoost ?? 0;
+            if (boost > 0) dishes.push({ id: k as WarehouseItemId, boost });
+          }
+          if (dishes.length > 0) {
+            if (servingMode === 'feast') {
+              dishes.sort((a, b) => b.boost - a.boost);
+            } else {
+              const deficit = Math.max(1, 100 - c.happiness);
+              dishes.sort((a, b) => {
+                const da = Math.abs(a.boost - deficit);
+                const db = Math.abs(b.boost - deficit);
+                return da !== db ? da - db : b.boost - a.boost;
+              });
+            }
+            const chosen = dishes[0]!;
+            const left = (simMenu[chosen.id] ?? 0) - 1;
+            if (left <= 0) delete simMenu[chosen.id];
+            else simMenu[chosen.id] = left;
+            totalDishes -= 1;
+
+            const rawTotal = c.happiness + chosen.boost;
+            if (rawTotal > 100) {
+              const overflow = rawTotal - 100;
+              c.happiness = 100;
+              c.afterglow = Math.min(
+                MAX_CITIZEN_AFTERGLOW_SEC,
+                c.afterglow + overflow * HAPPINESS_OVERFLOW_AFTERGLOW_SEC_PER_POINT,
+              );
+            } else {
+              c.happiness = rawTotal;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return totalDishes <= 0 ? nowMs + elapsed * 1000 : null;
+}
+
 /** 判定居民当前是否正忙于一项有效的主岛任务（在建工地或已播种农田） */
 export function isCitizenBusyWithTask(
   citizen: HomelandCitizen,
@@ -855,7 +957,7 @@ export interface WorldActions {
   deleteTimeCapsule(capsuleId: EntityId): void;
   claimObservatoryEchoBonus(): { readonly ok: boolean; readonly earnedStardust: number };
 
-  // 荣光纪念厅（成就感与重要时刻记录）
+  // 荣光纪念厅（成就感与重要时刻记录，支持单条最多 9 张图片朋友圈排版）
   addMilestoneMoment(input: {
     readonly title: string;
     readonly content: string;
@@ -863,6 +965,7 @@ export interface WorldActions {
     readonly happenedDate: string;
     readonly continentName?: string;
     readonly photoDataUrl?: string;
+    readonly photoDataUrls?: readonly string[];
   }): MilestoneMoment | null;
   updateMilestoneMoment(
     momentId: EntityId,
@@ -873,6 +976,7 @@ export interface WorldActions {
       readonly happenedDate?: string;
       readonly continentName?: string;
       readonly photoDataUrl?: string;
+      readonly photoDataUrls?: readonly string[];
     },
   ): MilestoneMoment | null;
   toggleMilestonePin(momentId: EntityId): void;
@@ -5631,6 +5735,12 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const cleanTitle = input.title.trim();
         if (!cleanTitle) return null;
         const nowIso = new Date().toISOString();
+        const normalizedPhotos =
+          input.photoDataUrls && input.photoDataUrls.length > 0
+            ? input.photoDataUrls.filter(Boolean).slice(0, 9)
+            : input.photoDataUrl
+              ? [input.photoDataUrl]
+              : [];
         const moment: MilestoneMoment = {
           id: generateUUID(),
           title: cleanTitle,
@@ -5638,7 +5748,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           category: input.category,
           happenedDate: input.happenedDate || getLocalDateString(),
           continentName: input.continentName?.trim() || undefined,
-          photoDataUrl: input.photoDataUrl,
+          photoDataUrl: normalizedPhotos[0],
+          photoDataUrls: normalizedPhotos.length > 0 ? normalizedPhotos : undefined,
           isPinned: false,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -5657,6 +5768,16 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (!target) return null;
         const nextTitle = patch.title !== undefined ? patch.title.trim() : target.title;
         if (!nextTitle) return null;
+        let nextPhotos: readonly string[] | undefined = target.photoDataUrls;
+        let nextPrimaryPhoto: string | undefined = target.photoDataUrl;
+        if (patch.photoDataUrls !== undefined) {
+          const cleanList = patch.photoDataUrls.filter(Boolean).slice(0, 9);
+          nextPhotos = cleanList.length > 0 ? cleanList : undefined;
+          nextPrimaryPhoto = cleanList[0];
+        } else if (patch.photoDataUrl !== undefined) {
+          nextPrimaryPhoto = patch.photoDataUrl;
+          nextPhotos = patch.photoDataUrl ? [patch.photoDataUrl] : undefined;
+        }
         const updated: MilestoneMoment = {
           ...target,
           title: nextTitle,
@@ -5667,8 +5788,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             patch.continentName !== undefined
               ? patch.continentName.trim() || undefined
               : target.continentName,
-          photoDataUrl:
-            patch.photoDataUrl !== undefined ? patch.photoDataUrl : target.photoDataUrl,
+          photoDataUrl: nextPrimaryPhoto,
+          photoDataUrls: nextPhotos,
           updatedAt: new Date().toISOString(),
         };
         set({
@@ -7467,6 +7588,14 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         const tavernBuilt = hasBuiltTavern(freshState.buildings);
         const servingMode: TavernServingMode = curr.tavernServingMode ?? 'smart';
         const nextMenu: Partial<Record<WarehouseItemId, number>> = { ...(curr.tavernMenu ?? {}) };
+        const countMenuDishes = (menu: Partial<Record<WarehouseItemId, number>>): number => {
+          let total = 0;
+          for (const qty of Object.values(menu)) {
+            if (typeof qty === 'number' && qty > 0) total += Math.floor(qty);
+          }
+          return total;
+        };
+        const prevTavernDishTotal = countMenuDishes(nextMenu);
         let citizensChanged = false;
         let departedNames: string[] = [];
         const newlyDepartedRecords: DepartedCitizenRecord[] = [];
@@ -7607,6 +7736,25 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
 
+        const nextTavernDishTotal = countMenuDishes(nextMenu);
+        const tavernJustDepleted =
+          tavernBuilt && prevTavernDishTotal > 0 && nextTavernDishTotal === 0;
+        const tavernEmptyFeedback = tavernJustDepleted
+          ? '🍽️ 「暖灯小馆」餐台上的食物已全部耗尽！请尽快烹调并补货，避免居民幸福度下降。'
+          : null;
+
+        if (tavernJustDepleted && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('terra:tavern-empty', {
+              detail: {
+                title: '🍽️ 暖灯小馆存粮已耗尽',
+                body: `餐台上的美食已被 ${Math.max(1, survivingCitizens.length)} 位居民吃光啦！长时间吃不到食物会降低幸福度，快回主城做饭补货吧。`,
+                atMs: nowWallMs,
+              },
+            }),
+          );
+        }
+
         const stampChanged = (curr.lastLivingEconomyAtMs ?? 0) !== nowWallMs;
         if (!granaryChanged && !citizensChanged && !stampChanged) return;
 
@@ -7668,11 +7816,13 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                     ? `💔 居民「${departedNames.join('、')}」因幸福度归零离开了主城！可在「拓荒驿馆」花费更多资源请回昔日伙伴，或点击底部「点亮港灯免费召唤新拓荒者」。`
                     : `💔 居民「${departedNames.join('、')}」因长期吃不到食物、幸福度归零离开了主城！可在「拓荒驿馆」花费更多资源请回，请尽快在「暖灯小馆」补充美食。`,
               }
-            : lowHappinessWarn
-              ? { lastBuildFeedback: lowHappinessWarn }
-              : offlineWorkSummary
-                ? { lastBuildFeedback: offlineWorkSummary }
-                : {}),
+            : tavernEmptyFeedback
+              ? { lastBuildFeedback: tavernEmptyFeedback }
+              : lowHappinessWarn
+                ? { lastBuildFeedback: lowHappinessWarn }
+                : offlineWorkSummary
+                  ? { lastBuildFeedback: offlineWorkSummary }
+                  : {}),
         });
       },
 
@@ -8276,7 +8426,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 ),
               }));
 
-              if (target.markCompleted !== false) {
+              if (target.markCompleted === true) {
                 const wasAlreadyLit = node.status === 'lit';
                 const lightResult = get().lightNode(node.id);
                 if (lightResult) {
@@ -8307,7 +8457,26 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               if (!bounty) continue;
               attributedLabels.push(bounty.title);
 
-              if (target.markCompleted !== false && bounty.status !== 'completed') {
+              // 无论是否勾选完成，都在该赏金任务上忠实累计本次专注时长与次数
+              const shareSeconds = Math.max(
+                60,
+                Math.round(elapsedSeconds / Math.max(1, targets.length)),
+              );
+              set((curr) => ({
+                bounties: curr.bounties.map((b) =>
+                  b.id === bounty.id
+                    ? {
+                        ...b,
+                        totalFocusSeconds: (b.totalFocusSeconds ?? 0) + shareSeconds,
+                        focusSessionsCount: (b.focusSessionsCount ?? 0) + 1,
+                        lastFocusedAt: nowIso,
+                        updatedAt: nowIso,
+                      }
+                    : b,
+                ),
+              }));
+
+              if (target.markCompleted === true && bounty.status !== 'completed') {
                 completedBountyId = completedBountyId ?? bounty.id;
                 const diffMeta = BOUNTY_DIFFICULTY_META[bounty.difficulty ?? 'medium'];
                 const reward = bounty.rewardPreview ?? diffMeta.reward;
@@ -8439,7 +8608,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               attributedLabels.push(habit.name);
 
               const wasDoneToday = habit.lastCompletedDate === todayStr;
-              const markDoneNow = target.markCompleted !== false && !wasDoneToday;
+              const markDoneNow = target.markCompleted === true && !wasDoneToday;
               const nextHabits: readonly CustomHabitItem[] = markDoneNow
                 ? list.map((h) =>
                     h.id === habit.id ? { ...h, lastCompletedDate: todayStr } : h,
@@ -8909,6 +9078,17 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           let unlockedBlueprintName: string | null = null;
 
           set((curr) => ({
+            bounties: curr.bounties.map((b) =>
+              b.id === bounty.id
+                ? {
+                    ...b,
+                    totalFocusSeconds: (b.totalFocusSeconds ?? 0) + elapsedSeconds,
+                    focusSessionsCount: (b.focusSessionsCount ?? 0) + 1,
+                    lastFocusedAt: nowIso,
+                    updatedAt: nowIso,
+                  }
+                : b,
+            ),
             habitState: {
               ...curr.habitState,
               resources: {
@@ -9173,6 +9353,21 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 }
               : node,
           ),
+          ...(session.bountyId
+            ? {
+                bounties: curr.bounties.map((b) =>
+                  b.id === session.bountyId
+                    ? {
+                        ...b,
+                        totalFocusSeconds: (b.totalFocusSeconds ?? 0) + elapsedSeconds,
+                        focusSessionsCount: (b.focusSessionsCount ?? 0) + 1,
+                        lastFocusedAt: nowIso,
+                        updatedAt: nowIso,
+                      }
+                    : b,
+                ),
+              }
+            : {}),
           habitState: {
             ...curr.habitState,
             resources: {

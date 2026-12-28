@@ -59,6 +59,8 @@ pub fn run() {
             desktop_companion::get_auto_capture_status,
             desktop_companion::dismiss_auto_capture_suggestion,
             desktop_companion::trigger_auto_capture_preview,
+            desktop_companion::notify_tavern_empty,
+            desktop_companion::clear_tavern_empty_alert,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terra Tauri application");

@@ -1330,18 +1330,30 @@ export function FocusSanctum() {
 
             <div className="space-y-2 border-t border-[#F4EFE6]/10 bg-[#070B16]/75 px-5 py-3.5">
               {isBlindMode ? (
-                <button
-                  type="button"
-                  onClick={() => handleSettle(true)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] py-2.5 text-xs font-semibold text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] transition hover:brightness-110"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {selectedAttributions.length > 0
-                      ? `收工领奖 · 一并归档 ${selectedAttributions.length} 项`
-                      : '收工 · 按自由探索直接领奖'}
-                  </span>
-                </button>
+                (() => {
+                  const markedDoneCount = selectedAttributions.filter(
+                    (a) => a.markCompleted === true,
+                  ).length;
+                  const focusOnlyCount = selectedAttributions.length - markedDoneCount;
+                  const label =
+                    selectedAttributions.length === 0
+                      ? '收工 · 按自由探索直接领奖'
+                      : markedDoneCount === 0
+                        ? `收工领奖 · 仅记录 ${focusOnlyCount} 项专注（不点亮/完成）`
+                        : focusOnlyCount === 0
+                          ? `收工领奖 · 记录并完成/点亮 ${markedDoneCount} 项`
+                          : `收工领奖 · 记录 ${selectedAttributions.length} 项专注（${markedDoneCount} 项完成）`;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSettle(true)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] py-2.5 text-xs font-semibold text-[#070B16] shadow-[0_0_24px_rgba(56,189,248,0.35)] transition hover:brightness-110"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })()
               ) : (
                 <>
                   <button

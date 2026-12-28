@@ -23,7 +23,11 @@ class TerraReminderReceiver : BroadcastReceiver() {
         }
         try {
             Log.i("TerraReminderReceiver", "Alarm wakeup received: ${intent?.action}")
-            TerraReminderManager.fireDueRemindersIfAny(appCtx)
+            if (intent?.action == TerraReminderManager.ACTION_FIRE_TAVERN_EMPTY) {
+                TerraReminderManager.fireTavernEmptyAlarmIfDue(appCtx)
+            } else {
+                TerraReminderManager.fireDueRemindersIfAny(appCtx)
+            }
         } finally {
             try {
                 if (wl?.isHeld == true) wl.release()

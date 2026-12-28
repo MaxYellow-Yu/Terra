@@ -175,9 +175,16 @@ export async function syncMiniFocusStateToNative(
   }
 }
 
+export interface TavernAlertPayload {
+  readonly title: string;
+  readonly body: string;
+  readonly atMs: number;
+}
+
 export async function getMiniFocusSnapshotFromNative(): Promise<{
   readonly focusState: MiniFocusStatePayload;
   readonly latestSuggestion: AutoCaptureSuggestion | null;
+  readonly tavernAlert: TavernAlertPayload | null;
 } | null> {
   if (!isDesktopTauriRuntime()) return null;
   try {
@@ -268,6 +275,27 @@ export async function triggerAutoCapturePreviewInNative(
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function notifyDesktopTavernEmpty(
+  title: string,
+  body: string,
+): Promise<void> {
+  if (!isDesktopTauriRuntime()) return;
+  try {
+    await invoke('notify_tavern_empty', { title, body });
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearDesktopTavernEmptyAlert(): Promise<void> {
+  if (!isDesktopTauriRuntime()) return;
+  try {
+    await invoke('clear_tavern_empty_alert');
+  } catch {
+    // ignore
   }
 }
 

@@ -17,6 +17,7 @@ pub const EVENT_OPEN_RETRO_LOG: &str = "terra://open-retro-log";
 pub const EVENT_MINI_FOCUS_STATE: &str = "terra://mini-focus-state";
 pub const EVENT_MINI_CAPSULE_ACTION: &str = "terra://mini-capsule-action";
 pub const EVENT_MINI_CAPTURE_UPDATE: &str = "terra://mini-capture-update";
+pub const EVENT_MINI_TAVERN_ALERT: &str = "terra://mini-tavern-alert";
 pub const EVENT_AUTO_CAPTURE_SUGGESTION: &str = "terra://auto-capture-suggestion";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,9 +127,18 @@ pub struct AutoCaptureStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TavernAlertPayload {
+    pub title: String,
+    pub body: String,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MiniCapsuleSnapshot {
     pub focus_state: MiniFocusStatePayload,
     pub latest_suggestion: Option<AutoCaptureSuggestion>,
+    pub tavern_alert: Option<TavernAlertPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +153,7 @@ pub struct CompanionSharedState {
     pub config: DesktopCompanionConfig,
     pub focus_state: MiniFocusStatePayload,
     pub pending_suggestions: Vec<AutoCaptureSuggestion>,
+    pub tavern_alert: Option<TavernAlertPayload>,
     pub current_app_label: String,
     pub current_process_name: String,
     pub accumulated_seconds: u64,
@@ -162,6 +173,7 @@ impl Default for CompanionSharedState {
             config: DesktopCompanionConfig::default(),
             focus_state: MiniFocusStatePayload::default(),
             pending_suggestions: Vec::new(),
+            tavern_alert: None,
             current_app_label: String::new(),
             current_process_name: String::new(),
             accumulated_seconds: 0,
@@ -386,6 +398,7 @@ pub fn ensure_and_show_mini_capsule(app: &AppHandle, width: f64, height: f64, fo
                         EVENT_MINI_CAPTURE_UPDATE,
                         guard.pending_suggestions.last().cloned(),
                     );
+                    let _ = win.emit(EVENT_MINI_TAVERN_ALERT, guard.tavern_alert.clone());
                 }
             }
             let _ = win.show();
@@ -509,7 +522,56 @@ pub fn get_mini_capsule_snapshot(
     Ok(MiniCapsuleSnapshot {
         focus_state: guard.focus_state.clone(),
         latest_suggestion: guard.pending_suggestions.last().cloned(),
+        tavern_alert: guard.tavern_alert.clone(),
     })
+}
+
+#[tauri::command]
+pub fn notify_tavern_empty(
+    app: AppHandle,
+    state: tauri::State<'_, DesktopCompanionManager>,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    let alert = TavernAlertPayload {
+        title,
+        body,
+        at_ms: now_epoch_secs() * 1000,
+    };
+    {
+        let mut guard = state.state.lock().map_err(|e| e.to_string())?;
+        guard.tavern_alert = Some(alert.clone());
+    }
+    let _ = app.emit(EVENT_MINI_TAVERN_ALERT, Some(alert));
+    #[cfg(desktop)]
+    {
+        // 主窗口最小化或隐藏在托盘时，通过右上角无焦点迷你胶囊弹出温和提醒
+        let main_visible = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        let main_minimized = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_minimized().ok())
+            .unwrap_or(false);
+        if !main_visible || main_minimized {
+            ensure_and_show_mini_capsule(&app, 348.0, 126.0, false);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_tavern_empty_alert(
+    app: AppHandle,
+    state: tauri::State<'_, DesktopCompanionManager>,
+) -> Result<(), String> {
+    {
+        let mut guard = state.state.lock().map_err(|e| e.to_string())?;
+        guard.tavern_alert = None;
+    }
+    let _ = app.emit(EVENT_MINI_TAVERN_ALERT, Option::<TavernAlertPayload>::None);
+    Ok(())
 }
 
 #[tauri::command]

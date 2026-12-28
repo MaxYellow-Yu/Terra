@@ -504,6 +504,12 @@ export interface CityBounty extends SyncMetadata {
   readonly description?: string;
   /** 截止时间（ISO-8601 或 YYYY-MM-DD），允许为空 */
   readonly deadline: ISODateString | null;
+  /** 在该赏金任务上累计投入的专注秒数（即使未标记完成也会忠实记录） */
+  readonly totalFocusSeconds?: number;
+  /** 在该赏金任务上累计专注的次数 */
+  readonly focusSessionsCount?: number;
+  /** 最近一次在该赏金任务上专注的时间 */
+  readonly lastFocusedAt?: ISODateString;
   readonly difficulty: BountyDifficulty;
   readonly status: CityBountyStatus;
   /** 城邦盲盒战利品是否已领取 */
@@ -941,7 +947,10 @@ export interface MilestoneMoment {
   /** 发生日期 YYYY-MM-DD */
   readonly happenedDate: string;
   readonly continentName?: string;
+  /** 兼容旧版单图字段（默认同步为 photoDataUrls[0]） */
   readonly photoDataUrl?: string;
+  /** 多图数组（最多 9 张，按微信朋友圈九宫格排版） */
+  readonly photoDataUrls?: readonly string[];
   readonly isPinned?: boolean;
   readonly createdAt: ISODateString;
   readonly updatedAt: ISODateString;

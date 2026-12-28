@@ -268,6 +268,39 @@ class TerraAndroidGuardBridge(private val activity: Activity) {
     }
 
     @JavascriptInterface
+    fun postSystemNotification(title: String?, body: String?, dedupeKey: String?): String {
+        return try {
+            val ok = TerraReminderManager.postInstantNotification(
+                activity.applicationContext,
+                title.orEmpty(),
+                body.orEmpty(),
+                dedupeKey?.takeIf { it.isNotBlank() } ?: "instant:${System.currentTimeMillis()}",
+            )
+            if (ok) "ok" else "failed"
+        } catch (t: Throwable) {
+            Log.w(TAG, "postSystemNotification error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
+    fun syncTavernEmptyAlert(triggerAtMs: Long, title: String?, body: String?): String {
+        return try {
+            TerraReminderManager.syncTavernEmptyAlert(
+                activity.applicationContext,
+                triggerAtMs,
+                title?.takeIf { it.isNotBlank() } ?: "🍽️ 暖灯小馆存粮已耗尽",
+                body?.takeIf { it.isNotBlank() }
+                    ?: "餐台上的食物已被居民吃光啦！长时间吃不到食物会降低幸福度，快回主城补充美食吧。",
+            )
+            "ok"
+        } catch (t: Throwable) {
+            Log.w(TAG, "syncTavernEmptyAlert error", t)
+            "error"
+        }
+    }
+
+    @JavascriptInterface
     fun sendTestReminderNotification(): String {
         return try {
             if (TerraReminderManager.sendTestNotification(activity.applicationContext)) "ok" else "failed"

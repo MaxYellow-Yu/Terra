@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
-  Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   ImagePlus,
   Pencil,
@@ -14,6 +15,7 @@ import {
   Trophy,
   X,
   ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { getLocalDateString } from '@/db/mockStore';
 import { useWorldStore } from '@/store/useWorldStore';
@@ -24,6 +26,7 @@ import {
 } from '@/types/world';
 
 const EMPTY_MILESTONES: readonly MilestoneMoment[] = [];
+const MAX_MOMENT_PHOTOS = 9;
 const CATEGORY_LIST: readonly MilestoneCategory[] = [
   'achievement',
   'flow_peak',
@@ -31,6 +34,13 @@ const CATEGORY_LIST: readonly MilestoneCategory[] = [
   'courage',
   'small_joy',
 ];
+
+function getMomentPhotos(m: MilestoneMoment): readonly string[] {
+  if (m.photoDataUrls && m.photoDataUrls.length > 0) {
+    return m.photoDataUrls;
+  }
+  return m.photoDataUrl ? [m.photoDataUrl] : [];
+}
 
 function compressMomentPhoto(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -40,7 +50,7 @@ function compressMomentPhoto(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error('解析图片失败'));
       img.onload = () => {
-        const maxSide = 1200;
+        const maxSide = 1080;
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height, 1));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -53,7 +63,7 @@ function compressMomentPhoto(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
+        resolve(canvas.toDataURL('image/jpeg', 0.76));
       };
       img.src = String(reader.result);
     };
@@ -62,8 +72,74 @@ function compressMomentPhoto(file: File): Promise<string> {
 }
 
 /**
+ * 微信朋友圈风格多图排版组件：
+ * - 1 张：单图自然比例展示（限制最大宽高，不裁切主体）
+ * - 2 张：2 列正方形
+ * - 4 张：经典 2×2 田字格（绝不排成 3+1）
+ * - 3 张 / 5~9 张：经典 3 列正方形九宫格
+ */
+function WeChatMomentsPhotoGrid({
+  photos,
+  title,
+  onSelectPhoto,
+}: {
+  readonly photos: readonly string[];
+  readonly title: string;
+  readonly onSelectPhoto: (index: number) => void;
+}) {
+  if (photos.length === 0) return null;
+
+  if (photos.length === 1) {
+    return (
+      <div className="mt-3">
+        <button
+          type="button"
+          onClick={() => onSelectPhoto(0)}
+          className="group relative inline-flex max-w-full overflow-hidden rounded-xl border border-[#F4EFE6]/14 bg-[#060A14] transition hover:border-[#F59E0B]/50"
+        >
+          <img
+            src={photos[0]!}
+            alt={title}
+            className="max-h-60 max-w-[260px] object-cover sm:max-w-[320px]"
+          />
+          <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white opacity-0 backdrop-blur-sm transition group-hover:opacity-100">
+            <ZoomIn className="h-3 w-3 text-[#38BDF8]" />
+            查看大图
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  const isTwoCol = photos.length === 2 || photos.length === 4;
+  const gridClass = isTwoCol
+    ? 'grid-cols-2 max-w-[264px] sm:max-w-[292px]'
+    : 'grid-cols-3 max-w-[336px] sm:max-w-[378px]';
+
+  return (
+    <div className={`mt-3 grid gap-1.5 ${gridClass}`}>
+      {photos.map((src, idx) => (
+        <button
+          key={`${idx}-${src.slice(-16)}`}
+          type="button"
+          onClick={() => onSelectPhoto(idx)}
+          className="group relative aspect-square w-full overflow-hidden rounded-lg border border-[#F4EFE6]/12 bg-[#060A14] transition hover:border-[#F59E0B]/55"
+        >
+          <img
+            src={src}
+            alt={`${title} · 图 ${idx + 1}`}
+            className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
+          />
+          <span className="pointer-events-none absolute inset-0 bg-black/0 transition group-hover:bg-black/15" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
  * 主城功能建筑「荣光纪念厅」交互面板：
- * 记录每一个感到自豪、有成就感或值得珍藏的重要时刻，支持分类筛选、置顶、配图放大与随机重温。
+ * 记录每一个感到自豪、有成就感或值得珍藏的重要时刻，支持多图上传（最多 9 张）、微信朋友圈风格九宫格排版与点击全屏缩放轮播。
  */
 export function MilestoneHallPanel() {
   const moments = useWorldStore((s) => s.milestoneMoments ?? EMPTY_MILESTONES);
@@ -86,11 +162,17 @@ export function MilestoneHallPanel() {
   const [category, setCategory] = useState<MilestoneCategory>('achievement');
   const [happenedDate, setHappenedDate] = useState(() => getLocalDateString());
   const [continentName, setContinentName] = useState('');
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(undefined);
+  const [photoDataUrls, setPhotoDataUrls] = useState<readonly string[]>([]);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [echoIdx, setEchoIdx] = useState(0);
-  const [lightboxMoment, setLightboxMoment] = useState<MilestoneMoment | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    readonly moment: MilestoneMoment;
+    readonly index: number;
+  } | null>(null);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
+  const touchStartXRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const sortedMoments = useMemo(() => {
@@ -113,6 +195,32 @@ export function MilestoneHallPanel() {
   const echoMoment =
     moments.length > 0 ? moments[echoIdx % moments.length] ?? null : null;
 
+  // 灯箱键盘快捷键（左右切换 / Esc 关闭）
+  useEffect(() => {
+    if (!lightboxState) return;
+    const photos = getMomentPhotos(lightboxState.moment);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setLightboxState(null);
+        setLightboxZoomed(false);
+      } else if (ev.key === 'ArrowLeft' && photos.length > 1) {
+        setLightboxZoomed(false);
+        setLightboxState((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + photos.length) % photos.length }
+            : null,
+        );
+      } else if (ev.key === 'ArrowRight' && photos.length > 1) {
+        setLightboxZoomed(false);
+        setLightboxState((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % photos.length } : null,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxState]);
+
   const openCreateForm = () => {
     setEditingId(null);
     setTitle('');
@@ -120,7 +228,7 @@ export function MilestoneHallPanel() {
     setCategory('achievement');
     setHappenedDate(getLocalDateString());
     setContinentName('');
-    setPhotoDataUrl(undefined);
+    setPhotoDataUrls([]);
     setPhotoError(null);
     setFormOpen(true);
   };
@@ -132,29 +240,62 @@ export function MilestoneHallPanel() {
     setCategory(m.category);
     setHappenedDate(m.happenedDate);
     setContinentName(m.continentName ?? '');
-    setPhotoDataUrl(m.photoDataUrl);
+    setPhotoDataUrls([...getMomentPhotos(m)]);
     setPhotoError(null);
     setFormOpen(true);
   };
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
     setPhotoError(null);
+    const remainSlots = Math.max(0, MAX_MOMENT_PHOTOS - photoDataUrls.length);
+    if (remainSlots <= 0) {
+      setPhotoError(`每条纪念时刻最多上传 ${MAX_MOMENT_PHOTOS} 张照片`);
+      e.target.value = '';
+      return;
+    }
+    const targetFiles = files.slice(0, remainSlots);
+    setPhotoBusy(true);
     try {
-      const dataUrl = await compressMomentPhoto(file);
-      setPhotoDataUrl(dataUrl);
+      const compressed: string[] = [];
+      for (const file of targetFiles) {
+        const dataUrl = await compressMomentPhoto(file);
+        compressed.push(dataUrl);
+      }
+      setPhotoDataUrls((prev) => [...prev, ...compressed].slice(0, MAX_MOMENT_PHOTOS));
+      if (files.length > remainSlots) {
+        setPhotoError(`已选取前 ${remainSlots} 张（单条最多支持 ${MAX_MOMENT_PHOTOS} 张九宫格）`);
+      }
     } catch (err) {
       setPhotoError(err instanceof Error ? err.message : '图片处理失败');
     } finally {
+      setPhotoBusy(false);
       e.target.value = '';
     }
+  };
+
+  const removePhotoAt = (idx: number) => {
+    setPhotoDataUrls((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const movePhoto = (idx: number, dir: -1 | 1) => {
+    setPhotoDataUrls((prev) => {
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const temp = copy[idx]!;
+      copy[idx] = copy[nextIdx]!;
+      copy[nextIdx] = temp;
+      return copy;
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
+    const normalizedPhotos = photoDataUrls.length > 0 ? photoDataUrls : [];
     if (editingId) {
       updateMilestoneMoment(editingId, {
         title: cleanTitle,
@@ -162,7 +303,8 @@ export function MilestoneHallPanel() {
         category,
         happenedDate: happenedDate || getLocalDateString(),
         continentName: continentName || undefined,
-        photoDataUrl,
+        photoDataUrl: normalizedPhotos[0],
+        photoDataUrls: normalizedPhotos,
       });
     } else {
       addMilestoneMoment({
@@ -171,12 +313,19 @@ export function MilestoneHallPanel() {
         category,
         happenedDate: happenedDate || getLocalDateString(),
         continentName: continentName || undefined,
-        photoDataUrl,
+        photoDataUrl: normalizedPhotos[0],
+        photoDataUrls: normalizedPhotos,
       });
     }
     setFormOpen(false);
     setEditingId(null);
   };
+
+  const lightboxPhotos = lightboxState ? getMomentPhotos(lightboxState.moment) : [];
+  const currentLightboxPhoto =
+    lightboxState && lightboxPhotos.length > 0
+      ? lightboxPhotos[Math.min(lightboxState.index, lightboxPhotos.length - 1)]
+      : null;
 
   return (
     <>
@@ -189,7 +338,7 @@ export function MilestoneHallPanel() {
               <span>已铭刻 {moments.length} 段闪耀时刻</span>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-[#CBD5E1]/80">
-              把每一次攻克难题、坚持到底、灵感迸发或令你心头一热的瞬间留在这里——疲惫时回来重温，你走过的每一步都算数。
+              把每一次攻克难题、坚持到底、灵感迸发或令你心头一热的瞬间留在这里——支持最多 9 张配图朋友圈排版珍藏。
             </p>
           </div>
           <button
@@ -331,40 +480,90 @@ export function MilestoneHallPanel() {
               </label>
             </div>
 
-            {/* 可选配图上传 */}
-            <div className="flex flex-wrap items-center gap-2.5">
+            {/* 多图上传九宫格预览（支持一次多选、追加、调序与单张删除，最多 9 张） */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
+                <span>
+                  纪念照片（支持多选，共 {photoDataUrls.length}/{MAX_MOMENT_PHOTOS} 张，按微信朋友圈排版）
+                </span>
+                {photoDataUrls.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPhotoDataUrls([])}
+                    className="text-[10.5px] text-rose-300 hover:underline"
+                  >
+                    清空全部图片
+                  </button>
+                )}
+              </div>
+
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
+                multiple
                 onChange={handlePhotoChange}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#F4EFE6]/16 bg-[#F4EFE6]/6 px-3 py-1.5 text-[11px] font-medium text-[#E2E8F0] hover:bg-[#F4EFE6]/14"
-              >
-                <ImagePlus className="h-3.5 w-3.5 text-[#38BDF8]" />
-                {photoDataUrl ? '更换纪念照片' : '附加纪念照片（可选）'}
-              </button>
-              {photoDataUrl && (
-                <div className="flex items-center gap-2">
-                  <img
-                    src={photoDataUrl}
-                    alt="预览"
-                    className="h-10 w-14 rounded-lg border border-[#F4EFE6]/20 bg-[#050812] object-contain"
-                  />
+
+              <div className="grid max-w-[340px] grid-cols-3 gap-2">
+                {photoDataUrls.map((src, idx) => (
+                  <div
+                    key={`${idx}-${src.slice(-16)}`}
+                    className="group relative aspect-square overflow-hidden rounded-xl border border-[#F4EFE6]/18 bg-[#060A14]"
+                  >
+                    <img
+                      src={src}
+                      alt={`已选照片 ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removePhotoAt(idx)}
+                      aria-label={`移除第 ${idx + 1} 张照片`}
+                      className="absolute right-1 top-1 rounded-full bg-black/75 p-1 text-white transition hover:bg-rose-500"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                    {photoDataUrls.length > 1 && (
+                      <div className="absolute inset-x-1 bottom-1 flex items-center justify-between opacity-85">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => movePhoto(idx, -1)}
+                          aria-label="前移图片"
+                          className="rounded-md bg-black/70 p-0.5 text-white disabled:opacity-25"
+                        >
+                          <ChevronLeft className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === photoDataUrls.length - 1}
+                          onClick={() => movePhoto(idx, 1)}
+                          aria-label="后移图片"
+                          className="rounded-md bg-black/70 p-0.5 text-white disabled:opacity-25"
+                        >
+                          <ChevronRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {photoDataUrls.length < MAX_MOMENT_PHOTOS && (
                   <button
                     type="button"
-                    onClick={() => setPhotoDataUrl(undefined)}
-                    className="text-[10.5px] text-rose-300 hover:underline"
+                    disabled={photoBusy}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[#38BDF8]/40 bg-[#080F1E] text-[10.5px] font-medium text-[#BAE6FD] transition hover:border-[#38BDF8] hover:bg-[#0D1A33] disabled:opacity-50"
                   >
-                    移除照片
+                    <ImagePlus className="h-5 w-5 text-[#38BDF8]" />
+                    <span>{photoBusy ? '处理中...' : '添加照片'}</span>
                   </button>
-                </div>
-              )}
-              {photoError && <span className="text-[10.5px] text-rose-300">{photoError}</span>}
+                )}
+              </div>
+
+              {photoError && <div className="text-[10.5px] text-rose-300">{photoError}</div>}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
@@ -380,7 +579,7 @@ export function MilestoneHallPanel() {
               </button>
               <button
                 type="submit"
-                disabled={!title.trim()}
+                disabled={!title.trim() || photoBusy}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#F59E0B] px-4 py-1.5 text-xs font-bold text-[#070B16] transition hover:bg-[#FBBF24] disabled:opacity-45"
               >
                 <Check className="h-3.5 w-3.5" />
@@ -446,6 +645,7 @@ export function MilestoneHallPanel() {
           <div className="space-y-3">
             {sortedMoments.map((m) => {
               const meta = MILESTONE_CATEGORY_META[m.category];
+              const photos = getMomentPhotos(m);
               return (
                 <article
                   key={m.id}
@@ -529,24 +729,14 @@ export function MilestoneHallPanel() {
                     </p>
                   )}
 
-                  {m.photoDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setLightboxMoment(m)}
-                      className="group relative mt-3 flex w-full items-center justify-center overflow-hidden rounded-xl border border-[#F4EFE6]/14 bg-[#060A14] p-2 transition hover:border-[#F59E0B]/45"
-                    >
-                      <img
-                        src={m.photoDataUrl}
-                        alt={m.title}
-                        className="max-h-56 w-full rounded-lg object-contain"
-                      />
-                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[10px] text-white opacity-85 backdrop-blur-sm group-hover:opacity-100">
-                        <Camera className="h-3 w-3 text-[#38BDF8]" />
-                        <ZoomIn className="h-3 w-3" />
-                        点击放大
-                      </span>
-                    </button>
-                  )}
+                  <WeChatMomentsPhotoGrid
+                    photos={photos}
+                    title={m.title}
+                    onSelectPhoto={(idx) => {
+                      setLightboxZoomed(false);
+                      setLightboxState({ moment: m, index: idx });
+                    }}
+                  />
                 </article>
               );
             })}
@@ -554,35 +744,170 @@ export function MilestoneHallPanel() {
         )}
       </div>
 
-      {lightboxMoment?.photoDataUrl && (
+      {/* 全屏大图查看器（支持左右切换、键盘导航、移动端左右滑动与 1x/1.8x 点击放大） */}
+      {lightboxState && currentLightboxPhoto && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex flex-col items-center justify-center bg-black/90 p-4 backdrop-blur-md"
-          onClick={() => setLightboxMoment(null)}
+          className="pointer-events-auto fixed inset-0 z-[95] flex flex-col items-center justify-center bg-black/94 p-3 backdrop-blur-md sm:p-5"
+          onClick={() => {
+            setLightboxState(null);
+            setLightboxZoomed(false);
+          }}
+          onTouchStart={(e) => {
+            touchStartXRef.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (touchStartXRef.current === null || lightboxPhotos.length <= 1) return;
+            const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+            const dx = endX - touchStartXRef.current;
+            touchStartXRef.current = null;
+            if (Math.abs(dx) > 45) {
+              setLightboxZoomed(false);
+              setLightboxState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      index:
+                        dx > 0
+                          ? (prev.index - 1 + lightboxPhotos.length) % lightboxPhotos.length
+                          : (prev.index + 1) % lightboxPhotos.length,
+                    }
+                  : null,
+              );
+            }
+          }}
           role="dialog"
           aria-modal="true"
         >
-          <button
-            type="button"
-            onClick={() => setLightboxMoment(null)}
-            className="absolute right-4 top-4 rounded-full border border-white/20 bg-black/60 p-2 text-white hover:bg-white/20"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          {/* 顶栏：序号 + 缩放切换 + 关闭 */}
           <div
-            className="flex max-h-[90vh] max-w-[94vw] flex-col items-center gap-3"
+            className="absolute inset-x-4 top-4 z-10 flex items-center justify-between gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="rounded-full border border-white/15 bg-black/65 px-3 py-1 font-mono text-xs text-white/90">
+              {lightboxState.index + 1} / {lightboxPhotos.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLightboxZoomed((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-black/65 px-3 py-1.5 text-xs text-white transition hover:bg-white/20"
+              >
+                {lightboxZoomed ? (
+                  <>
+                    <ZoomOut className="h-3.5 w-3.5" />
+                    <span>还原</span>
+                  </>
+                ) : (
+                  <>
+                    <ZoomIn className="h-3.5 w-3.5" />
+                    <span>放大</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxState(null);
+                  setLightboxZoomed(false);
+                }}
+                aria-label="关闭大图查看"
+                className="rounded-full border border-white/20 bg-black/65 p-2 text-white transition hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* 左右切换箭头 */}
+          {lightboxPhotos.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxZoomed(false);
+                  setLightboxState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          index: (prev.index - 1 + lightboxPhotos.length) % lightboxPhotos.length,
+                        }
+                      : null,
+                  );
+                }}
+                aria-label="上一张"
+                className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/20 bg-black/65 p-2.5 text-white transition hover:bg-white/20 sm:left-5"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxZoomed(false);
+                  setLightboxState((prev) =>
+                    prev
+                      ? { ...prev, index: (prev.index + 1) % lightboxPhotos.length }
+                      : null,
+                  );
+                }}
+                aria-label="下一张"
+                className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full border border-white/20 bg-black/65 p-2.5 text-white transition hover:bg-white/20 sm:right-5"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            </>
+          )}
+
+          {/* 主图容器 */}
+          <div
+            className="flex max-h-[82vh] max-w-[94vw] flex-col items-center gap-3 overflow-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <img
-              src={lightboxMoment.photoDataUrl}
-              alt={lightboxMoment.title}
-              className="max-h-[78vh] max-w-[92vw] rounded-2xl border border-white/15 object-contain"
+              src={currentLightboxPhoto}
+              alt={lightboxState.moment.title}
+              onClick={() => setLightboxZoomed((v) => !v)}
+              className={`cursor-zoom-in rounded-2xl border border-white/15 object-contain transition-transform duration-200 ${
+                lightboxZoomed
+                  ? 'max-h-none max-w-none scale-100 cursor-zoom-out sm:w-[88vw]'
+                  : 'max-h-[72vh] max-w-[90vw]'
+              }`}
+              style={lightboxZoomed ? { width: 'min(1400px, 165vw)' } : undefined}
             />
-            <div className="max-w-xl rounded-2xl border border-white/12 bg-[#0B1120]/90 px-4 py-2.5 text-center">
-              <div className="text-sm font-bold text-[#FEF3C7]">{lightboxMoment.title}</div>
-              <div className="mt-0.5 text-[10.5px] text-[#94A3B8]">
-                {lightboxMoment.happenedDate}
-              </div>
+          </div>
+
+          {/* 底部标题 + 多图小点 */}
+          <div
+            className="mt-3 flex max-w-xl flex-col items-center gap-2 rounded-2xl border border-white/12 bg-[#0B1120]/90 px-4 py-2 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-xs font-bold text-[#FEF3C7] sm:text-sm">
+              {lightboxState.moment.title}
             </div>
+            <div className="text-[10.5px] text-[#94A3B8]">
+              {lightboxState.moment.happenedDate}
+            </div>
+            {lightboxPhotos.length > 1 && (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                {lightboxPhotos.map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setLightboxZoomed(false);
+                      setLightboxState((prev) => (prev ? { ...prev, index: idx } : null));
+                    }}
+                    aria-label={`切换到第 ${idx + 1} 张`}
+                    className={`h-1.5 rounded-full transition-all ${
+                      idx === lightboxState.index
+                        ? 'w-5 bg-[#F59E0B]'
+                        : 'w-1.5 bg-white/35 hover:bg-white/65'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

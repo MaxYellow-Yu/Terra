@@ -33,10 +33,15 @@ object TerraReminderManager {
     private const val PREFS_NAME = "terra_smart_reminders_v1"
     private const val KEY_REMINDERS_JSON = "reminders_json"
     private const val KEY_FIRED_KEYS = "fired_keys_v1"
+    private const val KEY_TAVERN_EMPTY_AT_MS = "tavern_empty_at_ms"
+    private const val KEY_TAVERN_EMPTY_TITLE = "tavern_empty_title"
+    private const val KEY_TAVERN_EMPTY_BODY = "tavern_empty_body"
 
     const val CHANNEL_ID = "terra_smart_reminders_channel"
     const val ACTION_FIRE_REMINDER = "com.terra.pioneer.focusguard.FIRE_SMART_REMINDER"
+    const val ACTION_FIRE_TAVERN_EMPTY = "com.terra.pioneer.focusguard.FIRE_TAVERN_EMPTY"
     private const val ALARM_REQUEST_CODE = 20269
+    private const val TAVERN_ALARM_REQUEST_CODE = 20270
     private const val BASE_NOTIFICATION_ID = 31000
     private const val DUE_WINDOW_PAST_MS = 12 * 60 * 1000L
     private const val DUE_WINDOW_FUTURE_MS = 20 * 1000L
@@ -113,6 +118,145 @@ object TerraReminderManager {
 
     fun rescheduleAll(context: Context) {
         fireDueRemindersIfAny(context.applicationContext)
+        fireTavernEmptyAlarmIfDue(context.applicationContext)
+    }
+
+    /** 立即推送一条高优系统通知（如暖灯小馆食物刚被耗尽） */
+    fun postInstantNotification(
+        context: Context,
+        title: String,
+        body: String,
+        dedupeKey: String,
+    ): Boolean {
+        val appCtx = context.applicationContext
+        val slot = TriggerSlot(
+            reminderId = dedupeKey,
+            triggerKey = dedupeKey,
+            triggerAtMs = System.currentTimeMillis(),
+            notifTitle = title.ifBlank { "🍽️ 暖灯小馆存粮已耗尽" },
+            notifBody = body.ifBlank { "餐台食物已被居民吃光啦，快回主城补充美食吧！" },
+        )
+        return postReminderNotification(appCtx, slot)
+    }
+
+    /**
+     * 预测并预约「暖灯小馆食物耗尽」系统闹钟通知：
+     * - triggerAtMs <= 0：取消预约（例如已补货无耗尽风险或尚未建成小馆）；
+     * - triggerAtMs > now：持久化并注册 AlarmManager，即便彻底关闭 Terra 也能在餐台见底瞬间准时推送通知！
+     */
+    fun syncTavernEmptyAlert(
+        context: Context,
+        triggerAtMs: Long,
+        title: String,
+        body: String,
+    ) {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            val p = prefs(appCtx)
+            if (triggerAtMs <= 0L) {
+                p.edit()
+                    .remove(KEY_TAVERN_EMPTY_AT_MS)
+                    .remove(KEY_TAVERN_EMPTY_TITLE)
+                    .remove(KEY_TAVERN_EMPTY_BODY)
+                    .apply()
+                cancelTavernEmptyAlarm(appCtx)
+                return
+            }
+            p.edit()
+                .putLong(KEY_TAVERN_EMPTY_AT_MS, triggerAtMs)
+                .putString(KEY_TAVERN_EMPTY_TITLE, title)
+                .putString(KEY_TAVERN_EMPTY_BODY, body)
+                .apply()
+            val nowMs = System.currentTimeMillis()
+            if (triggerAtMs <= nowMs + 5_000L) {
+                postInstantNotification(
+                    appCtx,
+                    title,
+                    body,
+                    "tavern_empty:$triggerAtMs",
+                )
+                p.edit().remove(KEY_TAVERN_EMPTY_AT_MS).apply()
+                cancelTavernEmptyAlarm(appCtx)
+            } else {
+                scheduleTavernEmptyAlarm(appCtx, triggerAtMs)
+            }
+        }
+    }
+
+    fun fireTavernEmptyAlarmIfDue(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            val p = prefs(appCtx)
+            val triggerAtMs = p.getLong(KEY_TAVERN_EMPTY_AT_MS, 0L)
+            if (triggerAtMs <= 0L) return
+            val title = p.getString(KEY_TAVERN_EMPTY_TITLE, "🍽️ 暖灯小馆存粮已耗尽").orEmpty()
+            val body = p.getString(
+                KEY_TAVERN_EMPTY_BODY,
+                "餐台上的美食已被居民吃光啦！长时间吃不到食物会降低幸福度，快回主城做饭补货吧。",
+            ).orEmpty()
+            val nowMs = System.currentTimeMillis()
+            if (triggerAtMs <= nowMs + 30_000L) {
+                postInstantNotification(
+                    appCtx,
+                    title,
+                    body,
+                    "tavern_empty:$triggerAtMs",
+                )
+                p.edit().remove(KEY_TAVERN_EMPTY_AT_MS).apply()
+                cancelTavernEmptyAlarm(appCtx)
+            } else {
+                scheduleTavernEmptyAlarm(appCtx, triggerAtMs)
+            }
+        }
+    }
+
+    private fun buildTavernAlarmPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, TerraReminderReceiver::class.java).apply {
+            action = ACTION_FIRE_TAVERN_EMPTY
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        return PendingIntent.getBroadcast(context, TAVERN_ALARM_REQUEST_CODE, intent, flags)
+    }
+
+    private fun scheduleTavernEmptyAlarm(context: Context, triggerAtMs: Long) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pi = buildTavernAlarmPendingIntent(context)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val showIntent = Intent(context, MainActivity::class.java)
+                val showPi = PendingIntent.getActivity(
+                    context,
+                    TAVERN_ALARM_REQUEST_CODE + 1,
+                    showIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showPi), pi)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            } else {
+                am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+            Log.i(TAG, "Scheduled tavern-empty alarm at $triggerAtMs (in ${(triggerAtMs - System.currentTimeMillis()) / 1000}s)")
+        } catch (t: Throwable) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                }
+            } catch (t2: Throwable) {
+                Log.w(TAG, "Failed to schedule tavern-empty alarm: ${t2.message}")
+            }
+        }
+    }
+
+    private fun cancelTavernEmptyAlarm(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        try {
+            am.cancel(buildTavernAlarmPendingIntent(context))
+        } catch (_: Throwable) {
+        }
     }
 
     /** 检查并发送当前已到期的提醒（带去重防重复触发），同时为最近一条未来提醒注册系统 AlarmManager */

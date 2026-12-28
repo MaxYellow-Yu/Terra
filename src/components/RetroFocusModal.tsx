@@ -219,9 +219,17 @@ export function RetroFocusModal({
           >
             <CheckCircle2 className="h-4 w-4" />
             <span>
-              {attributions.length > 0
-                ? `补录 ${safeMins}m 并归档 ${attributions.length} 项`
-                : `补录 ${safeMins}m 并领奖`}
+              {(() => {
+                if (attributions.length === 0) return `补录 ${safeMins}m 并领奖`;
+                const doneCnt = attributions.filter((a) => a.markCompleted === true).length;
+                if (doneCnt === 0) {
+                  return `补录 ${safeMins}m · 仅记录 ${attributions.length} 项专注`;
+                }
+                if (doneCnt === attributions.length) {
+                  return `补录 ${safeMins}m · 记录并完成 ${doneCnt} 项`;
+                }
+                return `补录 ${safeMins}m · 记录 ${attributions.length} 项（${doneCnt} 项完成）`;
+              })()}
             </span>
           </button>
         </div>

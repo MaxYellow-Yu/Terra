@@ -10,12 +10,14 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  clearDesktopTavernEmptyAlert,
   getMiniFocusSnapshotFromNative,
   hideMiniCapsuleWindow,
   resizeMiniCapsuleWindow,
   sendMiniCapsuleAction,
   type AutoCaptureSuggestion,
   type MiniFocusStatePayload,
+  type TavernAlertPayload,
 } from '@/native/desktopCompanionBridge';
 
 function formatClock(seconds: number): string {
@@ -56,6 +58,7 @@ export function MiniFocusCapsule() {
     isBlindMode: false,
   });
   const [suggestion, setSuggestion] = useState<AutoCaptureSuggestion | null>(null);
+  const [tavernAlert, setTavernAlert] = useState<TavernAlertPayload | null>(null);
   const [nowTick, setNowTick] = useState(0);
   const [claimedToast, setClaimedToast] = useState<string | null>(null);
 
@@ -65,6 +68,7 @@ export function MiniFocusCapsule() {
       if (!active || !snap) return;
       setFocusState(snap.focusState);
       setSuggestion(snap.latestSuggestion);
+      setTavernAlert(snap.tavernAlert);
     });
 
     const unlistenPromises = [
@@ -75,6 +79,10 @@ export function MiniFocusCapsule() {
       listen<AutoCaptureSuggestion | null>('terra://mini-capture-update', (ev) => {
         if (!active) return;
         setSuggestion(ev.payload ?? null);
+      }),
+      listen<TavernAlertPayload | null>('terra://mini-tavern-alert', (ev) => {
+        if (!active) return;
+        setTavernAlert(ev.payload ?? null);
       }),
     ];
 
@@ -93,16 +101,17 @@ export function MiniFocusCapsule() {
   }, [focusState.active]);
 
   // 按当前展示形态自动微调胶囊尺寸
-  const showCaptureCard = !focusState.active && Boolean(suggestion) && !claimedToast;
+  const showTavernCard = !focusState.active && Boolean(tavernAlert) && !claimedToast;
+  const showCaptureCard = !focusState.active && !showTavernCard && Boolean(suggestion) && !claimedToast;
   useEffect(() => {
-    if (showCaptureCard) {
+    if (showTavernCard || showCaptureCard) {
       void resizeMiniCapsuleWindow(348, 126);
     } else if (focusState.active) {
       void resizeMiniCapsuleWindow(296, 56);
     } else {
       void resizeMiniCapsuleWindow(284, 56);
     }
-  }, [showCaptureCard, focusState.active, claimedToast]);
+  }, [showTavernCard, showCaptureCard, focusState.active, claimedToast]);
 
   const handleStartDrag = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement | null;
@@ -124,6 +133,64 @@ export function MiniFocusCapsule() {
         <div className="flex items-center gap-2 font-medium">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           <span className="truncate">{claimedToast}</span>
+        </div>
+      </div>
+    );
+  }
+
+  // 1.5 暖灯小馆食物耗尽桌面角落提醒态
+  if (showTavernCard && tavernAlert) {
+    return (
+      <div
+        onMouseDown={handleStartDrag}
+        className="flex h-screen w-screen cursor-grab flex-col justify-between rounded-2xl border border-rose-400/55 bg-gradient-to-br from-[#24131B] to-[#0B0F1A] px-3.5 py-2.5 text-[#F4EFE6] select-none"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate text-[11.5px] font-bold text-rose-200">
+              {tavernAlert.title}
+            </div>
+            <div className="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-[#CBD5E1]/85">
+              {tavernAlert.body}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setTavernAlert(null);
+              void clearDesktopTavernEmptyAlert();
+              void hideMiniCapsuleWindow();
+            }}
+            aria-label="关闭提醒"
+            className="rounded-lg p-1 text-[#94A3B8] transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setTavernAlert(null);
+              void clearDesktopTavernEmptyAlert();
+              void sendMiniCapsuleAction({ action: 'open_main' });
+            }}
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-2.5 py-1.5 text-[11px] font-bold text-[#1A120B] transition hover:brightness-110"
+          >
+            <span>打开主城去补货</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTavernAlert(null);
+              void clearDesktopTavernEmptyAlert();
+              void hideMiniCapsuleWindow();
+            }}
+            className="rounded-xl border border-white/14 px-2.5 py-1.5 text-[10.5px] text-[#CBD5E1] transition hover:bg-white/10"
+          >
+            知道了
+          </button>
         </div>
       </div>
     );

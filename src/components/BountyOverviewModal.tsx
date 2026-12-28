@@ -874,6 +874,12 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                                       {continent.name}
                                     </span>
                                   )}
+                                  {node.totalFocusSeconds >= 60 && (
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
+                                      <Clock className="h-2.5 w-2.5 text-[#38BDF8]" />
+                                      已专注 {Math.round(node.totalFocusSeconds / 60)}m
+                                    </span>
+                                  )}
                                 </div>
 
                                 <h3
@@ -1044,6 +1050,15 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                                 >
                                   {diffMeta.label} · {entry.offsetLabel}
                                 </span>
+                                {(bounty.totalFocusSeconds ?? 0) >= 60 && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]"
+                                    title={`已在此任务上累计专注 ${Math.round((bounty.totalFocusSeconds ?? 0) / 60)} 分钟（${bounty.focusSessionsCount ?? 1} 次）`}
+                                  >
+                                    <Clock className="h-2.5 w-2.5 text-[#38BDF8]" />
+                                    已专注 {Math.round((bounty.totalFocusSeconds ?? 0) / 60)}m
+                                  </span>
+                                )}
                                 {continent && (
                                   <span className="inline-flex items-center gap-1 text-[10.5px] text-[#94A3B8]">
                                     <Compass className="h-3 w-3 text-[#38BDF8]" />

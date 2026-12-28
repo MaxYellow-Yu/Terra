@@ -106,7 +106,8 @@ export function FocusAttributionPicker({
     if (selectedMap.has(key)) {
       onChange(selected.filter((item) => getAttributionKey(item) !== key));
     } else {
-      onChange([...selected, { ...target, markCompleted: true }]);
+      // 默认仅记录在该任务上专注过（markCompleted: false），绝不选中即自动完成/点亮；用户可按需单独勾选完成
+      onChange([...selected, { ...target, markCompleted: false }]);
     }
   };
 
@@ -114,7 +115,7 @@ export function FocusAttributionPicker({
     onChange(
       selected.map((item) =>
         getAttributionKey(item) === key
-          ? { ...item, markCompleted: item.markCompleted === false ? true : false }
+          ? { ...item, markCompleted: item.markCompleted === true ? false : true }
           : item,
       ),
     );
@@ -147,7 +148,7 @@ export function FocusAttributionPicker({
     for (const b of activeBounties) {
       if (b.scheduledDates?.includes(todayYmd)) {
         list.push({
-          target: { kind: 'bounty', bountyId: b.id, markCompleted: true },
+          target: { kind: 'bounty', bountyId: b.id, markCompleted: false },
           title: b.title,
           subtitle: b.continentId ? (continentNameById.get(b.continentId) ?? '赏金任务') : '今日赏金',
           badge: '赏金',
@@ -157,7 +158,7 @@ export function FocusAttributionPicker({
     for (const n of availableNodes) {
       if (n.status !== 'lit' && n.scheduledDates?.includes(todayYmd)) {
         list.push({
-          target: { kind: 'node', nodeId: n.id, markCompleted: true },
+          target: { kind: 'node', nodeId: n.id, markCompleted: false },
           title: n.title,
           subtitle: continentNameById.get(n.continentId) ?? '今日排期',
           badge: n.nodeType === 'wonder' ? '奇观' : n.nodeType === 'city' ? '城邦' : '灯塔',
@@ -167,7 +168,7 @@ export function FocusAttributionPicker({
     for (const h of mentalHabits) {
       if (h.lastCompletedDate !== todayYmd) {
         list.push({
-          target: { kind: 'habit', habitId: h.id, markCompleted: true },
+          target: { kind: 'habit', habitId: h.id, markCompleted: false },
           title: h.name,
           subtitle: '今日待完成脑力习惯',
           badge: '习惯',
@@ -190,20 +191,20 @@ export function FocusAttributionPicker({
       // 有搜索词时跨全部分类即时检索
       raw = [
         ...activeBounties.map((b) => ({
-          target: { kind: 'bounty' as const, bountyId: b.id, markCompleted: true },
+          target: { kind: 'bounty' as const, bountyId: b.id, markCompleted: false },
           title: b.title,
           subtitle: b.continentId ? (continentNameById.get(b.continentId) ?? '赏金') : '悬赏任务',
           badge: '赏金',
         })),
         ...availableNodes.map((n) => ({
-          target: { kind: 'node' as const, nodeId: n.id, markCompleted: true },
+          target: { kind: 'node' as const, nodeId: n.id, markCompleted: false },
           title: n.title,
           subtitle: `${continentNameById.get(n.continentId) ?? '未知大陆'}${n.status === 'lit' ? ' · 已点亮' : ''}`,
           badge: n.nodeType === 'wonder' ? '奇观' : n.nodeType === 'city' ? '城邦' : '灯塔',
           dim: n.status === 'lit',
         })),
         ...mentalHabits.map((h) => ({
-          target: { kind: 'habit' as const, habitId: h.id, markCompleted: true },
+          target: { kind: 'habit' as const, habitId: h.id, markCompleted: false },
           title: h.name,
           subtitle: h.lastCompletedDate === todayYmd ? '今日已完成' : '脑力习惯',
           badge: '习惯',
@@ -218,14 +219,14 @@ export function FocusAttributionPicker({
       raw = todayItems;
     } else if (tab === 'bounties') {
       raw = activeBounties.map((b) => ({
-        target: { kind: 'bounty' as const, bountyId: b.id, markCompleted: true },
+        target: { kind: 'bounty' as const, bountyId: b.id, markCompleted: false },
         title: b.title,
         subtitle: b.continentId ? (continentNameById.get(b.continentId) ?? '赏金') : '悬赏任务',
         badge: '赏金',
       }));
     } else if (tab === 'nodes') {
       raw = availableNodes.slice(0, 60).map((n) => ({
-        target: { kind: 'node' as const, nodeId: n.id, markCompleted: true },
+        target: { kind: 'node' as const, nodeId: n.id, markCompleted: false },
         title: n.title,
         subtitle: `${continentNameById.get(n.continentId) ?? '未知大陆'}${n.status === 'lit' ? ' · 已点亮' : ''}`,
         badge: n.nodeType === 'wonder' ? '奇观' : n.nodeType === 'city' ? '城邦' : '灯塔',
@@ -233,7 +234,7 @@ export function FocusAttributionPicker({
       }));
     } else {
       raw = mentalHabits.map((h) => ({
-        target: { kind: 'habit' as const, habitId: h.id, markCompleted: true },
+        target: { kind: 'habit' as const, habitId: h.id, markCompleted: false },
         title: h.name,
         subtitle: h.lastCompletedDate === todayYmd ? '今日已完成 · 仍可累积航程' : '脑力习惯 · 勾选令帆船启航',
         badge: '习惯',
@@ -257,7 +258,7 @@ export function FocusAttributionPicker({
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#E0F2FE]">
           <Sparkles className="h-3.5 w-3.5 text-[#38BDF8]" />
-          <span>归档至任务 / 城邦 / 习惯（可多选，不选则自由领奖）</span>
+          <span>关联任务 / 城邦 / 习惯（默认仅记专注，按需勾选完成/点亮）</span>
         </span>
         {selected.length > 0 && (
           <button
@@ -270,49 +271,58 @@ export function FocusAttributionPicker({
         )}
       </div>
 
-      {/* 已勾选归属胶囊列表（每项可单独切换“完成/点亮”或“仅记进度”） */}
+      {/* 已勾选归属胶囊列表（默认「仅记专注」，点击右侧胶囊可单独切换为「同时点亮/完成」） */}
       {selected.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          {selected.map((item) => {
-            const key = getAttributionKey(item);
-            const info = resolveLabel(item);
-            const markDone = item.markCompleted !== false;
-            return (
-              <div
-                key={key}
-                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/14 py-0.5 pl-2 pr-1 text-[10.5px] text-[#E0F2FE]"
-              >
-                <span className="shrink-0 rounded bg-[#070B16]/70 px-1 py-0.2 text-[9.5px] text-[#7DD3FC]">
-                  {info.badge}
-                </span>
-                <span className="max-w-[140px] truncate font-medium">{info.title}</span>
-                <button
-                  type="button"
-                  onClick={() => toggleMarkCompleted(key)}
-                  title="点击切换：标记完成/点亮 或 仅归档进度"
-                  className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold transition ${
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap gap-1.5">
+            {selected.map((item) => {
+              const key = getAttributionKey(item);
+              const info = resolveLabel(item);
+              const markDone = item.markCompleted === true;
+              return (
+                <div
+                  key={key}
+                  className={`inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[10.5px] text-[#E0F2FE] ${
                     markDone
-                      ? 'bg-emerald-500/28 text-emerald-200 hover:bg-emerald-500/40'
-                      : 'bg-amber-500/22 text-amber-200 hover:bg-amber-500/35'
+                      ? 'border-emerald-400/50 bg-emerald-500/14'
+                      : 'border-[#38BDF8]/40 bg-[#38BDF8]/12'
                   }`}
                 >
-                  {markDone ? (item.kind === 'node' ? '点亮' : '完成') : '仅记进度'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleItem(item)}
-                  aria-label="移除该归属"
-                  className="rounded-full p-0.5 text-[#94A3B8] hover:bg-white/10 hover:text-white"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
+                  <span className="shrink-0 rounded bg-[#070B16]/70 px-1 py-0.2 text-[9.5px] text-[#7DD3FC]">
+                    {info.badge}
+                  </span>
+                  <span className="max-w-[130px] truncate font-medium">{info.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleMarkCompleted(key)}
+                    title="点击切换：仅记录专注（不点亮/不完成） ⇄ 同时点亮/完成"
+                    className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold transition ${
+                      markDone
+                        ? 'bg-emerald-500/32 text-emerald-100 ring-1 ring-emerald-400/50 hover:bg-emerald-500/45'
+                        : 'bg-[#070B16]/75 text-[#BAE6FD] ring-1 ring-[#38BDF8]/35 hover:bg-[#38BDF8]/25'
+                    }`}
+                  >
+                    {markDone ? (item.kind === 'node' ? '✓ 同时点亮' : '✓ 同时完成') : '⏱ 仅记专注'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleItem(item)}
+                    aria-label="移除该归属"
+                    className="rounded-full p-0.5 text-[#94A3B8] hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="text-[10px] text-[#94A3B8]">
+            提示：选中默认仅把专注时长记在任务上，不会自动点亮或完成；若已做完请点胶囊右侧「⏱ 仅记专注」切换为「✓ 同时完成/点亮」。
+          </div>
         </div>
       ) : (
         <div className="rounded-xl border border-dashed border-[#38BDF8]/25 bg-[#38BDF8]/[0.05] px-2.5 py-1.5 text-[10.5px] text-[#BAE6FD]/85">
-          当前未选归属：可直接按「自由探索」领取全部专注收获，也可以在下方顺手勾选中途做过的多个任务。
+          当前未选归属：可直接按「自由探索」领取全部专注收获，也可以勾选本次专注过的多个任务（默认只记专注不自动完成）。
         </div>
       )}
 

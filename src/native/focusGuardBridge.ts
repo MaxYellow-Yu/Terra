@@ -121,6 +121,8 @@ interface TerraAndroidGuardNative {
   syncWebViewAuthTokens?(accessToken: string, refreshToken: string): string;
   getInstalledApps?(): string;
   syncSmartReminders?(remindersJson: string): string;
+  postSystemNotification?(title: string, body: string, dedupeKey: string): string;
+  syncTavernEmptyAlert?(triggerAtMs: number, title: string, body: string): string;
   sendTestReminderNotification?(): string;
   requestNotificationPermission?(): string;
   updateFeedCurtainConfig?(configJson: string): string;
@@ -976,5 +978,37 @@ export function consumeAndroidPendingWidgetFocus(): PendingWidgetFocusLaunch | n
     };
   } catch {
     return null;
+  }
+}
+
+// ============================================================================
+// 暖灯小馆存粮耗尽通知（Android 立即通知 + 离线 AlarmManager 精准预约 / Desktop 系统通知）
+// ============================================================================
+
+export function postAndroidSystemNotification(
+  title: string,
+  body: string,
+  dedupeKey: string,
+): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.postSystemNotification) return false;
+  try {
+    return bridge.postSystemNotification(title, body, dedupeKey) === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export function syncAndroidTavernEmptyAlert(
+  triggerAtMs: number,
+  title: string,
+  body: string,
+): boolean {
+  const bridge = getAndroidNativeBridge();
+  if (!bridge?.syncTavernEmptyAlert) return false;
+  try {
+    return bridge.syncTavernEmptyAlert(Math.floor(triggerAtMs), title, body) === 'ok';
+  } catch {
+    return false;
   }
 }
