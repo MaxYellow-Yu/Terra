@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
   BatteryCharging,
+  Bell,
   BookOpen,
   Castle,
   Check,
@@ -83,6 +84,7 @@ import {
 } from '@/types/world';
 import { AiObsidianSettingsTab } from './AiObsidianSettingsTab';
 import { DesktopCompanionSettingsCard } from './DesktopCompanionSettingsCard';
+import { SmartRemindersPanel } from './SmartRemindersModal';
 
 export type UnifiedSettingsTab = SettingsModalTab;
 type MobileCourseAccordion = 'subject' | 'chapter';
@@ -133,6 +135,8 @@ export function SettingsModal({
   const continents = useWorldStore((s) => s.continents);
   const chapters = useWorldStore((s) => s.chapters);
   const customHabits = useWorldStore((s) => s.customHabits ?? EMPTY_CUSTOM_HABITS);
+  const smartReminders = useWorldStore((s) => s.smartReminders);
+  const activeReminderCount = (smartReminders ?? []).filter((r) => r.enabled).length;
   const syncState = useWorldStore((s) => s.syncState);
   const syncChannel = useWorldStore((s) => s.syncChannel);
   const syncError = useWorldStore((s) => s.syncError);
@@ -1070,8 +1074,8 @@ export function SettingsModal({
           </button>
         </header>
 
-        {/* 五大分栏切换栏 */}
-        <div className="grid grid-cols-5 gap-1 border-b border-[#F4EFE6]/10 bg-[#080D1A]/80 p-1.5 sm:gap-1.5 sm:p-2">
+        {/* 六大分栏切换栏（移动端 3×2 均衡排布，桌面端单行六栏，提醒入口统一收口于此） */}
+        <div className="grid grid-cols-3 gap-1 border-b border-[#F4EFE6]/10 bg-[#080D1A]/80 p-1.5 sm:grid-cols-6 sm:gap-1.5 sm:p-2">
           <button
             type="button"
             onClick={() => setActiveTab('courses')}
@@ -1082,9 +1086,8 @@ export function SettingsModal({
             }`}
           >
             <Compass className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
-            <span className="hidden lg:inline">科目与章节设置</span>
-            <span className="hidden sm:inline lg:hidden">科目与章节</span>
-            <span className="whitespace-nowrap sm:hidden">科目章节</span>
+            <span className="hidden lg:inline">科目与章节</span>
+            <span className="whitespace-nowrap lg:hidden">科目章节</span>
           </button>
 
           <button
@@ -1097,8 +1100,8 @@ export function SettingsModal({
             }`}
           >
             <Activity className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
-            <span className="hidden sm:inline">习惯事件设置</span>
-            <span className="whitespace-nowrap sm:hidden">习惯设置</span>
+            <span className="hidden lg:inline">习惯事件</span>
+            <span className="whitespace-nowrap lg:hidden">习惯设置</span>
           </button>
 
           <button
@@ -1117,6 +1120,24 @@ export function SettingsModal({
 
           <button
             type="button"
+            onClick={() => setActiveTab('reminders')}
+            className={`flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-2 sm:text-xs ${
+              activeTab === 'reminders'
+                ? 'bg-[#F59E0B]/22 text-[#FEF3C7] ring-1 ring-[#F59E0B]/45'
+                : 'text-[#94A3B8] hover:bg-[#F4EFE6]/6 hover:text-white'
+            }`}
+          >
+            <Bell className="hidden h-3.5 w-3.5 shrink-0 text-[#F59E0B] sm:block" />
+            <span className="whitespace-nowrap">智能提醒</span>
+            {activeReminderCount > 0 && (
+              <span className="rounded-full bg-[#F59E0B]/28 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-[#FDE68A]">
+                {activeReminderCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('auth')}
             className={`flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-2 sm:text-xs ${
               activeTab === 'auth'
@@ -1130,8 +1151,8 @@ export function SettingsModal({
               }`}
             />
             <Cloud className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
-            <span className="hidden sm:inline">账号与云同步</span>
-            <span className="whitespace-nowrap sm:hidden">云同步</span>
+            <span className="hidden lg:inline">账号与云同步</span>
+            <span className="whitespace-nowrap lg:hidden">云同步</span>
           </button>
 
           <button
@@ -1144,10 +1165,10 @@ export function SettingsModal({
             }`}
           >
             <Shield className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
-            <span className="hidden sm:inline">
+            <span className="hidden lg:inline">
               {androidPerms.platform === 'android' ? '防干扰 & 权限' : '防干扰设置'}
             </span>
-            <span className="whitespace-nowrap sm:hidden">防干扰</span>
+            <span className="whitespace-nowrap lg:hidden">防干扰</span>
           </button>
         </div>
 
@@ -1624,6 +1645,11 @@ export function SettingsModal({
         {/* ==================== 分栏 3：账号与云同步 ==================== */}
         {/* ==================== 分栏 3：AI 居民与 Obsidian 笔记配置 ==================== */}
         {activeTab === 'ai' && <AiObsidianSettingsTab />}
+
+        {/* ==================== 分栏 4：手机智能提醒中心 ==================== */}
+        {activeTab === 'reminders' && (
+          <SmartRemindersPanel onRequestClose={() => setSettingsOpen(false)} />
+        )}
 
         {activeTab === 'auth' && (() => {
           const syncBadge =

@@ -3,9 +3,10 @@ import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
   AlertTriangle,
-  Bell,
   CalendarDays,
+  ChevronDown,
   Feather,
+  LayoutGrid,
   MessageSquareHeart,
   ScrollText,
   Settings,
@@ -110,9 +111,9 @@ export function App() {
   const scheduleTaskOrder = useWorldStore((s) => s.scheduleTaskOrder);
   const smartReminders = useWorldStore((s) => s.smartReminders);
   const hasHydrated = useWorldStore((s) => s.hasHydrated);
+  const syncState = useWorldStore((s) => s.syncState);
   const dailyBriefingCache = useWorldStore((s) => s.dailyBriefingCache);
   const setSettingsOpen = useWorldStore((s) => s.setSettingsOpen);
-  const setSmartRemindersModalOpen = useWorldStore((s) => s.setSmartRemindersModalOpen);
   const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
   const startFocusSession = useWorldStore((s) => s.startFocusSession);
   const startBountyFocusSession = useWorldStore((s) => s.startBountyFocusSession);
@@ -120,7 +121,6 @@ export function App() {
   const recordRetroFocusLog = useWorldStore((s) => s.recordRetroFocusLog);
   const isInSanctum = focusPhase === 'takeoff' || focusPhase === 'cruise';
   const hasTodayBriefing = dailyBriefingCache?.dateYmd === getLocalDateString();
-  const activeReminderCount = (smartReminders ?? []).filter((r) => r.enabled).length;
 
   const [session, setSession] = useState<Session | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
@@ -134,6 +134,7 @@ export function App() {
     readonly body: string;
   } | null>(null);
   const [mobileDrawer, setMobileDrawer] = useState<'clipboard' | 'habits' | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const pendingCapturesRef = useRef<readonly AutoCaptureSuggestion[]>([]);
   pendingCapturesRef.current = pendingCaptures;
 
@@ -452,10 +453,19 @@ export function App() {
     };
   }, [session?.user.id]);
 
-  // 2.5 定时巡检习惯生命周期与全天候离线/在线居民资源消耗（水合完成、切回前台、每 20 秒均按真实墙钟时间推进）
+  // 2.5 定时巡检习惯生命周期与全天候离线/在线居民资源消耗
+  //     关键防覆写保护：已登录状态下必须等待首次云端拉取完成（synced/offline）后再运行首轮补算，彻底杜绝冷启动在旧本地快照上提前演算！
   useEffect(() => {
+    const canRunNow = () => {
+      if (!useWorldStore.getState().hasHydrated) return false;
+      if (!sessionChecked) return false;
+      if (session?.user.id && syncState !== 'synced' && syncState !== 'offline') {
+        return false;
+      }
+      return true;
+    };
     const runTick = () => {
-      if (useWorldStore.getState().hasHydrated) {
+      if (canRunNow()) {
         useWorldStore.getState().tickHabitLifecycle();
       }
     };
@@ -467,7 +477,7 @@ export function App() {
     };
     window.addEventListener('terra:android-resume', runTick);
     document.addEventListener('visibilitychange', onVisibility);
-    if (hasHydrated) {
+    if (hasHydrated && canRunNow()) {
       runTick();
     }
     return () => {
@@ -475,7 +485,7 @@ export function App() {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [hasHydrated]);
+  }, [hasHydrated, sessionChecked, session?.user.id, syncState]);
 
   // 2.6 暖灯小馆食物耗尽双端实时通知 + Android 离线精确预约（即便 App 彻底关闭，在最后一道菜被吃完时手机依然准时推送通知）
   useEffect(() => {
@@ -711,25 +721,9 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setSmartRemindersModalOpen(true)}
-            className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#F59E0B]/55 hover:bg-[#16233E]/90 hover:text-white"
-            title="打开手机智能提醒中心（手动或让 AI 自动增删改提醒事件）"
-            aria-label="打开手机智能提醒中心"
-          >
-            <Bell className="h-4 w-4 text-[#F59E0B]" />
-            <span>提醒</span>
-            {activeReminderCount > 0 && (
-              <span className="rounded-full bg-[#F59E0B]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
-                {activeReminderCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setSettingsOpen(true)}
             className="pointer-events-auto relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0F1729]/78 px-3.5 py-2.5 text-xs font-medium text-[#F4EFE6]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.52)] transition hover:border-[#38BDF8]/45 hover:bg-[#16233E]/90 hover:text-white"
-            title="打开设置（科目与章节 / 习惯设置 / 账号云同步 / 防干扰与权限）"
+            title="打开设置（科目与章节 / 习惯设置 / AI笔记 / 智能提醒 / 账号云同步 / 防干扰与权限）"
             aria-label="打开设置"
           >
             <Settings className="h-4 w-4 text-[#38BDF8]" />
@@ -805,11 +799,20 @@ export function App() {
           </button>
         </div>
 
-        {/* 移动端右侧轻量浮窗开关胶囊（默认收起抽屉，地图视野 85%+ 无遮挡） */}
-        <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col gap-2 sm:top-[56px] lg:hidden">
+        {/* 移动端右侧极简悬浮胶囊：仅常驻「盲开、日程、伴读」三项核心入口，其余工具美观折叠收纳进「更多」 */}
+        {mobileMoreOpen && (
+          <button
+            type="button"
+            aria-label="收起更多工具"
+            onClick={() => setMobileMoreOpen(false)}
+            className="pointer-events-auto fixed inset-0 z-19 bg-transparent lg:hidden"
+          />
+        )}
+        <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col items-end gap-2 sm:top-[56px] lg:hidden">
           <button
             type="button"
             onClick={() => {
+              setMobileMoreOpen(false);
               setMobileDrawer(null);
               startBlindFocusSession();
             }}
@@ -822,19 +825,7 @@ export function App() {
           <button
             type="button"
             onClick={() => {
-              setMobileDrawer(null);
-              setRetroInitialDraft(null);
-              setRetroModalOpen(true);
-            }}
-            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/45 bg-[#1B1710]/90 px-3 py-2 text-[11px] font-semibold text-[#FDE68A] backdrop-blur-xl shadow-lg transition active:scale-95"
-          >
-            <Feather className="h-3.5 w-3.5 text-[#F59E0B]" />
-            <span>补录</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
+              setMobileMoreOpen(false);
               setMobileDrawer(null);
               setBountyOverviewOpen(true);
             }}
@@ -870,6 +861,7 @@ export function App() {
           <button
             type="button"
             onClick={() => {
+              setMobileMoreOpen(false);
               setMobileDrawer(null);
               openResidentDialogue();
             }}
@@ -882,58 +874,98 @@ export function App() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMobileDrawer(null);
-              setSmartRemindersModalOpen(true);
-            }}
-            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F4EFE6]/18 bg-[#0F1729]/84 px-3 py-2 text-[11px] font-semibold text-[#F4EFE6]/90 backdrop-blur-xl shadow-lg transition active:scale-95"
-          >
-            <Bell className="h-3.5 w-3.5 text-[#F59E0B]" />
-            <span>提醒</span>
-            {activeReminderCount > 0 && (
-              <span className="rounded-full bg-[#F59E0B]/28 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-[#FDE68A]">
-                {activeReminderCount}
-              </span>
-            )}
-          </button>
+          {/* 折叠收纳按钮：收起「补录 / 习惯 / 记录板」，带状态微光点提示 */}
+          <div className="relative flex flex-col items-end">
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen((v) => !v)}
+              aria-expanded={mobileMoreOpen}
+              className={`relative inline-flex items-center gap-1 rounded-2xl border px-2.5 py-1.5 text-[10.5px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+                mobileMoreOpen
+                  ? 'border-[#38BDF8]/55 bg-[#11203B]/95 text-[#E0F2FE]'
+                  : 'border-[#F4EFE6]/16 bg-[#0B1222]/80 text-[#CBD5E1]'
+              }`}
+            >
+              <LayoutGrid className="h-3 w-3 text-[#94A3B8]" />
+              <span>{mobileMoreOpen ? '收起' : '更多'}</span>
+              <ChevronDown
+                className={`h-3 w-3 text-[#94A3B8] transition-transform duration-200 ${
+                  mobileMoreOpen ? 'rotate-180' : ''
+                }`}
+              />
+              {!mobileMoreOpen && (fleetStatus === 'returned' || hasActiveSelection) && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    fleetStatus === 'returned'
+                      ? 'bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]'
+                      : 'bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]'
+                  }`}
+                />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'))
-            }
-            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
-              mobileDrawer === 'habits'
-                ? 'border-[#38BDF8]/55 bg-[#38BDF8]/25 text-white'
-                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
-            }`}
-          >
-            <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
-            <span>习惯</span>
-            {fleetStatus === 'returned' && (
-              <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
-            )}
-          </button>
+            {mobileMoreOpen && (
+              <div className="mt-1.5 flex flex-col gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0A1120]/94 p-1.5 shadow-[0_16px_44px_rgba(0,0,0,0.75)] backdrop-blur-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setMobileDrawer(null);
+                    setRetroInitialDraft(null);
+                    setRetroModalOpen(true);
+                  }}
+                  className="inline-flex items-center justify-between gap-2.5 rounded-xl border border-[#F59E0B]/30 bg-[#1B1710]/85 px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] transition active:scale-95"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Feather className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    <span>补录航程</span>
+                  </span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              setMobileDrawer((prev) => (prev === 'clipboard' ? null : 'clipboard'))
-            }
-            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
-              mobileDrawer === 'clipboard'
-                ? 'border-[#F59E0B]/60 bg-[#F59E0B]/25 text-[#FEF3C7]'
-                : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
-            }`}
-          >
-            <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
-            <span>记录板</span>
-            {hasActiveSelection && (
-              <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'));
+                  }}
+                  className={`inline-flex items-center justify-between gap-2.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition active:scale-95 ${
+                    mobileDrawer === 'habits'
+                      ? 'border-[#38BDF8]/55 bg-[#38BDF8]/25 text-white'
+                      : 'border-[#F4EFE6]/12 bg-[#10192E]/85 text-[#E2E8F0]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+                    <span>每日习惯</span>
+                  </span>
+                  {fleetStatus === 'returned' && (
+                    <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setMobileDrawer((prev) => (prev === 'clipboard' ? null : 'clipboard'));
+                  }}
+                  className={`inline-flex items-center justify-between gap-2.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition active:scale-95 ${
+                    mobileDrawer === 'clipboard'
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/25 text-[#FEF3C7]'
+                      : 'border-[#F4EFE6]/12 bg-[#10192E]/85 text-[#E2E8F0]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    <span>记录板</span>
+                  </span>
+                  {hasActiveSelection && (
+                    <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
+                  )}
+                </button>
+              </div>
             )}
-          </button>
+          </div>
         </div>
 
         {/* 移动端底部滑出抽屉（点击外部蒙层即可一键关闭） */}

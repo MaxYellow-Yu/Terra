@@ -583,7 +583,7 @@ export interface InspectedTerrainInfo {
   readonly elevation: number;
 }
 
-export type SettingsModalTab = 'courses' | 'habits' | 'ai' | 'auth' | 'guard';
+export type SettingsModalTab = 'courses' | 'habits' | 'ai' | 'reminders' | 'auth' | 'guard';
 
 export interface HomelandRtsCommand {
   readonly seq: number;
@@ -1955,7 +1955,32 @@ function pickSnapshot(state: MockWorldStoreState): WorldSnapshot {
 }
 
 let isHydratingWorldSnapshot = false;
+let passiveSystemMutationDepth = 0;
 let lastTrackedMeaningfulHash = '';
+
+/** 当前是否处于系统被动/自动状态演化（云端拉取、本地水合、后台农牧/建造/幸福度计时、居民 AI 自动接续等） */
+export function isInPassiveSystemMutation(): boolean {
+  return isHydratingWorldSnapshot || passiveSystemMutationDepth > 0;
+}
+
+/**
+ * 将后台计时、离线补算、居民 AI 自动寻路/自动收割等系统被动演化包裹其中：
+ * - 绝不推进用户操作时间戳 `worldEditedAtMs`；
+ * - 绝不触发自动上云推送，彻底杜绝旧设备刚打开或闲置时用陈旧本地状态覆盖云端新版！
+ */
+export function withPassiveSystemMutation<T>(fn: () => T): T {
+  passiveSystemMutationDepth += 1;
+  try {
+    return fn();
+  } finally {
+    passiveSystemMutationDepth = Math.max(0, passiveSystemMutationDepth - 1);
+    if (passiveSystemMutationDepth === 0 && !isHydratingWorldSnapshot) {
+      lastTrackedMeaningfulHash = computeMeaningfulWorldHash(
+        pickSnapshot(useMockWorldStore.getState()),
+      );
+    }
+  }
+}
 
 const seedSnapshot = createSeedWorldSnapshot();
 
@@ -5118,6 +5143,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       tickHabitLifecycle: (options) => {
+        withPassiveSystemMutation(() => {
         const state = get();
         if (!state.hasHydrated) {
           return;
@@ -5257,6 +5283,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             get().tickHomelandLivingEconomy(realDeltaSec, { agroBuildDeltaSec });
           }
         }
+        });
       },
 
       logPhysicalHabit: (habitName) => {
@@ -6135,6 +6162,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       setCitizenAssignedFarm: (citizenIds, farmId) => {
+        withPassiveSystemMutation(() => {
         if (citizenIds.length === 0) return;
         const state = get();
         const idSet = new Set(citizenIds);
@@ -6155,9 +6183,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (changed) {
           set({ citizens: nextCitizens });
         }
+        });
       },
 
       setCitizenAssignedBuild: (citizenIds, buildId) => {
+        withPassiveSystemMutation(() => {
         if (citizenIds.length === 0) return;
         const state = get();
         const idSet = new Set(citizenIds);
@@ -6178,6 +6208,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (changed) {
           set({ citizens: nextCitizens });
         }
+        });
       },
 
       stampWorldEditedAt: (tsMs) => {
@@ -6308,6 +6339,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       advanceBuildingConstruction: (buildingId, deltaProgress) => {
+        return withPassiveSystemMutation(() => {
         if (deltaProgress <= 0) {
           return { completed: false };
         }
@@ -6384,6 +6416,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
             : {}),
         });
         return { completed: finished };
+        });
       },
 
       fundGrandProjectNextStage: (buildingId) => {
@@ -6602,6 +6635,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       advanceFarmlandGrowth: (deltasByBuildingId) => {
+        withPassiveSystemMutation(() => {
         const entries = Object.entries(deltasByBuildingId).filter(([, d]) => d > 0);
         if (entries.length === 0) return;
         const deltaMap = new Map<string, number>(entries);
@@ -6632,9 +6666,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
         if (changed) {
           set({ buildings: nextBuildings });
         }
+        });
       },
 
       harvestFarmland: (buildingId, harvesterCitizenId) => {
+        const runHarvest = () => {
         const state = get();
         const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
         if (!target || !isFarmlandRipe(target) || !target.plantedCropId) {
@@ -6738,6 +6774,9 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           cropName,
           replanted: Boolean(replantedCropId),
         };
+        };
+        // 居民 AI 自动收割属于被动后台演化，不推进用户操作时间戳；用户手动收割则正常推进时间戳并立即上云
+        return harvesterCitizenId ? withPassiveSystemMutation(runHarvest) : runHarvest();
       },
 
       buyMarketSeed: (seedId, qty = 1) => {
@@ -7302,6 +7341,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       },
 
       tickHomelandLivingEconomy: (deltaSeconds, options) => {
+        withPassiveSystemMutation(() => {
         const state = get();
         if (!state.hasHydrated || deltaSeconds <= 0) return;
 
@@ -7823,6 +7863,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
                 : offlineWorkSummary
                   ? { lastBuildFeedback: offlineWorkSummary }
                   : {}),
+        });
         });
       },
 
@@ -10084,12 +10125,17 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
   ),
 );
 
-// 监听任意「必要业务改动」，自动推进存档时间戳 worldEditedAtMs（被动后台计时永不推进时间戳）
+// 严格仅响应「用户主动操作」推进存档时间戳 worldEditedAtMs：
+// 任何云端拉取、本地水合、后台计时、离线补算、居民自动施工/自动收割均运行在被动保护锁内，绝不推进时间戳！
 useMockWorldStore.subscribe((state) => {
-  if (!state.hasHydrated || isHydratingWorldSnapshot) {
+  if (!state.hasHydrated) {
     return;
   }
   const nextHash = computeMeaningfulWorldHash(pickSnapshot(state));
+  if (isHydratingWorldSnapshot || passiveSystemMutationDepth > 0) {
+    lastTrackedMeaningfulHash = nextHash;
+    return;
+  }
   if (!lastTrackedMeaningfulHash) {
     lastTrackedMeaningfulHash = nextHash;
     return;

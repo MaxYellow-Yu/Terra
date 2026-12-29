@@ -26,6 +26,7 @@ import type {
   HomelandCitizen,
   HomelandGranaryState,
   HomelandLink,
+  InspirationExcerpt,
   MilestoneMoment,
   MuseumExhibit,
   MuseumWing,
@@ -46,7 +47,7 @@ import type {
 import { terraPowerSyncSchema } from './powerSyncSchema';
 import { NIL_UUID } from './powerSyncConnector';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
-import { useMockWorldStore } from './mockStore';
+import { isInPassiveSystemMutation, useMockWorldStore } from './mockStore';
 import {
   computeMeaningfulWorldHash,
   getSnapshotEditedAtMs,
@@ -224,6 +225,8 @@ interface ExtraSyncEnvelope {
   readonly museumExhibits?: readonly MuseumExhibit[];
   readonly timeCapsules?: readonly TimeCapsuleLetter[];
   readonly milestoneMoments?: readonly MilestoneMoment[];
+  readonly inspirationExcerpts?: readonly InspirationExcerpt[];
+  readonly scheduleTaskOrder?: Readonly<Record<string, readonly string[]>>;
   readonly dailyStatsByDate?: Readonly<Record<string, DailyActivityRecord>>;
   readonly lastActiveDate?: string | null;
   readonly lastDailySummaryDate?: string | null;
@@ -282,6 +285,9 @@ interface ExtraSyncEnvelope {
         readonly customSubtasks?: readonly BountyCustomSubtask[];
         readonly scheduledDates?: readonly string[];
         readonly rolledOverFromDates?: readonly string[];
+        readonly totalFocusSeconds?: number;
+        readonly focusSessionsCount?: number;
+        readonly lastFocusedAt?: string;
       }
     >
   >;
@@ -368,6 +374,9 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       readonly customSubtasks?: readonly BountyCustomSubtask[];
       readonly scheduledDates?: readonly string[];
       readonly rolledOverFromDates?: readonly string[];
+      readonly totalFocusSeconds?: number;
+      readonly focusSessionsCount?: number;
+      readonly lastFocusedAt?: string;
     }
   > = {};
   for (const bo of snapshot.bounties) {
@@ -379,7 +388,10 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
       (bo.completedSubtaskNodeIds && bo.completedSubtaskNodeIds.length > 0) ||
       (bo.customSubtasks && bo.customSubtasks.length > 0) ||
       (bo.scheduledDates && bo.scheduledDates.length > 0) ||
-      (bo.rolledOverFromDates && bo.rolledOverFromDates.length > 0)
+      (bo.rolledOverFromDates && bo.rolledOverFromDates.length > 0) ||
+      (bo.totalFocusSeconds ?? 0) > 0 ||
+      (bo.focusSessionsCount ?? 0) > 0 ||
+      bo.lastFocusedAt
     ) {
       bountyExtras[bo.id] = {
         bountyKind: bo.bountyKind,
@@ -390,6 +402,9 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
         customSubtasks: bo.customSubtasks,
         scheduledDates: bo.scheduledDates,
         rolledOverFromDates: bo.rolledOverFromDates,
+        totalFocusSeconds: bo.totalFocusSeconds,
+        focusSessionsCount: bo.focusSessionsCount,
+        lastFocusedAt: bo.lastFocusedAt,
       };
     }
   }
@@ -417,6 +432,8 @@ function extractExtraEnvelope(snapshot: WorldSnapshot): ExtraSyncEnvelope {
     museumExhibits: snapshot.museumExhibits,
     timeCapsules: snapshot.timeCapsules,
     milestoneMoments: snapshot.milestoneMoments ?? [],
+    inspirationExcerpts: snapshot.inspirationExcerpts ?? [],
+    scheduleTaskOrder: snapshot.scheduleTaskOrder ?? {},
     dailyStatsByDate: snapshot.dailyStatsByDate ?? {},
     lastActiveDate: snapshot.lastActiveDate ?? null,
     lastDailySummaryDate: snapshot.lastDailySummaryDate ?? null,
@@ -572,9 +589,10 @@ let storeSubscriberInitialized = false;
 let isApplyingRemoteToStore = false;
 let isApplyingRemoteFocus = false;
 
-// --- 通道 B：世界数据同步状态（带本地脏修改版本锁与按表增量哈希） ---
+// --- 通道 B：世界数据同步状态（严格以用户操作时间戳 worldEditedAtMs 为准，绝不因被动后台计时误触发上传） ---
 let lastSyncedContentHash = '';
-let lastObservedWorldHash = '';
+let lastSyncedEditedAtMs = 0;
+let lastObservedEditedAtMs = 0;
 let localWorldRevision = 0;
 let lastPushedWorldRevision = 0;
 let lastRemoteTimestamp: string | null = null;
@@ -638,11 +656,10 @@ function hasPendingLocalWorldEdits(): boolean {
   if (localWorldRevision > lastPushedWorldRevision) {
     return true;
   }
-  if (!lastSyncedContentHash) {
-    return false;
-  }
-  const currentHash = computeSnapshotContentHash(useMockWorldStore.getState().extractSnapshot());
-  return currentHash !== lastSyncedContentHash;
+  const currentEditedAtMs = getSnapshotEditedAtMs(
+    useMockWorldStore.getState().extractSnapshot(),
+  );
+  return lastSyncedEditedAtMs > 0 && currentEditedAtMs > lastSyncedEditedAtMs;
 }
 
 function getFocusLiveRowId(userId: string): string {
@@ -1027,6 +1044,9 @@ function assembleSnapshotFromTables(
             customSubtasks: extra.customSubtasks,
             scheduledDates: extra.scheduledDates,
             rolledOverFromDates: extra.rolledOverFromDates,
+            totalFocusSeconds: extra.totalFocusSeconds,
+            focusSessionsCount: extra.focusSessionsCount,
+            lastFocusedAt: extra.lastFocusedAt,
           }
         : bo;
     }),
@@ -1055,6 +1075,8 @@ function assembleSnapshotFromTables(
     museumExhibits: extraEnvelope?.museumExhibits ?? fallback.museumExhibits,
     timeCapsules: extraEnvelope?.timeCapsules ?? fallback.timeCapsules,
     milestoneMoments: extraEnvelope?.milestoneMoments ?? fallback.milestoneMoments ?? [],
+    inspirationExcerpts: extraEnvelope?.inspirationExcerpts ?? fallback.inspirationExcerpts ?? [],
+    scheduleTaskOrder: extraEnvelope?.scheduleTaskOrder ?? fallback.scheduleTaskOrder ?? {},
     dailyStatsByDate: extraEnvelope?.dailyStatsByDate ?? fallback.dailyStatsByDate ?? {},
     lastActiveDate:
       extraEnvelope?.lastActiveDate !== undefined
@@ -1125,14 +1147,37 @@ async function fetchRemoteWorldMeta(
     }
   }
 
-  const res = await client
-    .from('habit_states')
-    .select('updated_at')
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (!res.error && res.data) {
-    const updatedAt = asNullableStr((res.data as Record<string, unknown>).updated_at);
-    return { updatedAt, editedAtMs: parseWatermarkMs(updatedAt), focusEnvelope: null };
+  // 回退路径：优先从 EXTRA_STATE_MODULE_CODE 读取用户真实操作时间戳 worldEditedAtMs，避免混用服务端写入时间
+  const [habitRes, extRes] = await Promise.all([
+    client
+      .from('habit_states')
+      .select('updated_at')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    client
+      .from('unlocked_blueprints')
+      .select('name, unlocked_at')
+      .eq('user_id', userId)
+      .eq('module_code', EXTRA_STATE_MODULE_CODE)
+      .maybeSingle(),
+  ]);
+  const updatedAt = !habitRes.error && habitRes.data
+    ? asNullableStr((habitRes.data as Record<string, unknown>).updated_at)
+    : null;
+  let extEditedAtMs = 0;
+  if (!extRes.error && extRes.data) {
+    const extRow = extRes.data as Record<string, unknown>;
+    const parsedExt = safeParseJson<ExtraSyncEnvelope | null>(asStr(extRow.name), null);
+    if (typeof parsedExt?.worldEditedAtMs === 'number' && Number.isFinite(parsedExt.worldEditedAtMs)) {
+      extEditedAtMs = Math.max(0, Math.round(parsedExt.worldEditedAtMs));
+    }
+  }
+  if (extEditedAtMs > 0 || updatedAt) {
+    return {
+      updatedAt,
+      editedAtMs: extEditedAtMs > 0 ? extEditedAtMs : parseWatermarkMs(updatedAt),
+      focusEnvelope: null,
+    };
   }
   return { updatedAt: null, editedAtMs: 0, focusEnvelope: null };
 }
@@ -1649,7 +1694,6 @@ async function pushToSupabaseDirect(
       isApplyingRemoteToStore = false;
       const remappedHash = computeSnapshotContentHash(remapped);
       lastSyncedContentHash = remappedHash;
-      lastObservedWorldHash = remappedHash;
     } else {
       throw err;
     }
@@ -2093,12 +2137,16 @@ async function checkAndPullIfRemoteChanged(
       const postSnap = useMockWorldStore.getState().extractSnapshot();
       const postHash = computeSnapshotContentHash(postSnap);
       lastSyncedContentHash = postHash;
-      lastObservedWorldHash = postHash;
+      lastSyncedEditedAtMs = pulledEditedAtMs;
+      lastObservedEditedAtMs = pulledEditedAtMs;
       lastPushedWorldRevision = localWorldRevision;
       seedTableHashesFromSnapshot(postSnap);
+      // 拉取到云端最新版后，静默补算离线期间的农牧/幸福度演化（不推进用户时间戳）
+      useMockWorldStore.getState().tickHabitLifecycle();
     } else {
       lastSyncedContentHash = remoteHash;
-      lastObservedWorldHash = remoteHash;
+      lastSyncedEditedAtMs = Math.max(lastSyncedEditedAtMs, pulledEditedAtMs);
+      lastObservedEditedAtMs = Math.max(lastObservedEditedAtMs, pulledEditedAtMs);
     }
 
     useMockWorldStore.getState().setSyncStatus({
@@ -2377,21 +2425,21 @@ function ensureStoreAutoPushSubscriber(): void {
       }
     }
 
-    // 2. 通道 B：世界数据变化（城邦/建筑/赏金/习惯等）独立增量推送，带本地脏修改版本锁
-    if (isApplyingRemoteToStore) {
+    // 2. 通道 B：严格仅在「用户主动操作推进了 worldEditedAtMs」时触发上云推送！
+    //    后台农牧生长、建造进度、幸福度衰减、自动接续与云端拉取均不会推进 worldEditedAtMs，绝不误覆盖另一端！
+    if (isApplyingRemoteToStore || isInPassiveSystemMutation()) {
       return;
     }
-    const snap = state.extractSnapshot();
-    const worldHash = computeSnapshotContentHash(snap);
-    if (worldHash === lastObservedWorldHash) {
+    const nextEditedAtMs =
+      typeof state.worldEditedAtMs === 'number' && Number.isFinite(state.worldEditedAtMs)
+        ? Math.max(0, Math.round(state.worldEditedAtMs))
+        : 0;
+    if (nextEditedAtMs <= lastObservedEditedAtMs || nextEditedAtMs <= lastSyncedEditedAtMs) {
       return;
     }
-    lastObservedWorldHash = worldHash;
-    if (worldHash === lastSyncedContentHash) {
-      return;
-    }
+    lastObservedEditedAtMs = nextEditedAtMs;
 
-    // 立刻递增本地脏修改版本号：阻止任何正在飞行中的云端拉取覆盖刚安放的城邦或建筑！
+    // 立刻递增本地脏修改版本号并迅速上云（220ms 防抖合并连点）
     localWorldRevision += 1;
 
     if (pushDebounceTimer) {
@@ -2401,7 +2449,7 @@ function ensureStoreAutoPushSubscriber(): void {
       pushDebounceTimer = null;
       const latestSnap = useMockWorldStore.getState().extractSnapshot();
       void flushLocalPush(latestSnap, uid);
-    }, 320);
+    }, 220);
   });
 }
 
@@ -2412,7 +2460,12 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   }
 
   const hash = computeSnapshotContentHash(snapshot);
-  if (hash === lastSyncedContentHash && localWorldRevision <= lastPushedWorldRevision) {
+  const pushingEditedAtMs = getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt);
+  if (
+    pushingEditedAtMs <= lastSyncedEditedAtMs &&
+    hash === lastSyncedContentHash &&
+    localWorldRevision <= lastPushedWorldRevision
+  ) {
     return;
   }
 
@@ -2424,8 +2477,8 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
   pushInFlight = true;
   const pushingRev = localWorldRevision;
   try {
-    // 严格防旧覆新门禁：推送前先比对云端必要改动时间戳，若云端更新则中止本次陈旧推送并改为拉取！
-    const localEditedAtMs = getSnapshotEditedAtMs(snapshot, snapshot.lastSyncedAt);
+    // 严格防旧覆新门禁：推送前先比对云端用户操作时间戳，若云端更新则中止本次陈旧推送并改为拉取！
+    const localEditedAtMs = pushingEditedAtMs;
     const remoteMeta = await fetchRemoteWorldMeta(client, userId);
     if (remoteMeta.editedAtMs > localEditedAtMs) {
       clearPendingWorldPushQueue();
@@ -2444,6 +2497,8 @@ async function flushLocalPush(snapshot: WorldSnapshot, userId: string): Promise<
     const pushedMs = parseWatermarkMs(res.syncIso);
     lastRemoteWatermarkMs = Math.max(lastRemoteWatermarkMs, pushedMs);
     lastRemoteTimestamp = res.syncIso;
+    lastSyncedEditedAtMs = Math.max(lastSyncedEditedAtMs, localEditedAtMs);
+    lastObservedEditedAtMs = Math.max(lastObservedEditedAtMs, localEditedAtMs);
 
     // 仅当推送期间没有产生更新的本地改动时才将已同步哈希推进到本次版本
     if (localWorldRevision === pushingRev) {
@@ -2709,9 +2764,12 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       const postSnap = useMockWorldStore.getState().extractSnapshot();
       const postHash = computeSnapshotContentHash(postSnap);
       lastSyncedContentHash = postHash;
-      lastObservedWorldHash = postHash;
+      lastSyncedEditedAtMs = remoteEditedAtMs;
+      lastObservedEditedAtMs = remoteEditedAtMs;
       lastPushedWorldRevision = localWorldRevision;
       seedTableHashesFromSnapshot(postSnap);
+      // 载入云端最新存档后，静默补算离线期间的农牧/幸福度演化（不改动用户操作时间戳）
+      useMockWorldStore.getState().tickHabitLifecycle();
 
       // 独立初始化专注态（优先采用 __terra_focus_v1__，否则回退快照中的 activeFocusSession）
       const fallbackFocus = pulled.snapshot.activeFocusSession ?? null;
@@ -2759,11 +2817,13 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
       const latestSnap = useMockWorldStore.getState().extractSnapshot();
       const latestHash = computeSnapshotContentHash(latestSnap);
       lastSyncedContentHash = latestHash;
-      lastObservedWorldHash = latestHash;
+      lastSyncedEditedAtMs = localEditedAtMs;
+      lastObservedEditedAtMs = localEditedAtMs;
       lastPushedWorldRevision = localWorldRevision;
       lastRemoteTimestamp = pushed.syncIso;
       lastRemoteWatermarkMs = parseWatermarkMs(pushed.syncIso);
       seedTableHashesFromSnapshot(latestSnap);
+      useMockWorldStore.getState().tickHabitLifecycle();
 
       // 同步初始化专注实时状态行
       const currentFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
@@ -2795,8 +2855,8 @@ export async function startPowerSyncBridge(userId: string): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[TerraCloudSync] Initial sync failed:', msg);
     const localSnap = useMockWorldStore.getState().extractSnapshot();
-    const localHash = computeSnapshotContentHash(localSnap);
-    lastObservedWorldHash = localHash;
+    lastObservedEditedAtMs = getSnapshotEditedAtMs(localSnap, localSnap.lastSyncedAt);
+    lastSyncedEditedAtMs = 0;
     const offlineFocus = normalizeLiveFocus(useMockWorldStore.getState().focusSession);
     const offlineFocusHash = computeFocusCoreHash(offlineFocus);
     lastObservedFocusHash = offlineFocusHash;
@@ -2932,8 +2992,10 @@ export async function forcePushCloudSync(
     const res = await pushToSupabaseDirect(client, snap, userId, { incremental: false });
     const latestSnap = useMockWorldStore.getState().extractSnapshot();
     const latestHash = computeSnapshotContentHash(latestSnap);
+    const forcedEditedAtMs = getSnapshotEditedAtMs(latestSnap, res.syncIso);
     lastSyncedContentHash = latestHash;
-    lastObservedWorldHash = latestHash;
+    lastSyncedEditedAtMs = forcedEditedAtMs;
+    lastObservedEditedAtMs = forcedEditedAtMs;
     lastPushedWorldRevision = localWorldRevision;
     lastRemoteTimestamp = res.syncIso;
     lastRemoteWatermarkMs = parseWatermarkMs(res.syncIso);
@@ -3044,9 +3106,11 @@ export async function forcePullCloudSync(
     const postSnap = useMockWorldStore.getState().extractSnapshot();
     const postHash = computeSnapshotContentHash(postSnap);
     lastSyncedContentHash = postHash;
-    lastObservedWorldHash = postHash;
+    lastSyncedEditedAtMs = pulledEditedAtMs;
+    lastObservedEditedAtMs = pulledEditedAtMs;
     lastPushedWorldRevision = localWorldRevision;
     seedTableHashesFromSnapshot(postSnap);
+    useMockWorldStore.getState().tickHabitLifecycle();
 
     const effectiveFocus = remoteFocus
       ? remoteFocus.session
@@ -3121,7 +3185,8 @@ export async function restoreSyncBackup(
         });
         const targetHash = computeSnapshotContentHash(stampedSnapshot);
         lastSyncedContentHash = targetHash;
-        lastObservedWorldHash = targetHash;
+        lastSyncedEditedAtMs = stampedTs;
+        lastObservedEditedAtMs = stampedTs;
         lastPushedWorldRevision = localWorldRevision;
         lastRemoteTimestamp = res.syncIso;
         lastRemoteWatermarkMs = parseWatermarkMs(res.syncIso);
@@ -3161,7 +3226,8 @@ export async function stopPowerSyncBridge(): Promise<void> {
   startingForUserId = null;
   initialSyncReady = false;
   lastSyncedContentHash = '';
-  lastObservedWorldHash = '';
+  lastSyncedEditedAtMs = 0;
+  lastObservedEditedAtMs = 0;
   localWorldRevision = 0;
   lastPushedWorldRevision = 0;
   lastRemoteTimestamp = null;

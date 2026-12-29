@@ -104,7 +104,22 @@ export function SmartRemindersModal() {
   return <SmartRemindersModalInner />;
 }
 
-function SmartRemindersModalInner() {
+/** 供「设置 → 智能提醒」分栏直接内嵌渲染的完整提醒面板 */
+export function SmartRemindersPanel({
+  onRequestClose,
+}: {
+  readonly onRequestClose?: () => void;
+} = {}) {
+  return <SmartRemindersModalInner embedded onRequestClose={onRequestClose} />;
+}
+
+function SmartRemindersModalInner({
+  embedded = false,
+  onRequestClose,
+}: {
+  readonly embedded?: boolean;
+  readonly onRequestClose?: () => void;
+} = {}) {
   const reminders = useWorldStore((s) => s.smartReminders ?? EMPTY_REMINDERS);
   const setOpen = useWorldStore((s) => s.setSmartRemindersModalOpen);
   const addSmartReminder = useWorldStore((s) => s.addSmartReminder);
@@ -229,15 +244,14 @@ function SmartRemindersModalInner() {
     }
   };
 
-  return (
-    <div
-      className="pointer-events-auto fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm sm:p-5"
-      role="dialog"
-      aria-modal="true"
-      aria-label="智能提醒管理"
-    >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#F4EFE6]/16 bg-[#0B1120]/97 text-[#F4EFE6] shadow-[0_28px_80px_rgba(0,0,0,0.86)]">
-        {/* 顶栏 */}
+  const closeHost = () => {
+    setOpen(false);
+    onRequestClose?.();
+  };
+
+  const panelBody = (
+    <>
+      {!embedded && (
         <header className="flex items-center justify-between gap-2 border-b border-[#F4EFE6]/12 bg-[#080E1C] px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]">
@@ -257,7 +271,7 @@ function SmartRemindersModalInner() {
             <button
               type="button"
               onClick={() => {
-                setOpen(false);
+                closeHost();
                 openResidentDialogue({ action: 'reminder' });
               }}
               className="inline-flex items-center gap-1 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/16 px-2.5 py-1.5 text-[11px] font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/28"
@@ -267,7 +281,7 @@ function SmartRemindersModalInner() {
             </button>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={closeHost}
               aria-label="关闭提醒中心"
               className="rounded-xl p-1.5 text-[#94A3B8] transition hover:bg-[#F4EFE6]/10 hover:text-white"
             >
@@ -275,6 +289,7 @@ function SmartRemindersModalInner() {
             </button>
           </div>
         </header>
+      )}
 
         {/* 平台通知状态与快捷工具栏 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4EFE6]/10 bg-[#091022]/85 px-4 py-2.5 sm:px-5">
@@ -299,7 +314,20 @@ function SmartRemindersModalInner() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {embedded && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeHost();
+                  openResidentDialogue({ action: 'reminder' });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/16 px-2.5 py-1 text-[10.5px] font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/28"
+              >
+                <MessageSquareHeart className="h-3 w-3 text-[#38BDF8]" />
+                <span>让 AI 管理</span>
+              </button>
+            )}
             {platform === 'android' && (
               <button
                 type="button"
@@ -723,6 +751,22 @@ function SmartRemindersModalInner() {
             </div>
           )}
         </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{panelBody}</div>;
+  }
+
+  return (
+    <div
+      className="pointer-events-auto fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm sm:p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label="智能提醒管理"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#F4EFE6]/16 bg-[#0B1120]/97 text-[#F4EFE6] shadow-[0_28px_80px_rgba(0,0,0,0.86)]">
+        {panelBody}
       </div>
     </div>
   );
