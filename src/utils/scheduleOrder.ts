@@ -1,5 +1,7 @@
 import type { CityBounty, Continent, CourseChapter, WorldNode } from '@/types/world';
 import {
+  isTaskRolledOver,
+  isTaskScheduledOnDate,
   isValidBountyRecord,
   sortBountiesByUrgency,
   type EvaluatedBountyUrgency,
@@ -125,13 +127,15 @@ export function buildOrderedTodayWidgetTasks(params: {
   );
 
   const todayNodes = activeNodes.filter(
-    (n) => n.status !== 'lit' && n.scheduledDates?.includes(todayYmd),
+    (n) =>
+      n.status !== 'lit' &&
+      isTaskScheduledOnDate(n.scheduledDates, false, todayYmd, todayYmd),
   );
 
   const validBounties = bounties.filter(
     (b) =>
       b.status === 'active' &&
-      b.scheduledDates?.includes(todayYmd) &&
+      isTaskScheduledOnDate(b.scheduledDates, false, todayYmd, todayYmd) &&
       isValidBountyRecord(b, activeContinentIds, activeNodeIds, activeChapterIds),
   );
   const evaluatedBounties: EvaluatedBountyUrgency[] = sortBountiesByUrgency(validBounties);
@@ -145,7 +149,7 @@ export function buildOrderedTodayWidgetTasks(params: {
   const combined: { readonly key: ScheduleTaskKey; readonly payload: TodayWidgetTaskItem }[] = [
     ...todayNodes.map((n) => {
       const key = makeNodeTaskKey(n.id);
-      const isRolledOver = (n.rolledOverFromDates?.length ?? 0) > 0;
+      const isRolledOver = isTaskRolledOver(n.scheduledDates, false, todayYmd);
       const cName = continentNameMap.get(n.continentId) ?? '';
       return {
         key,
@@ -162,7 +166,7 @@ export function buildOrderedTodayWidgetTasks(params: {
     }),
     ...evaluatedBounties.map((entry) => {
       const key = makeBountyTaskKey(entry.bounty.id);
-      const isRolledOver = (entry.bounty.rolledOverFromDates?.length ?? 0) > 0;
+      const isRolledOver = isTaskRolledOver(entry.bounty.scheduledDates, false, todayYmd);
       const cName = entry.bounty.continentId
         ? continentNameMap.get(entry.bounty.continentId) ?? ''
         : '';

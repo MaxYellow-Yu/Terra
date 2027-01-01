@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Calendar,
   CalendarCheck2,
   CalendarDays,
@@ -32,7 +33,10 @@ import {
   formatYmdShortLabel,
   getBountyDeadlineYmd,
   getBountySchedulableBounds,
+  getTaskRolledOverDates,
   isDateSchedulableForBounty,
+  isTaskRolledOver,
+  isTaskScheduledOnDate,
   isValidBountyRecord,
   shiftYmdDate,
   sortBountiesByUrgency,
@@ -131,6 +135,8 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
   const selectNode = useWorldStore((s) => s.selectNode);
   const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
   const openBountyGuild = useWorldStore((s) => s.openBountyGuild);
+  const plannerFocusBountyId = useWorldStore((s) => s.plannerFocusBountyId);
+  const plannerReturnToGuild = useWorldStore((s) => s.plannerReturnToGuild);
 
   const todayYmd = getLocalDateString();
   const initialYm = parseYearMonth(todayYmd);
@@ -217,6 +223,21 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
       });
   }, [activeNodes, nodeLitFilter, nodeTypeFilter, nodeContinentFilter]);
 
+  // 当从悬赏大厅一键携带特定任务跳转日程司时，自动切至「按任务排期 → 赏金任务」并选中该任务
+  useEffect(() => {
+    if (!plannerFocusBountyId) return;
+    setTab('assign');
+    setTargetSource('bounty');
+    setListFilter('all');
+    setSelectedBountyId(plannerFocusBountyId);
+    const target = activeEvaluated.find((e) => e.bounty.id === plannerFocusBountyId);
+    const firstDate =
+      target?.bounty.scheduledDates?.find((d) => d >= todayYmd) ?? todayYmd;
+    const ym = parseYearMonth(firstDate);
+    setCalYear(ym.year);
+    setCalMonth(ym.month);
+  }, [plannerFocusBountyId, activeEvaluated, todayYmd]);
+
   const effectiveSelectedBountyId = useMemo(() => {
     if (filteredBounties.some((e) => e.bounty.id === selectedBountyId)) {
       return selectedBountyId;
@@ -252,12 +273,15 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
     [activeNodes, effectiveSelectedNodeId],
   );
 
-  // 统计每天安排了多少个活跃赏金 + 节点探索任务
+  // 统计每天安排了多少个活跃赏金 + 节点探索任务（今日同时计入动态顺延任务，不改写原定日期）
   const scheduledCountByDate = useMemo(() => {
     const counts = new Map<string, number>();
     for (const entry of activeEvaluated) {
       for (const d of entry.bounty.scheduledDates ?? []) {
         counts.set(d, (counts.get(d) ?? 0) + 1);
+      }
+      if (isTaskRolledOver(entry.bounty.scheduledDates, false, todayYmd)) {
+        counts.set(todayYmd, (counts.get(todayYmd) ?? 0) + 1);
       }
     }
     for (const node of activeNodes) {
@@ -265,9 +289,12 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
       for (const d of node.scheduledDates ?? []) {
         counts.set(d, (counts.get(d) ?? 0) + 1);
       }
+      if (isTaskRolledOver(node.scheduledDates, false, todayYmd)) {
+        counts.set(todayYmd, (counts.get(todayYmd) ?? 0) + 1);
+      }
     }
     return counts;
-  }, [activeEvaluated, activeNodes]);
+  }, [activeEvaluated, activeNodes, todayYmd]);
 
   const todayScheduledCount = scheduledCountByDate.get(todayYmd) ?? 0;
   const unscheduledBountyCount = useMemo(
@@ -300,12 +327,18 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
   };
 
   const inspectDayBounties = useMemo(
-    () => activeEvaluated.filter((e) => e.bounty.scheduledDates?.includes(inspectDateYmd)),
-    [activeEvaluated, inspectDateYmd],
+    () =>
+      activeEvaluated.filter((e) =>
+        isTaskScheduledOnDate(e.bounty.scheduledDates, false, inspectDateYmd, todayYmd),
+      ),
+    [activeEvaluated, inspectDateYmd, todayYmd],
   );
   const inspectDayNodes = useMemo(
-    () => activeNodes.filter((n) => n.scheduledDates?.includes(inspectDateYmd)),
-    [activeNodes, inspectDateYmd],
+    () =>
+      activeNodes.filter((n) =>
+        isTaskScheduledOnDate(n.scheduledDates, n.status === 'lit', inspectDateYmd, todayYmd),
+      ),
+    [activeNodes, inspectDateYmd, todayYmd],
   );
 
   return (
@@ -354,10 +387,23 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
             <button
               type="button"
               onClick={() => openBountyGuild()}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/14 px-2.5 py-1.5 text-[11px] font-semibold text-[#FEF3C7] transition hover:bg-[#F59E0B]/25"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                plannerReturnToGuild
+                  ? 'border-[#F59E0B]/70 bg-gradient-to-r from-[#D97706] to-[#F59E0B] text-[#1A120B] shadow-[0_0_16px_rgba(245,158,11,0.35)] hover:brightness-110'
+                  : 'border-[#F59E0B]/35 bg-[#F59E0B]/14 text-[#FEF3C7] hover:bg-[#F59E0B]/25'
+              }`}
             >
-              <ScrollText className="h-3 w-3 text-[#F59E0B]" />
-              悬赏公会
+              {plannerReturnToGuild ? (
+                <>
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>返回悬赏大厅</span>
+                </>
+              ) : (
+                <>
+                  <ScrollText className="h-3 w-3 text-[#F59E0B]" />
+                  <span>悬赏大厅</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -434,7 +480,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                       const { bounty, difficulty, isUrgent } = entry;
                       const isSelected = bounty.id === effectiveSelectedBountyId;
                       const scheduled = bounty.scheduledDates ?? [];
-                      const isRolledOver = (bounty.rolledOverFromDates?.length ?? 0) > 0;
+                      const isRolledOver = isTaskRolledOver(bounty.scheduledDates, false, todayYmd);
                       const kind = getEffectiveBountyKind(bounty);
                       const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
 
@@ -592,8 +638,11 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                     filteredNodes.map((node) => {
                       const isSelected = node.id === effectiveSelectedNodeId;
                       const scheduled = node.scheduledDates ?? [];
-                      const isRolledOver =
-                        node.status !== 'lit' && (node.rolledOverFromDates?.length ?? 0) > 0;
+                      const isRolledOver = isTaskRolledOver(
+                        node.scheduledDates,
+                        node.status === 'lit',
+                        todayYmd,
+                      );
                       const typeMeta = NODE_TYPE_META[node.nodeType];
                       const cName = continentNameMap.get(node.continentId) ?? '未知大陆';
 
@@ -702,7 +751,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[10.5px] font-medium text-[#F59E0B]">
-                      正在排期赏金（未完成次日自动顺延）
+                      正在排期赏金（过期未完成且后续无排期将显示顺延，保留原定日期）
                     </div>
                     <h3 className="mt-0.5 text-sm font-bold text-white">{bounty.title}</h3>
                   </div>
@@ -954,7 +1003,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
 
                 <div className="mt-2.5 rounded-xl border border-[#38BDF8]/25 bg-[#38BDF8]/10 px-3 py-2 text-[11px] text-[#BAE6FD]">
                   完成该{typeMeta.label}排期后将自动<strong>点亮该建筑</strong>并领取{' '}
-                  <strong className="text-[#FDE68A]">+{rewardStardust} 灵感星尘</strong> 奖励；当日未点亮将在次日自动顺延并高亮提醒。
+                  <strong className="text-[#FDE68A]">+{rewardStardust} 灵感星尘</strong> 奖励；过期未点亮且后续无排期将在今日高亮显示顺延（保留原定日期）。
                 </div>
 
                 <div className="mt-3.5 flex items-center justify-between">
@@ -1235,10 +1284,13 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 {inspectDayNodes.map((node) => {
                   const typeMeta = NODE_TYPE_META[node.nodeType];
                   const isLit = node.status === 'lit';
+                  const rolledFromDates = getTaskRolledOverDates(
+                    node.scheduledDates,
+                    isLit,
+                    todayYmd,
+                  );
                   const isRolledOver =
-                    !isLit &&
-                    inspectDateYmd === todayYmd &&
-                    (node.rolledOverFromDates?.length ?? 0) > 0;
+                    inspectDateYmd === todayYmd && rolledFromDates.length > 0;
                   const cName = continentNameMap.get(node.continentId) ?? '未知大陆';
                   return (
                     <div
@@ -1256,7 +1308,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                           {isRolledOver && (
                             <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
                               <History className="h-2.5 w-2.5" />
-                              顺延自 {formatYmdShortLabel(node.rolledOverFromDates![0]!, todayYmd)}
+                              顺延自 {formatYmdShortLabel(rolledFromDates[rolledFromDates.length - 1]!, todayYmd)}
                             </span>
                           )}
                           <span
@@ -1305,9 +1357,13 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                 {inspectDayBounties.map((entry) => {
                   const { bounty, difficulty, isUrgent } = entry;
                   const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
+                  const rolledFromDates = getTaskRolledOverDates(
+                    bounty.scheduledDates,
+                    false,
+                    todayYmd,
+                  );
                   const isRolledOver =
-                    inspectDateYmd === todayYmd &&
-                    (bounty.rolledOverFromDates?.length ?? 0) > 0;
+                    inspectDateYmd === todayYmd && rolledFromDates.length > 0;
                   return (
                     <div
                       key={bounty.id}
@@ -1322,7 +1378,7 @@ export function BountyPlannerPanel({ onCloseModal }: BountyPlannerPanelProps) {
                           {isRolledOver && (
                             <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
                               <History className="h-2.5 w-2.5" />
-                              顺延自 {formatYmdShortLabel(bounty.rolledOverFromDates![0]!, todayYmd)}
+                              顺延自 {formatYmdShortLabel(rolledFromDates[rolledFromDates.length - 1]!, todayYmd)}
                             </span>
                           )}
                           {isUrgent && (

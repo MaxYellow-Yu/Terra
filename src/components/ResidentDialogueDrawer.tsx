@@ -30,6 +30,7 @@ import {
   getCitizenOutfitMeta,
 } from '@/db/buildingCatalog';
 import { getLocalDateString } from '@/db/mockStore';
+import { isTaskRolledOver } from '@/utils/bountyUrgency';
 import { generateUUID } from '@/db/seedData';
 import {
   clearCitizenChatHistory,
@@ -250,13 +251,14 @@ function ResidentDialogueDrawerInner() {
   }, [activeContinents, targetContinentId, worldView]);
 
   const rolledOverBounties = useMemo(() => {
+    const todayYmd = getLocalDateString();
     const activeContinentIds = new Set(activeContinents.map((c) => c.id));
     return bounties.filter(
       (b) =>
         !b.isDeleted &&
         b.status === 'active' &&
         (!b.continentId || activeContinentIds.has(b.continentId)) &&
-        (b.rolledOverFromDates ?? []).length > 0,
+        isTaskRolledOver(b.scheduledDates, false, todayYmd),
     );
   }, [bounties, activeContinents]);
 

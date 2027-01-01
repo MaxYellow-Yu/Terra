@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   Calendar,
+  CalendarDays,
   Castle,
   Check,
   CheckCircle2,
@@ -111,6 +112,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
   const selectNode = useWorldStore((s) => s.selectNode);
   const requestCameraFlyTo = useWorldStore((s) => s.requestCameraFlyTo);
   const startPlacingChapter = useWorldStore((s) => s.startPlacingChapter);
+  const openBountyPlanner = useWorldStore((s) => s.openBountyPlanner);
 
   const activeContinents = useMemo(
     () => continents.filter((c) => !c.isDeleted),
@@ -142,6 +144,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
   const [kindFilter, setKindFilter] = useState<'all' | BountyKind>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [lastSavedBountyId, setLastSavedBountyId] = useState<string | null>(null);
 
   // 新建 / 编辑表单状态
   const [formOpen, setFormOpen] = useState(false);
@@ -279,11 +282,11 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
     setFormCustomSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
   };
 
-  const handleSubmitForm = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitForm = (jumpToPlannerAfter: boolean) => {
     const title = formTitle.trim();
     if (!title) {
       setFeedbackMsg('请先填写赏金任务标题');
+      setLastSavedBountyId(null);
       return;
     }
 
@@ -307,10 +310,13 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         ]
       : formCustomSubtasks;
 
+    let savedId: string | null = editingBountyId;
+
     if (formKind === 'chapter_homework') {
       const ch = chaptersForSelectedContinent.find((c) => c.id === resolvedChapterId) ?? null;
       if (!ch) {
         setFeedbackMsg('请先在「设置 → 科目与章节」为该学科创建至少一个章节，或改选「通用作业」');
+        setLastSavedBountyId(null);
         return;
       }
       if (editingBountyId) {
@@ -327,7 +333,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         });
         setFeedbackMsg(`已更新章节作业「${title}」`);
       } else {
-        createBounty({
+        const created = createBounty({
           bountyKind: 'chapter_homework',
           continentId: ch.continentId,
           chapterId: ch.id,
@@ -338,6 +344,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           deadline: deadlineIso,
           difficulty: formDifficulty,
         });
+        savedId = created.id;
         setFeedbackMsg(`已发布章节作业「${title}」`);
       }
     } else if (formKind === 'general_homework') {
@@ -356,7 +363,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         });
         setFeedbackMsg(`已更新通用作业「${title}」`);
       } else {
-        createBounty({
+        const created = createBounty({
           bountyKind: 'general_homework',
           continentId: boundContinent,
           customSubtasks: finalCustomSubtasks,
@@ -365,15 +372,16 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           deadline: deadlineIso,
           difficulty: formDifficulty,
         });
+        savedId = created.id;
         setFeedbackMsg(`已发布通用作业「${title}」`);
       }
     } else {
-      // study_plan
-      const boundContinent =
-        formContinentId ||
-        (formTargetNodeIds.length > 0
+      // study_plan：仅当用户明确选择了大陆，或勾选了地图节点时才归属对应大陆；纯自建子任务默认不归属任何大陆
+      const inferredFromNodes =
+        formTargetNodeIds.length > 0
           ? (activeNodes.find((n) => n.id === formTargetNodeIds[0])?.continentId ?? null)
-          : null);
+          : null;
+      const boundContinent = formContinentId || inferredFromNodes || null;
       const totalSubCount = formTargetNodeIds.length + finalCustomSubtasks.length;
       if (editingBountyId) {
         updateBounty(editingBountyId, {
@@ -391,7 +399,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
         });
         setFeedbackMsg(`已更新${STUDY_PLAN_SUBKIND_META[formStudySubKind].label}计划「${title}」`);
       } else {
-        createBounty({
+        const created = createBounty({
           bountyKind: 'study_plan',
           studySubKind: formStudySubKind,
           continentId: boundContinent,
@@ -402,15 +410,26 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           deadline: deadlineIso,
           difficulty: formDifficulty,
         });
+        savedId = created.id;
         setFeedbackMsg(
           `已发布${STUDY_PLAN_SUBKIND_META[formStudySubKind].label}计划「${title}」（共 ${totalSubCount} 个子任务节点）`,
         );
       }
     }
 
+    setLastSavedBountyId(savedId);
     setCustomSubtaskDraft('');
     setFormOpen(false);
     setEditingBountyId(null);
+
+    if (jumpToPlannerAfter && savedId) {
+      openBountyPlanner({ bountyId: savedId, returnToGuild: true });
+    }
+  };
+
+  const handleSubmitForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitForm(false);
   };
 
   const renderKindBadge = (bounty: CityBounty) => {
@@ -463,35 +482,62 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => (formOpen && !editingBountyId ? setFormOpen(false) : resetFormForNew())}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-3.5 py-2 text-xs font-bold text-[#1A120B] shadow-[0_0_20px_rgba(245,158,11,0.3)] transition hover:brightness-110"
-        >
-          {formOpen && !editingBountyId ? (
-            <>
-              <X className="h-3.5 w-3.5" />
-              收起发布表单
-            </>
-          ) : (
-            <>
-              <Plus className="h-3.5 w-3.5" />
-              发布新赏金任务
-            </>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openBountyPlanner({ returnToGuild: true })}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/16 px-3 py-2 text-xs font-semibold text-[#E0F2FE] transition hover:bg-[#38BDF8]/28"
+          >
+            <CalendarDays className="h-3.5 w-3.5 text-[#38BDF8]" />
+            去日程司排期
+          </button>
+          <button
+            type="button"
+            onClick={() => (formOpen && !editingBountyId ? setFormOpen(false) : resetFormForNew())}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-3.5 py-2 text-xs font-bold text-[#1A120B] shadow-[0_0_20px_rgba(245,158,11,0.3)] transition hover:brightness-110"
+          >
+            {formOpen && !editingBountyId ? (
+              <>
+                <X className="h-3.5 w-3.5" />
+                收起发布表单
+              </>
+            ) : (
+              <>
+                <Plus className="h-3.5 w-3.5" />
+                发布新赏金任务
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {feedbackMsg && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-2 text-[11px] text-[#BAE6FD]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-2 text-[11px] text-[#BAE6FD]">
           <span>✦ {feedbackMsg}</span>
-          <button
-            type="button"
-            onClick={() => setFeedbackMsg(null)}
-            className="rounded p-0.5 text-[#BAE6FD]/70 hover:text-white"
-          >
-            <X className="h-3 w-3" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {lastSavedBountyId && (
+              <button
+                type="button"
+                onClick={() =>
+                  openBountyPlanner({ bountyId: lastSavedBountyId, returnToGuild: true })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#38BDF8] px-2.5 py-1 text-[11px] font-bold text-[#070B16] transition hover:bg-[#7DD3FC]"
+              >
+                <CalendarDays className="h-3 w-3" />
+                去日程司安排
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setFeedbackMsg(null);
+                setLastSavedBountyId(null);
+              }}
+              className="rounded p-0.5 text-[#BAE6FD]/70 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -528,9 +574,15 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
                   key={k}
                   type="button"
                   onClick={() => {
+                    const prevKind = formKind;
                     setFormKind(k);
-                    if (k === 'chapter_homework' && !formContinentId && activeContinents[0]) {
-                      setFormContinentId(activeContinents[0].id);
+                    if (k === 'chapter_homework') {
+                      if (!formContinentId && activeContinents[0]) {
+                        setFormContinentId(activeContinents[0].id);
+                      }
+                    } else if (prevKind === 'chapter_homework' && !editingBountyId) {
+                      // 从章节作业切换到通用作业 / 复习学习计划时，清空章节作业预填的首个大陆，避免自建子任务被错误归属到第一个大陆
+                      setFormContinentId('');
                     }
                   }}
                   className={`rounded-xl border p-2.5 text-left transition ${
@@ -637,6 +689,29 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
                   已选 {formTargetNodeIds.length + formCustomSubtasks.length} 个子任务节点
                 </span>
               </div>
+
+              <label className="block space-y-1">
+                <span className="text-[10.5px] text-[#94A3B8]">
+                  所属学科大陆（可选；留空则按所选地图节点自动识别，纯自建子任务不归属任何大陆）
+                </span>
+                <select
+                  value={formContinentId}
+                  onChange={(e) => {
+                    setFormContinentId(e.target.value);
+                    if (e.target.value) {
+                      setFormNodeFilterContinent(e.target.value);
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[#F4EFE6]/14 bg-[#070B16] px-2.5 py-1.5 text-[11px] text-white focus:border-teal-400/60 focus:outline-none"
+                >
+                  <option value="">不限大陆（自动跟随所选地图节点，不选则独立无归属）</option>
+                  {activeContinents.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[10.5px] text-[#94A3B8]">
@@ -841,7 +916,7 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={() => {
@@ -851,6 +926,14 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
               className="rounded-xl border border-[#F4EFE6]/14 px-3.5 py-1.5 text-xs text-[#94A3B8] hover:bg-[#F4EFE6]/10 hover:text-white"
             >
               取消
+            </button>
+            <button
+              type="button"
+              onClick={() => submitForm(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#38BDF8]/45 bg-[#38BDF8]/18 px-3.5 py-1.5 text-xs font-bold text-[#E0F2FE] transition hover:bg-[#38BDF8]/30"
+            >
+              <CalendarDays className="h-3.5 w-3.5 text-[#38BDF8]" />
+              {editingBountyId ? '保存并去日程司排期' : '发布并去日程司排期'}
             </button>
             <button
               type="submit"
@@ -1234,6 +1317,16 @@ export function BountyGuildPanel({ onCloseModal }: BountyGuildPanelProps) {
 
                     {!isCompleted && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openBountyPlanner({ bountyId: bounty.id, returnToGuild: true })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#38BDF8]/35 bg-[#38BDF8]/14 px-2.5 py-1 text-[11px] font-semibold text-[#BAE6FD] transition hover:bg-[#38BDF8]/26"
+                        >
+                          <CalendarDays className="h-3 w-3 text-[#38BDF8]" />
+                          日程排期
+                        </button>
                         <button
                           type="button"
                           onClick={() => {

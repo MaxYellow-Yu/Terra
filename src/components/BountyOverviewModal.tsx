@@ -37,6 +37,9 @@ import {
   formatYmdFriendlyHeader,
   formatYmdShortLabel,
   getStudyPlanProgress,
+  getTaskRolledOverDates,
+  isTaskRolledOver,
+  isTaskScheduledOnDate,
   isValidBountyRecord,
   shiftYmdDate,
   sortBountiesByUrgency,
@@ -162,7 +165,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
     return sortBountiesByUrgency(validBounties);
   }, [bounties, activeContinentIds, activeNodeIds, activeChapterIds]);
 
-  // 汇总每个日期的待办赏金 + 待点亮排期节点数量（用于快速日期胶囊展示）
+  // 汇总每个日期的待办赏金 + 待点亮排期节点数量（今日自动囊括动态顺延任务，不改写其原定日期）
   const scheduledActiveCountByDate = useMemo(() => {
     const map = new Map<string, number>();
     for (const item of sorted) {
@@ -170,15 +173,21 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
       for (const d of item.bounty.scheduledDates ?? []) {
         map.set(d, (map.get(d) ?? 0) + 1);
       }
+      if (isTaskRolledOver(item.bounty.scheduledDates, false, todayYmd)) {
+        map.set(todayYmd, (map.get(todayYmd) ?? 0) + 1);
+      }
     }
     for (const node of activeNodes) {
       if (node.status === 'lit') continue;
       for (const d of node.scheduledDates ?? []) {
         map.set(d, (map.get(d) ?? 0) + 1);
       }
+      if (isTaskRolledOver(node.scheduledDates, false, todayYmd)) {
+        map.set(todayYmd, (map.get(todayYmd) ?? 0) + 1);
+      }
     }
     return map;
-  }, [sorted, activeNodes]);
+  }, [sorted, activeNodes, todayYmd]);
 
   const scheduledNodesAll = useMemo(
     () => activeNodes.filter((n) => Boolean(n.scheduledDates && n.scheduledDates.length > 0)),
@@ -201,16 +210,33 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
 
   const scopedSorted =
     scopeMode === 'day'
-      ? sorted.filter((item) => item.bounty.scheduledDates?.includes(selectedDateYmd))
+      ? sorted.filter((item) =>
+          isTaskScheduledOnDate(
+            item.bounty.scheduledDates,
+            item.bounty.status === 'completed',
+            selectedDateYmd,
+            todayYmd,
+          ),
+        )
       : sorted;
 
   const scopedNodes =
     scopeMode === 'day'
-      ? scheduledNodesAll.filter((n) => n.scheduledDates?.includes(selectedDateYmd))
+      ? scheduledNodesAll.filter((n) =>
+          isTaskScheduledOnDate(
+            n.scheduledDates,
+            n.status === 'lit',
+            selectedDateYmd,
+            todayYmd,
+          ),
+        )
       : scheduledNodesAll;
 
   const activeList = scopedSorted.filter((item) => item.bounty.status === 'active');
-  const urgentList = activeList.filter((item) => item.isUrgent);
+  const urgentList = activeList.filter(
+    (item) =>
+      item.isUrgent || isTaskRolledOver(item.bounty.scheduledDates, false, todayYmd),
+  );
   const completedList = scopedSorted.filter((item) => item.bounty.status === 'completed');
 
   const activeNodeTasks = scopedNodes.filter((n) => n.status !== 'lit');
@@ -238,7 +264,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
     kindFilter !== 'all' && kindFilter !== 'world_node'
       ? []
       : filter === 'urgent'
-        ? activeNodeTasks.filter((n) => (n.rolledOverFromDates?.length ?? 0) > 0)
+        ? activeNodeTasks.filter((n) => isTaskRolledOver(n.scheduledDates, false, todayYmd))
         : filter === 'completed'
           ? completedNodeTasks
           : activeNodeTasks;
@@ -458,7 +484,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 星历日程总览
               </h2>
               <p className="truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
-                聚合每日排期、城邦/灯塔/奇观与赏金任务 · 当日未完成次日自动顺延并高亮
+                聚合每日排期、城邦/灯塔/奇观与赏金任务 · 过去未完成且后续无排期将高亮显示顺延（保留原定日期）
               </p>
             </div>
           </div>
@@ -645,7 +671,8 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
               </span>
               <span className="mt-0.5 font-mono text-lg font-bold text-red-300">
                 {urgentList.length +
-                  activeNodeTasks.filter((n) => (n.rolledOverFromDates?.length ?? 0) > 0).length}
+                  activeNodeTasks.filter((n) => isTaskRolledOver(n.scheduledDates, false, todayYmd))
+                    .length}
               </span>
             </button>
 
@@ -828,7 +855,14 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 if (unifiedItem.kind === 'node') {
                   const node = unifiedItem.node;
                   const isLit = node.status === 'lit';
-                  const isRolledOver = !isLit && (node.rolledOverFromDates?.length ?? 0) > 0;
+                  const rolledFromDates = getTaskRolledOverDates(
+                    node.scheduledDates,
+                    isLit,
+                    todayYmd,
+                  );
+                  const isRolledOver =
+                    rolledFromDates.length > 0 &&
+                    (scopeMode === 'all' || selectedDateYmd === todayYmd);
                   const continent = activeContinents.find((c) => c.id === node.continentId) ?? null;
                   const rewardStardust = node.nodeType === 'wonder' ? 32 : 18;
                   return (
@@ -861,7 +895,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                                   {isRolledOver && (
                                     <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/60 bg-fuchsia-500/28 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100">
                                       <History className="h-2.5 w-2.5" />
-                                      顺延自 {formatYmdShortLabel(node.rolledOverFromDates![0]!, todayYmd)}
+                                      顺延自 {formatYmdShortLabel(rolledFromDates[rolledFromDates.length - 1]!, todayYmd)}
                                     </span>
                                   )}
                                   <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/18 px-2 py-0.5 text-[10px] font-semibold text-[#BAE6FD]">
@@ -983,7 +1017,14 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                 const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
                 const { continent, chapter, cityNode } = resolveContext(bounty.id);
                 const isCompleted = bounty.status === 'completed';
-                const isRolledOver = !isCompleted && (bounty.rolledOverFromDates?.length ?? 0) > 0;
+                const rolledFromDates = getTaskRolledOverDates(
+                  bounty.scheduledDates,
+                  isCompleted,
+                  todayYmd,
+                );
+                const isRolledOver =
+                  rolledFromDates.length > 0 &&
+                  (scopeMode === 'all' || selectedDateYmd === todayYmd);
                 const planProgress = getStudyPlanProgress(bounty, activeNodes);
                 const allSubtasksDone =
                   planProgress.total > 0 && planProgress.done >= planProgress.total;
@@ -1020,7 +1061,7 @@ export function BountyOverviewModal({ open, onClose }: BountyOverviewModalProps)
                                 {isRolledOver && (
                                   <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/60 bg-fuchsia-500/28 px-2 py-0.5 text-[10px] font-bold text-fuchsia-100">
                                     <History className="h-2.5 w-2.5" />
-                                    顺延自 {formatYmdShortLabel(bounty.rolledOverFromDates![0]!, todayYmd)}
+                                    顺延自 {formatYmdShortLabel(rolledFromDates[rolledFromDates.length - 1]!, todayYmd)}
                                   </span>
                                 )}
                                 {isUrgent && (

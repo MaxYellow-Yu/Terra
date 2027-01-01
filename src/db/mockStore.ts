@@ -627,6 +627,10 @@ export interface WorldUIState {
   readonly residentDialogueTargetBountyId: EntityId | null;
   readonly smartRemindersModalOpen: boolean;
   readonly activeFunctionalBuildingId: EntityId | null;
+  /** 日程司打开时自动定位选中的赏金任务 ID（仅前端视图瞬态，不落盘不触发云同步时间戳） */
+  readonly plannerFocusBountyId: EntityId | null;
+  /** 日程司是否由悬赏大厅一键跳转而来，用于在日程司顶栏显示「一键返回悬赏大厅」按钮 */
+  readonly plannerReturnToGuild: boolean;
   readonly pendingChapterToPlaceId: EntityId | null;
   readonly activeSpirits: readonly HomelandSpirit[];
   readonly latestFleetLoot: FleetBlindBoxReward | null;
@@ -907,7 +911,10 @@ export interface WorldActions {
   } | null;
   claimBountyLoot(bountyId: EntityId): HabitState | null;
   openBountyGuild(): void;
-  openBountyPlanner(): void;
+  openBountyPlanner(options?: {
+    readonly bountyId?: EntityId | null;
+    readonly returnToGuild?: boolean;
+  }): void;
 
   // 动态习惯代谢引擎（支持自定义体力/脑力清单、24点自动返航与极低概率随机多只灵兽）
   addCustomHabit(category: HabitCategory, name: string): CustomHabitItem | null;
@@ -1210,10 +1217,11 @@ function normalizeGranaryState(raw: HomelandGranaryState | undefined): HomelandG
 }
 
 /**
- * 排期自动顺延：将未完成赏金任务 & 未点亮大陆节点（城邦/灯塔/奇观）中
- * 早于 todayYmd 的未完成排期自动顺延至 todayYmd，并记录原顺延来源日期用于特殊颜色背景标注。
+ * 一次性兼容迁移：将旧版本因自动顺延而被写入 rolledOverFromDates 并篡改到 todayYmd 的历史记录，
+ * 无损还原回用户原本设定的日期，并清空 rolledOverFromDates；
+ * 新版顺延逻辑完全基于 scheduledDates 动态判定（未完成 + 过去有排期 + 今日及未来无排期），绝不再修改设定日期。
  */
-function rolloverUnfinishedSchedules(
+function migrateLegacyRolledOverSchedules(
   bounties: readonly CityBounty[],
   nodes: readonly WorldNode[],
   todayYmd: string,
@@ -1223,45 +1231,40 @@ function rolloverUnfinishedSchedules(
   readonly changed: boolean;
 } {
   let changed = false;
-  const nowIso = new Date().toISOString();
 
   const nextBounties = bounties.map((b) => {
-    if (b.isDeleted || b.status !== 'active' || !b.scheduledDates || b.scheduledDates.length === 0) {
-      return b;
-    }
-    const missed = b.scheduledDates.filter((d) => d < todayYmd);
-    if (missed.length === 0) {
+    if (!b.rolledOverFromDates || b.rolledOverFromDates.length === 0) {
       return b;
     }
     changed = true;
-    const upcoming = b.scheduledDates.filter((d) => d >= todayYmd);
-    const nextDates = Array.from(new Set([todayYmd, ...upcoming])).sort();
-    const nextRolled = Array.from(new Set([...(b.rolledOverFromDates ?? []), ...missed])).sort();
+    const restoredDates = Array.from(
+      new Set([
+        ...b.rolledOverFromDates,
+        ...(b.scheduledDates ?? []).filter((d) => d !== todayYmd),
+      ]),
+    ).sort();
     return {
       ...b,
-      scheduledDates: nextDates,
-      rolledOverFromDates: nextRolled,
-      updatedAt: nowIso,
+      scheduledDates: restoredDates.length > 0 ? restoredDates : undefined,
+      rolledOverFromDates: undefined,
     };
   });
 
   const nextNodes = nodes.map((n) => {
-    if (n.isDeleted || n.status === 'lit' || !n.scheduledDates || n.scheduledDates.length === 0) {
-      return n;
-    }
-    const missed = n.scheduledDates.filter((d) => d < todayYmd);
-    if (missed.length === 0) {
+    if (!n.rolledOverFromDates || n.rolledOverFromDates.length === 0) {
       return n;
     }
     changed = true;
-    const upcoming = n.scheduledDates.filter((d) => d >= todayYmd);
-    const nextDates = Array.from(new Set([todayYmd, ...upcoming])).sort();
-    const nextRolled = Array.from(new Set([...(n.rolledOverFromDates ?? []), ...missed])).sort();
+    const restoredDates = Array.from(
+      new Set([
+        ...n.rolledOverFromDates,
+        ...(n.scheduledDates ?? []).filter((d) => d !== todayYmd),
+      ]),
+    ).sort();
     return {
       ...n,
-      scheduledDates: nextDates,
-      rolledOverFromDates: nextRolled,
-      updatedAt: nowIso,
+      scheduledDates: restoredDates.length > 0 ? restoredDates : undefined,
+      rolledOverFromDates: undefined,
     };
   });
 
@@ -2026,6 +2029,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
       smartRemindersModalOpen: false,
       smartReminders: [],
       activeFunctionalBuildingId: null,
+      plannerFocusBountyId: null,
+      plannerReturnToGuild: false,
       pendingChapterToPlaceId: null,
       activeSpirits: [],
       latestFleetLoot: null,
@@ -4604,8 +4609,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...b,
                   scheduledDates: nextDates.length > 0 ? nextDates : undefined,
-                  rolledOverFromDates:
-                    nextDates.includes(todayYmd) ? b.rolledOverFromDates : undefined,
+                  rolledOverFromDates: undefined,
                   updatedAt: nowIso,
                 }
               : b,
@@ -4637,7 +4641,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...b,
                   scheduledDates: valid.length > 0 ? valid : undefined,
-                  rolledOverFromDates: valid.includes(todayYmd) ? b.rolledOverFromDates : undefined,
+                  rolledOverFromDates: undefined,
                   updatedAt: nowIso,
                 }
               : b,
@@ -4667,8 +4671,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...n,
                   scheduledDates: nextDates.length > 0 ? nextDates : undefined,
-                  rolledOverFromDates:
-                    nextDates.includes(todayYmd) ? n.rolledOverFromDates : undefined,
+                  rolledOverFromDates: undefined,
                   updatedAt: nowIso,
                 }
               : n,
@@ -4698,7 +4701,7 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
               ? {
                   ...n,
                   scheduledDates: valid.length > 0 ? valid : undefined,
-                  rolledOverFromDates: valid.includes(todayYmd) ? n.rolledOverFromDates : undefined,
+                  rolledOverFromDates: undefined,
                   updatedAt: nowIso,
                 }
               : n,
@@ -4907,11 +4910,15 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
         if (guild) {
-          set({ activeFunctionalBuildingId: guild.id });
+          set({
+            activeFunctionalBuildingId: guild.id,
+            plannerFocusBountyId: null,
+            plannerReturnToGuild: false,
+          });
         }
       },
 
-      openBountyPlanner: () => {
+      openBountyPlanner: (options) => {
         const state = get();
         let planner = state.buildings.find(
           (b) => !b.isDeleted && b.locationId === 'homeland' && b.moduleCode === 'wonder_bounty_planner',
@@ -4927,7 +4934,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           }
         }
         if (planner) {
-          set({ activeFunctionalBuildingId: planner.id });
+          set({
+            activeFunctionalBuildingId: planner.id,
+            plannerFocusBountyId: options?.bountyId ?? null,
+            plannerReturnToGuild: Boolean(options?.returnToGuild),
+          });
         }
       },
 
@@ -5250,8 +5261,8 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           changed = true;
         }
 
-        // 4.5 自动顺延昨日及之前未完成的排期（赏金任务 + 城邦/灯塔/奇观）至今日
-        const rollover = rolloverUnfinishedSchedules(state.bounties, state.nodes, todayStr);
+        // 4.5 一次性兼容清理旧版顺延写入（新版顺延纯动态派生，绝不改写原定 scheduledDates）
+        const rollover = migrateLegacyRolledOverSchedules(state.bounties, state.nodes, todayStr);
         if (rollover.changed) {
           changed = true;
         }
@@ -5543,13 +5554,21 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
 
       openFunctionalBuilding: (buildingId) => {
         if (!buildingId) {
-          set({ activeFunctionalBuildingId: null });
+          set({
+            activeFunctionalBuildingId: null,
+            plannerFocusBountyId: null,
+            plannerReturnToGuild: false,
+          });
           return;
         }
         const state = get();
         const target = state.buildings.find((b) => b.id === buildingId && !b.isDeleted);
         if (!target) {
-          set({ activeFunctionalBuildingId: null });
+          set({
+            activeFunctionalBuildingId: null,
+            plannerFocusBountyId: null,
+            plannerReturnToGuild: false,
+          });
           return;
         }
         const def = getBlueprintDef(target.moduleCode);
@@ -5561,7 +5580,11 @@ export const useMockWorldStore = create<MockWorldStoreState>()(
           });
           return;
         }
-        set({ activeFunctionalBuildingId: buildingId });
+        set({
+          activeFunctionalBuildingId: buildingId,
+          plannerFocusBountyId: null,
+          plannerReturnToGuild: false,
+        });
       },
 
       addMuseumWing: (name, description) => {

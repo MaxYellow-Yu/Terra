@@ -78,7 +78,11 @@ import {
   syncAndroidTodayTasksWidget,
 } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
-import { sortBountiesByUrgency } from '@/utils/bountyUrgency';
+import {
+  isTaskRolledOver,
+  isTaskScheduledOnDate,
+  sortBountiesByUrgency,
+} from '@/utils/bountyUrgency';
 import { buildOrderedTodayWidgetTasks } from '@/utils/scheduleOrder';
 
 export function App() {
@@ -144,15 +148,23 @@ export function App() {
     const activeBounties = evaluated.filter((e) => e.bounty.status === 'active');
     const urgent = activeBounties.filter((e) => e.isUrgent);
     const todayBounties = activeBounties.filter((e) =>
-      e.bounty.scheduledDates?.includes(todayYmd),
+      isTaskScheduledOnDate(e.bounty.scheduledDates, false, todayYmd, todayYmd),
     );
     const todayNodes = nodes.filter(
-      (n) => !n.isDeleted && n.status !== 'lit' && n.scheduledDates?.includes(todayYmd),
+      (n) =>
+        !n.isDeleted &&
+        n.status !== 'lit' &&
+        isTaskScheduledOnDate(n.scheduledDates, false, todayYmd, todayYmd),
     );
     const rolledOverCount =
-      activeBounties.filter((e) => (e.bounty.rolledOverFromDates?.length ?? 0) > 0).length +
+      activeBounties.filter((e) =>
+        isTaskRolledOver(e.bounty.scheduledDates, false, todayYmd),
+      ).length +
       nodes.filter(
-        (n) => !n.isDeleted && n.status !== 'lit' && (n.rolledOverFromDates?.length ?? 0) > 0,
+        (n) =>
+          !n.isDeleted &&
+          n.status !== 'lit' &&
+          isTaskRolledOver(n.scheduledDates, false, todayYmd),
       ).length;
     return {
       todayCount: todayBounties.length + todayNodes.length,
@@ -808,7 +820,7 @@ export function App() {
             className="pointer-events-auto fixed inset-0 z-19 bg-transparent lg:hidden"
           />
         )}
-        <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col items-end gap-2 sm:top-[56px] lg:hidden">
+        <div className="pointer-events-auto fixed right-2.5 top-[98px] z-20 flex flex-col items-stretch gap-2 sm:top-[56px] lg:hidden">
           <button
             type="button"
             onClick={() => {
@@ -816,9 +828,9 @@ export function App() {
               setMobileDrawer(null);
               startBlindFocusSession();
             }}
-            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#38BDF8]/55 bg-[#0C1C33]/92 px-3 py-2 text-[11px] font-bold text-[#E0F2FE] backdrop-blur-xl shadow-lg transition active:scale-95"
+            className="relative inline-flex w-full items-center gap-1.5 rounded-2xl border border-[#38BDF8]/55 bg-[#0C1C33]/92 px-3 py-2 text-[11px] font-bold text-[#E0F2FE] backdrop-blur-xl shadow-lg transition active:scale-95"
           >
-            <Zap className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <Zap className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
             <span>盲开</span>
           </button>
 
@@ -829,7 +841,7 @@ export function App() {
               setMobileDrawer(null);
               setBountyOverviewOpen(true);
             }}
-            className={`relative inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+            className={`relative inline-flex w-full items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
               scheduleStats.urgentCount > 0
                 ? 'border-red-400/60 bg-red-950/85 text-red-100'
                 : scheduleStats.rolledOverCount > 0
@@ -838,21 +850,21 @@ export function App() {
             }`}
           >
             {scheduleStats.urgentCount > 0 ? (
-              <AlertTriangle className="h-3.5 w-3.5 text-red-400" />
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
             ) : (
-              <CalendarDays className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
             )}
             <span>日程</span>
             {scheduleStats.urgentCount > 0 ? (
-              <span className="rounded-full bg-red-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
+              <span className="ml-auto rounded-full bg-red-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
                 {scheduleStats.urgentCount}
               </span>
             ) : scheduleStats.rolledOverCount > 0 ? (
-              <span className="rounded-full bg-fuchsia-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
+              <span className="ml-auto rounded-full bg-fuchsia-500 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-white">
                 {scheduleStats.rolledOverCount}
               </span>
             ) : scheduleStats.todayCount > 0 ? (
-              <span className="rounded-full bg-[#38BDF8]/25 px-1.5 py-0.2 font-mono text-[9.5px] text-[#BAE6FD]">
+              <span className="ml-auto rounded-full bg-[#38BDF8]/25 px-1.5 py-0.2 font-mono text-[9.5px] text-[#BAE6FD]">
                 {scheduleStats.todayCount}
               </span>
             ) : null}
@@ -865,47 +877,49 @@ export function App() {
               setMobileDrawer(null);
               openResidentDialogue();
             }}
-            className="relative inline-flex items-center gap-1.5 rounded-2xl border border-[#F59E0B]/45 bg-[#12192E]/88 px-3 py-2 text-[11px] font-semibold text-[#FEF3C7] backdrop-blur-xl shadow-lg transition active:scale-95"
+            className="relative inline-flex w-full items-center gap-1.5 rounded-2xl border border-[#F59E0B]/45 bg-[#12192E]/88 px-3 py-2 text-[11px] font-semibold text-[#FEF3C7] backdrop-blur-xl shadow-lg transition active:scale-95"
           >
-            <MessageSquareHeart className="h-3.5 w-3.5 text-[#F59E0B]" />
+            <MessageSquareHeart className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
             <span>伴读</span>
             {!hasTodayBriefing && (
-              <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+              <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
             )}
           </button>
 
-          {/* 折叠收纳按钮：收起「补录 / 习惯 / 记录板」，带状态微光点提示 */}
-          <div className="relative flex flex-col items-end">
+          {/* 折叠收纳按钮：与上方按键保持完全一致的宽度、字号与图标对齐 */}
+          <div className="relative">
             <button
               type="button"
               onClick={() => setMobileMoreOpen((v) => !v)}
               aria-expanded={mobileMoreOpen}
-              className={`relative inline-flex items-center gap-1 rounded-2xl border px-2.5 py-1.5 text-[10.5px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
+              className={`relative inline-flex w-full items-center gap-1.5 rounded-2xl border px-3 py-2 text-[11px] font-semibold backdrop-blur-xl shadow-lg transition active:scale-95 ${
                 mobileMoreOpen
                   ? 'border-[#38BDF8]/55 bg-[#11203B]/95 text-[#E0F2FE]'
-                  : 'border-[#F4EFE6]/16 bg-[#0B1222]/80 text-[#CBD5E1]'
+                  : 'border-[#F4EFE6]/18 bg-[#0F1729]/84 text-[#F4EFE6]/90'
               }`}
             >
-              <LayoutGrid className="h-3 w-3 text-[#94A3B8]" />
+              <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
               <span>{mobileMoreOpen ? '收起' : '更多'}</span>
-              <ChevronDown
-                className={`h-3 w-3 text-[#94A3B8] transition-transform duration-200 ${
-                  mobileMoreOpen ? 'rotate-180' : ''
-                }`}
-              />
-              {!mobileMoreOpen && (fleetStatus === 'returned' || hasActiveSelection) && (
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    fleetStatus === 'returned'
-                      ? 'bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]'
-                      : 'bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]'
+              <span className="ml-auto inline-flex items-center gap-1">
+                {!mobileMoreOpen && (fleetStatus === 'returned' || hasActiveSelection) && (
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      fleetStatus === 'returned'
+                        ? 'bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]'
+                        : 'bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]'
+                    }`}
+                  />
+                )}
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-[#94A3B8] transition-transform duration-200 ${
+                    mobileMoreOpen ? 'rotate-180' : ''
                   }`}
                 />
-              )}
+              </span>
             </button>
 
             {mobileMoreOpen && (
-              <div className="mt-1.5 flex flex-col gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0A1120]/94 p-1.5 shadow-[0_16px_44px_rgba(0,0,0,0.75)] backdrop-blur-2xl">
+              <div className="absolute right-0 top-full mt-1.5 flex min-w-full flex-col gap-1.5 rounded-2xl border border-[#F4EFE6]/16 bg-[#0A1120]/94 p-1.5 shadow-[0_16px_44px_rgba(0,0,0,0.75)] backdrop-blur-2xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -914,12 +928,10 @@ export function App() {
                     setRetroInitialDraft(null);
                     setRetroModalOpen(true);
                   }}
-                  className="inline-flex items-center justify-between gap-2.5 rounded-xl border border-[#F59E0B]/30 bg-[#1B1710]/85 px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] transition active:scale-95"
+                  className="inline-flex w-full items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#F59E0B]/30 bg-[#1B1710]/85 px-3 py-2 text-[11px] font-semibold text-[#FDE68A] transition active:scale-95"
                 >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Feather className="h-3.5 w-3.5 text-[#F59E0B]" />
-                    <span>补录航程</span>
-                  </span>
+                  <Feather className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                  <span>补录航程</span>
                 </button>
 
                 <button
@@ -928,18 +940,16 @@ export function App() {
                     setMobileMoreOpen(false);
                     setMobileDrawer((prev) => (prev === 'habits' ? null : 'habits'));
                   }}
-                  className={`inline-flex items-center justify-between gap-2.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition active:scale-95 ${
+                  className={`inline-flex w-full items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-semibold transition active:scale-95 ${
                     mobileDrawer === 'habits'
                       ? 'border-[#38BDF8]/55 bg-[#38BDF8]/25 text-white'
                       : 'border-[#F4EFE6]/12 bg-[#10192E]/85 text-[#E2E8F0]'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
-                    <span>每日习惯</span>
-                  </span>
+                  <Activity className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                  <span>每日习惯</span>
                   {fleetStatus === 'returned' && (
-                    <span className="h-2 w-2 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+                    <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
                   )}
                 </button>
 
@@ -949,18 +959,16 @@ export function App() {
                     setMobileMoreOpen(false);
                     setMobileDrawer((prev) => (prev === 'clipboard' ? null : 'clipboard'));
                   }}
-                  className={`inline-flex items-center justify-between gap-2.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold transition active:scale-95 ${
+                  className={`inline-flex w-full items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-semibold transition active:scale-95 ${
                     mobileDrawer === 'clipboard'
                       ? 'border-[#F59E0B]/60 bg-[#F59E0B]/25 text-[#FEF3C7]'
                       : 'border-[#F4EFE6]/12 bg-[#10192E]/85 text-[#E2E8F0]'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1.5">
-                    <ScrollText className="h-3.5 w-3.5 text-[#F59E0B]" />
-                    <span>记录板</span>
-                  </span>
+                  <ScrollText className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                  <span>记录板</span>
                   {hasActiveSelection && (
-                    <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
+                    <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
                   )}
                 </button>
               </div>

@@ -1,17 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
+  Calendar,
+  CalendarDays,
+  Castle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Compass,
   Eye,
   EyeOff,
+  FileText,
   Flame,
   Gift,
   Hammer,
   Heart,
+  History,
+  Layers,
   Lightbulb,
+  ListTodo,
   MessageCircle,
   Minimize2,
   Moon,
@@ -43,9 +53,30 @@ import { setFocusScreenKeepAwake } from '@/native/focusGuardBridge';
 import { useWorldStore } from '@/store/useWorldStore';
 import {
   computeFocusDurationReward,
+  getLocalDateString,
   type FocusAttributionTarget,
   type FocusSettlementSummary,
 } from '@/db/mockStore';
+import {
+  BOUNTY_DIFFICULTY_META,
+  getEffectiveBountyKind,
+  STUDY_PLAN_SUBKIND_META,
+  type WorldNodeType,
+} from '@/types/world';
+import {
+  formatYmdShortLabel,
+  getStudyPlanProgress,
+  getTaskRolledOverDates,
+  isTaskScheduledOnDate,
+  isValidBountyRecord,
+  sortBountiesByUrgency,
+} from '@/utils/bountyUrgency';
+import {
+  applyCustomTaskOrder,
+  getScheduleScopeKey,
+  makeBountyTaskKey,
+  makeNodeTaskKey,
+} from '@/utils/scheduleOrder';
 import { FocusAttributionPicker } from './FocusAttributionPicker';
 
 const EMPTY_CITIZENS: readonly never[] = [];
@@ -60,6 +91,11 @@ const COMPANION_FOCUS_WHISPERS: readonly string[] = [
 const TAKEOFF_SECONDS = 5 * 60; // 5 分钟无压起飞缓冲
 const RING_RADIUS = 108;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const FOCUS_NODE_TYPE_LABELS: Readonly<Record<WorldNodeType, string>> = {
+  beacon: '灯塔',
+  city: '城邦',
+  wonder: '奇观',
+};
 
 function formatFriendlyElapsed(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -167,6 +203,13 @@ export function FocusSanctum() {
   const captureFocusAhaNote = useWorldStore((s) => s.captureFocusAhaNote);
   const settleFocusSession = useWorldStore((s) => s.settleFocusSession);
   const openResidentDialogue = useWorldStore((s) => s.openResidentDialogue);
+  const continents = useWorldStore((s) => s.continents);
+  const chapters = useWorldStore((s) => s.chapters);
+  const nodes = useWorldStore((s) => s.nodes);
+  const bounties = useWorldStore((s) => s.bounties);
+  const scheduleTaskOrder = useWorldStore((s) => s.scheduleTaskOrder);
+  const toggleStudyPlanSubtask = useWorldStore((s) => s.toggleStudyPlanSubtask);
+  const toggleCustomBountySubtask = useWorldStore((s) => s.toggleCustomBountySubtask);
 
   const studyCompanion = studyCompanionId
     ? citizens.find((c) => c.id === studyCompanionId) ?? null
@@ -190,6 +233,8 @@ export function FocusSanctum() {
 
   // 结算弹窗状态：确认弹窗 -> 赏金盲盒开箱 -> 主地图回报横幅
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [showTaskSheet, setShowTaskSheet] = useState(false);
+  const [taskSheetTab, setTaskSheetTab] = useState<'today' | 'all'>('today');
   const [selectedAttributions, setSelectedAttributions] = useState<
     readonly FocusAttributionTarget[]
   >([]);
@@ -222,6 +267,98 @@ export function FocusSanctum() {
   const isHabitMode = Boolean(focusSession.habitId) && !focusSession.nodeId;
   const isNoNodeMode = !focusSession.nodeId;
   const isDesktopNative = isDesktopTauriRuntime();
+
+  // 专注期任务速览数据（同步最新动态顺延与拖拽顺序，不中断专注计时）
+  const focusTaskOverview = useMemo(() => {
+    const todayYmd = getLocalDateString();
+    const activeContinents = continents.filter((c) => !c.isDeleted);
+    const activeContinentIds = new Set(activeContinents.map((c) => c.id));
+    const continentNameMap = new Map(activeContinents.map((c) => [c.id, c.name]));
+    const activeNodes = nodes.filter(
+      (n) => !n.isDeleted && activeContinentIds.has(n.continentId),
+    );
+    const activeNodeIds = new Set(activeNodes.map((n) => n.id));
+    const activeChapterIds = new Set(
+      chapters
+        .filter((ch) => !ch.isDeleted && activeContinentIds.has(ch.continentId))
+        .map((ch) => ch.id),
+    );
+    const validActiveBounties = bounties.filter(
+      (b) =>
+        b.status === 'active' &&
+        isValidBountyRecord(b, activeContinentIds, activeNodeIds, activeChapterIds),
+    );
+    const sortedActiveBounties = sortBountiesByUrgency(validActiveBounties);
+
+    const todayNodes = activeNodes.filter(
+      (n) =>
+        n.status !== 'lit' &&
+        isTaskScheduledOnDate(n.scheduledDates, false, todayYmd, todayYmd),
+    );
+    const todayBounties = sortedActiveBounties.filter((entry) =>
+      isTaskScheduledOnDate(entry.bounty.scheduledDates, false, todayYmd, todayYmd),
+    );
+    const scheduledAllNodes = activeNodes.filter(
+      (n) => n.status !== 'lit' && Boolean(n.scheduledDates && n.scheduledDates.length > 0),
+    );
+
+    const todayCombined = applyCustomTaskOrder(
+      [
+        ...todayNodes.map((node) => ({
+          key: makeNodeTaskKey(node.id),
+          kind: 'node' as const,
+          node,
+        })),
+        ...todayBounties.map((entry) => ({
+          key: makeBountyTaskKey(entry.bounty.id),
+          kind: 'bounty' as const,
+          entry,
+        })),
+      ],
+      scheduleTaskOrder?.[getScheduleScopeKey('day', todayYmd)],
+    );
+
+    const allCombined = applyCustomTaskOrder(
+      [
+        ...scheduledAllNodes.map((node) => ({
+          key: makeNodeTaskKey(node.id),
+          kind: 'node' as const,
+          node,
+        })),
+        ...sortedActiveBounties.map((entry) => ({
+          key: makeBountyTaskKey(entry.bounty.id),
+          kind: 'bounty' as const,
+          entry,
+        })),
+      ],
+      scheduleTaskOrder?.[getScheduleScopeKey('all', todayYmd)],
+    );
+
+    const currentBounty = focusSession.bountyId
+      ? bounties.find((b) => b.id === focusSession.bountyId && !b.isDeleted) ?? null
+      : null;
+    const currentNode = focusSession.nodeId
+      ? activeNodes.find((n) => n.id === focusSession.nodeId) ?? null
+      : null;
+
+    return {
+      todayYmd,
+      activeNodes,
+      continentNameMap,
+      todayCombined,
+      allCombined,
+      currentBounty,
+      currentNode,
+    };
+  }, [
+    continents,
+    chapters,
+    nodes,
+    bounties,
+    scheduleTaskOrder,
+    focusSession.bountyId,
+    focusSession.nodeId,
+  ]);
 
   // 监听来自迷你悬浮胶囊 / 全局快捷键的「打开结算确认框」指令
   useEffect(() => {
@@ -348,13 +485,15 @@ export function FocusSanctum() {
         setShowConfirmModal(false);
         setActiveToolHighlight('aha');
         ahaInputRef.current?.focus();
+      } else if (ev.key === 'Escape' && showTaskSheet) {
+        setShowTaskSheet(false);
       } else if (ev.key === 'Escape' && showConfirmModal) {
         setShowConfirmModal(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isActive, showConfirmModal]);
+  }, [isActive, showConfirmModal, showTaskSheet]);
 
   // 退出后的轻量收获提示（深度专注展示 8.5 秒，普通展示 5.5 秒后自动淡出）
   useEffect(() => {
@@ -418,6 +557,7 @@ export function FocusSanctum() {
   const handleSettle = (resolved: boolean) => {
     const summary = settleFocusSession(resolved, selectedAttributions);
     setShowConfirmModal(false);
+    setShowTaskSheet(false);
     setSelectedAttributions([]);
     setShowExtraAttributions(false);
     setShowElapsedHint(false);
@@ -836,6 +976,25 @@ export function FocusSanctum() {
 
           <button
             type="button"
+            onClick={() => {
+              setTaskSheetTab('today');
+              setShowTaskSheet(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/14 px-2.5 py-1 text-[11px] font-medium text-[#E0F2FE] backdrop-blur-xl transition hover:border-[#38BDF8]/65 hover:bg-[#38BDF8]/24 sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs"
+            title="不退出专注，随时查看当前任务详情、今日日程与全部待办（可直接勾选子任务）"
+          >
+            <ListTodo className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <span className="sm:hidden">任务</span>
+            <span className="hidden sm:inline">查看任务</span>
+            {focusTaskOverview.todayCombined.length > 0 && (
+              <span className="rounded-full bg-[#38BDF8]/28 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-[#E0F2FE]">
+                {focusTaskOverview.todayCombined.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               openResidentDialogue({
                 citizenId: studyCompanion?.id ?? null,
@@ -846,7 +1005,8 @@ export function FocusSanctum() {
             title="随时与伴读居民对话、查阅 Obsidian 笔记或记下灯塔问题"
           >
             <MessageCircle className="h-3.5 w-3.5 text-[#F59E0B]" />
-            <span>居民对话</span>
+            <span className="sm:hidden">对话</span>
+            <span className="hidden sm:inline">居民对话</span>
           </button>
 
           <button
@@ -1191,6 +1351,451 @@ export function FocusSanctum() {
           </form>
         </div>
       </footer>
+
+      {/* 专注期任务查看抽屉（不中断专注计时，随时查看今日排期/顺延/全部待办并勾选子任务） */}
+      {showTaskSheet && (() => {
+        const list =
+          taskSheetTab === 'today'
+            ? focusTaskOverview.todayCombined
+            : focusTaskOverview.allCombined;
+        const {
+          todayYmd,
+          activeNodes,
+          continentNameMap,
+          currentBounty,
+          currentNode,
+        } = focusTaskOverview;
+        const currentBountyProgress = currentBounty
+          ? getStudyPlanProgress(currentBounty, activeNodes)
+          : null;
+
+        return (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#040710]/76 p-3 backdrop-blur-md sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowTaskSheet(false);
+              }
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="专注期任务清单"
+          >
+            <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#F4EFE6]/16 bg-[#0B1120]/96 text-[#F4EFE6] shadow-[0_28px_80px_rgba(0,0,0,0.85)]">
+              <header className="flex items-center justify-between gap-2 border-b border-[#F4EFE6]/12 px-4 py-3.5 sm:px-5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#38BDF8]">
+                    <ListTodo className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-white sm:text-base">
+                      专注期任务清单
+                    </h2>
+                    <p className="truncate text-[10.5px] text-[#94A3B8]">
+                      潜行计时持续进行中 · 可随时查看日程与勾选子任务，关闭即返回
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTaskSheet(false)}
+                  aria-label="关闭专注期任务清单"
+                  className="shrink-0 rounded-xl p-1.5 text-[#94A3B8] transition hover:bg-[#F4EFE6]/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </header>
+
+              {/* 当前正在专注的任务卡片（若存在绑定赏金或节点，优先展示详情与可勾选子任务） */}
+              {(currentBounty || currentNode) && (
+                <div className="border-b border-[#F4EFE6]/10 bg-[#081020]/90 px-4 py-3 sm:px-5">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[#F59E0B]">
+                    <Flame className="h-3 w-3" />
+                    <span>当前专注锚点</span>
+                  </div>
+                  <div className="mt-1 text-xs font-bold text-white">
+                    {currentBounty?.title ?? currentNode?.title}
+                  </div>
+                  {(currentBounty?.description || currentNode?.description) && (
+                    <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                      {currentBounty?.description ?? currentNode?.description}
+                    </p>
+                  )}
+                  {currentBounty && currentBountyProgress && currentBountyProgress.total > 0 && (
+                    <div className="mt-2 space-y-1 rounded-xl border border-teal-400/20 bg-[#0B1628] p-2">
+                      <div className="flex items-center justify-between text-[10px] text-teal-200">
+                        <span>
+                          子任务进度 {currentBountyProgress.done}/{currentBountyProgress.total}
+                        </span>
+                        <span className="font-mono">
+                          {Math.round(
+                            (currentBountyProgress.done / currentBountyProgress.total) * 100,
+                          )}
+                          %
+                        </span>
+                      </div>
+                      <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                        {currentBountyProgress.targetNodes.map((nd) => {
+                          const done = currentBountyProgress.doneNodeIds.has(nd.id);
+                          return (
+                            <button
+                              key={nd.id}
+                              type="button"
+                              onClick={() => toggleStudyPlanSubtask(currentBounty.id, nd.id)}
+                              className="flex w-full items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0E1A30] px-2 py-1 text-left text-[11px] transition hover:border-teal-400/40"
+                            >
+                              <span
+                                className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                  done
+                                    ? 'border-teal-400 bg-teal-400 text-[#070B16]'
+                                    : 'border-[#F4EFE6]/30'
+                                }`}
+                              >
+                                {done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                              </span>
+                              <span className="shrink-0 rounded bg-[#F4EFE6]/8 px-1 py-0.5 text-[9px] text-[#FDE68A]">
+                                {FOCUS_NODE_TYPE_LABELS[nd.nodeType]}
+                              </span>
+                              <span
+                                className={`truncate ${
+                                  done ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                                }`}
+                              >
+                                {nd.title}
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {currentBountyProgress.customSubtasks.map((sub) => (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => toggleCustomBountySubtask(currentBounty.id, sub.id)}
+                            className="flex w-full items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0E1A30] px-2 py-1 text-left text-[11px] transition hover:border-[#38BDF8]/40"
+                          >
+                            <span
+                              className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                sub.completed
+                                  ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
+                                  : 'border-[#F4EFE6]/30'
+                              }`}
+                            >
+                              {sub.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                            </span>
+                            <span className="shrink-0 rounded bg-[#38BDF8]/14 px-1 py-0.5 text-[9px] text-[#7DD3FC]">
+                              自建
+                            </span>
+                            <span
+                              className={`truncate ${
+                                sub.completed ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                              }`}
+                            >
+                              {sub.title}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 视角切换：今日日程 vs 全部待办 */}
+              <div className="flex items-center justify-between gap-2 border-b border-[#F4EFE6]/10 bg-[#080D1A]/75 px-4 py-2.5 sm:px-5">
+                <div className="inline-flex rounded-xl border border-[#F4EFE6]/14 bg-[#0D1528] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setTaskSheetTab('today')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                      taskSheetTab === 'today'
+                        ? 'bg-[#38BDF8] text-[#070B16]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    <span>今日日程</span>
+                    <span
+                      className={`rounded-full px-1.5 font-mono text-[10px] ${
+                        taskSheetTab === 'today'
+                          ? 'bg-[#070B16]/20 text-[#070B16]'
+                          : 'bg-[#F4EFE6]/10 text-[#CBD5E1]'
+                      }`}
+                    >
+                      {focusTaskOverview.todayCombined.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTaskSheetTab('all')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                      taskSheetTab === 'all'
+                        ? 'bg-[#F59E0B] text-[#070B16]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <ScrollText className="h-3.5 w-3.5" />
+                    <span>全部待办</span>
+                    <span
+                      className={`rounded-full px-1.5 font-mono text-[10px] ${
+                        taskSheetTab === 'all'
+                          ? 'bg-[#070B16]/20 text-[#070B16]'
+                          : 'bg-[#F4EFE6]/10 text-[#CBD5E1]'
+                      }`}
+                    >
+                      {focusTaskOverview.allCombined.length}
+                    </span>
+                  </button>
+                </div>
+                <span className="hidden text-[10.5px] text-[#64748B] sm:inline">
+                  勾选子任务会实时保存，不退出当前专注
+                </span>
+              </div>
+
+              {/* 任务列表主体 */}
+              <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-5">
+                {list.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-[#F4EFE6]/14 bg-[#0D1528]/60 px-4 py-8 text-center text-xs text-[#94A3B8]">
+                    {taskSheetTab === 'today'
+                      ? '今日暂未安排日程任务，可切至「全部待办」查看所有悬赏与排期节点。'
+                      : '当前没有待办任务，享受纯粹的自由探索吧！'}
+                  </div>
+                ) : (
+                  list.map((item) => {
+                    if (item.kind === 'node') {
+                      const nd = item.node;
+                      const rolledDates = getTaskRolledOverDates(
+                        nd.scheduledDates,
+                        nd.status === 'lit',
+                        todayYmd,
+                      );
+                      const isRolledOver = rolledDates.length > 0;
+                      const cName = continentNameMap.get(nd.continentId) ?? '';
+                      const isCurrent = focusSession.nodeId === nd.id;
+                      return (
+                        <div
+                          key={item.key}
+                          className={`rounded-2xl border p-3 text-left ${
+                            isCurrent
+                              ? 'border-[#F59E0B]/60 bg-[#1B1710]/90'
+                              : isRolledOver
+                                ? 'border-fuchsia-400/55 bg-gradient-to-r from-fuchsia-950/60 via-[#2a1236]/92 to-[#16122c]/90'
+                                : 'border-[#38BDF8]/25 bg-[#0E1A30]/88'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isCurrent && (
+                              <span className="rounded-full bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-bold text-[#070B16]">
+                                专注中
+                              </span>
+                            )}
+                            {isRolledOver && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                                <History className="h-2.5 w-2.5" />
+                                顺延自 {formatYmdShortLabel(rolledDates[rolledDates.length - 1]!, todayYmd)}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/15 px-2 py-0.5 text-[10px] font-semibold text-[#BAE6FD]">
+                              <Castle className="h-2.5 w-2.5" />
+                              {FOCUS_NODE_TYPE_LABELS[nd.nodeType]}探索
+                            </span>
+                            {cName && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] text-[#94A3B8]">
+                                <Compass className="h-2.5 w-2.5 text-[#38BDF8]" />
+                                {cName}
+                              </span>
+                            )}
+                            {nd.totalFocusSeconds >= 60 && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#38BDF8]/12 px-1.5 py-0.5 font-mono text-[9.5px] text-[#BAE6FD]">
+                                <Clock className="h-2.5 w-2.5" />
+                                已专注 {Math.round(nd.totalFocusSeconds / 60)}m
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 text-xs font-bold text-white">{nd.title}</div>
+                          {nd.description && (
+                            <p className="mt-0.5 text-[11px] text-[#94A3B8]">{nd.description}</p>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const { bounty, difficulty, isUrgent, isOverdue } = item.entry;
+                    const kind = getEffectiveBountyKind(bounty);
+                    const diffMeta = BOUNTY_DIFFICULTY_META[difficulty];
+                    const rolledDates = getTaskRolledOverDates(
+                      bounty.scheduledDates,
+                      bounty.status === 'completed',
+                      todayYmd,
+                    );
+                    const isRolledOver = rolledDates.length > 0;
+                    const planProgress = getStudyPlanProgress(bounty, activeNodes);
+                    const cName = bounty.continentId
+                      ? continentNameMap.get(bounty.continentId) ?? ''
+                      : '';
+                    const isCurrent = focusSession.bountyId === bounty.id;
+
+                    return (
+                      <div
+                        key={item.key}
+                        className={`rounded-2xl border p-3 text-left ${
+                          isCurrent
+                            ? 'border-[#F59E0B]/65 bg-[#1B1710]/90'
+                            : isRolledOver
+                              ? 'border-fuchsia-400/55 bg-gradient-to-r from-fuchsia-950/60 via-[#2a1236]/92 to-[#16122c]/90'
+                              : isUrgent
+                                ? 'border-red-400/45 bg-gradient-to-r from-red-950/45 via-[#181223]/92 to-[#101729]/90'
+                                : 'border-[#F4EFE6]/14 bg-[#10182B]/88'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isCurrent && (
+                                <span className="rounded-full bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-bold text-[#070B16]">
+                                  专注中
+                                </span>
+                              )}
+                              {isRolledOver && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full border border-fuchsia-400/55 bg-fuchsia-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-100">
+                                  <History className="h-2.5 w-2.5" />
+                                  顺延自 {formatYmdShortLabel(rolledDates[rolledDates.length - 1]!, todayYmd)}
+                                </span>
+                              )}
+                              {isUrgent && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full border border-red-400/50 bg-red-500/24 px-1.5 py-0.5 text-[9.5px] font-bold text-red-100">
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  {isOverdue ? '已逾期' : '紧急'}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1 rounded-full border border-[#F4EFE6]/14 bg-[#F4EFE6]/8 px-2 py-0.5 text-[9.5px] text-[#E2E8F0]">
+                                {kind === 'general_homework' ? (
+                                  <FileText className="h-2.5 w-2.5 text-indigo-300" />
+                                ) : kind === 'study_plan' ? (
+                                  <Layers className="h-2.5 w-2.5 text-teal-300" />
+                                ) : (
+                                  <Castle className="h-2.5 w-2.5 text-[#F59E0B]" />
+                                )}
+                                {kind === 'study_plan'
+                                  ? `${STUDY_PLAN_SUBKIND_META[bounty.studySubKind ?? 'study'].label}计划`
+                                  : kind === 'general_homework'
+                                    ? '通用作业'
+                                    : '章节作业'}
+                              </span>
+                              <span className="text-[10px] text-[#94A3B8]">
+                                {diffMeta.label}
+                              </span>
+                              {cName && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-[#94A3B8]">
+                                  <Compass className="h-2.5 w-2.5 text-[#38BDF8]" />
+                                  {cName}
+                                </span>
+                              )}
+                              {(bounty.totalFocusSeconds ?? 0) >= 60 && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#38BDF8]/12 px-1.5 py-0.5 font-mono text-[9.5px] text-[#BAE6FD]">
+                                  <Clock className="h-2.5 w-2.5" />
+                                  已专注 {Math.round((bounty.totalFocusSeconds ?? 0) / 60)}m
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 text-xs font-bold text-white">
+                              {bounty.title}
+                            </div>
+                            {bounty.description && (
+                              <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                                {bounty.description}
+                              </p>
+                            )}
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#F4EFE6]/12 bg-[#070B16]/70 px-2 py-0.5 font-mono text-[10px] text-[#CBD5E1]">
+                            <Calendar className="h-2.5 w-2.5 text-[#38BDF8]" />
+                            {item.entry.deadlineDateText}
+                          </span>
+                        </div>
+
+                        {planProgress.total > 0 && (
+                          <div className="mt-2 space-y-1 rounded-xl border border-teal-400/20 bg-[#08111F]/90 p-2">
+                            <div className="flex items-center justify-between text-[10px] text-teal-200">
+                              <span>
+                                子任务：{planProgress.done}/{planProgress.total}
+                              </span>
+                              <span className="font-mono">
+                                {Math.round((planProgress.done / planProgress.total) * 100)}%
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              {planProgress.targetNodes.map((nd) => {
+                                const done = planProgress.doneNodeIds.has(nd.id);
+                                return (
+                                  <button
+                                    key={nd.id}
+                                    type="button"
+                                    onClick={() => toggleStudyPlanSubtask(bounty.id, nd.id)}
+                                    className="flex w-full items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0C1628] px-2 py-1 text-left text-[11px] transition hover:border-teal-400/40"
+                                  >
+                                    <span
+                                      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                        done
+                                          ? 'border-teal-400 bg-teal-400 text-[#070B16]'
+                                          : 'border-[#F4EFE6]/30'
+                                      }`}
+                                    >
+                                      {done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                    </span>
+                                    <span className="shrink-0 rounded bg-[#F4EFE6]/8 px-1 py-0.5 text-[9px] text-[#FDE68A]">
+                                      {FOCUS_NODE_TYPE_LABELS[nd.nodeType]}
+                                    </span>
+                                    <span
+                                      className={`truncate ${
+                                        done ? 'text-[#94A3B8] line-through' : 'text-[#E2E8F0]'
+                                      }`}
+                                    >
+                                      {nd.title}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                              {planProgress.customSubtasks.map((sub) => (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => toggleCustomBountySubtask(bounty.id, sub.id)}
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-[#F4EFE6]/8 bg-[#0C1628] px-2 py-1 text-left text-[11px] transition hover:border-[#38BDF8]/40"
+                                >
+                                  <span
+                                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                      sub.completed
+                                        ? 'border-[#38BDF8] bg-[#38BDF8] text-[#070B16]'
+                                        : 'border-[#F4EFE6]/30'
+                                    }`}
+                                  >
+                                    {sub.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                  </span>
+                                  <span className="shrink-0 rounded bg-[#38BDF8]/14 px-1 py-0.5 text-[9px] text-[#7DD3FC]">
+                                    自建
+                                  </span>
+                                  <span
+                                    className={`truncate ${
+                                      sub.completed
+                                        ? 'text-[#94A3B8] line-through'
+                                        : 'text-[#E2E8F0]'
+                                    }`}
+                                  >
+                                    {sub.title}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 结算确认仪式弹窗（支持盲开事后多选归属，以及常规专注中途切换任务的顺带多选归档） */}
       {showConfirmModal && (

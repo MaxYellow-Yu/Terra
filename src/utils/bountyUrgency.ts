@@ -407,6 +407,51 @@ export function formatYmdShortLabel(dateYmd: string, todayYmd: string): string {
   return `${Number(m[2])}/${Number(m[3])}`;
 }
 
+/**
+ * 动态计算任务的顺延来源日期（绝不修改原定 scheduledDates）：
+ * 仅当任务「未完成」且「在过去有排期 (< todayYmd)」且「在今日或未来无排期 (>= todayYmd)」时，
+ * 返回其按升序排列的过去排期日期列表；否则返回空数组。
+ */
+export function getTaskRolledOverDates(
+  scheduledDates: readonly string[] | undefined,
+  isCompleted: boolean,
+  todayYmd: string,
+): readonly string[] {
+  if (isCompleted || !scheduledDates || scheduledDates.length === 0) {
+    return [];
+  }
+  const hasTodayOrFuture = scheduledDates.some((d) => d >= todayYmd);
+  if (hasTodayOrFuture) {
+    return [];
+  }
+  return scheduledDates.filter((d) => d < todayYmd).sort();
+}
+
+/** 判断任务当前是否处于「顺延」展示态（未完成、过去有排期、今日及未来无排期） */
+export function isTaskRolledOver(
+  scheduledDates: readonly string[] | undefined,
+  isCompleted: boolean,
+  todayYmd: string,
+): boolean {
+  return getTaskRolledOverDates(scheduledDates, isCompleted, todayYmd).length > 0;
+}
+
+/** 判断任务是否应在指定日期视图中展示（今日视图自动囊括动态顺延任务，但不改写其原定日期） */
+export function isTaskScheduledOnDate(
+  scheduledDates: readonly string[] | undefined,
+  isCompleted: boolean,
+  dateYmd: string,
+  todayYmd: string,
+): boolean {
+  if (scheduledDates?.includes(dateYmd)) {
+    return true;
+  }
+  if (dateYmd === todayYmd && isTaskRolledOver(scheduledDates, isCompleted, todayYmd)) {
+    return true;
+  }
+  return false;
+}
+
 export function formatYmdFriendlyHeader(dateYmd: string, todayYmd: string): string {
   const m = YMD_RE.exec(dateYmd);
   if (!m) return dateYmd;

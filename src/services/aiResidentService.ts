@@ -1,5 +1,6 @@
 import { getCitizenAffinityInfo, getCitizenLevelInfo } from '@/db/buildingCatalog';
 import { getLocalDateString } from '@/db/mockStore';
+import { isTaskRolledOver, isTaskScheduledOnDate } from '@/utils/bountyUrgency';
 import {
   CITIZEN_PROFESSION_META,
   type AiBeaconSuggestion,
@@ -281,9 +282,11 @@ function summarizeWorldContextForPrompt(
 ): string {
   const todayYmd = getLocalDateString();
   const activeBounties = getActiveContextBounties(ctx);
-  const todayBounties = activeBounties.filter((b) => (b.scheduledDates ?? []).includes(todayYmd));
-  const rolledOverBounties = activeBounties.filter(
-    (b) => (b.rolledOverFromDates ?? []).length > 0,
+  const todayBounties = activeBounties.filter((b) =>
+    isTaskScheduledOnDate(b.scheduledDates, false, todayYmd, todayYmd),
+  );
+  const rolledOverBounties = activeBounties.filter((b) =>
+    isTaskRolledOver(b.scheduledDates, false, todayYmd),
   );
   const activeNodes = ctx.nodes.filter((n) => !n.isDeleted);
   const continentNodes = ctx.activeContinent
@@ -755,8 +758,8 @@ function runLocalResidentEngine(params: {
   }
 
   if (intent === 'rollover') {
-    const rolledList = getActiveContextBounties(ctx).filter(
-      (b) => (b.rolledOverFromDates ?? []).length > 0,
+    const rolledList = getActiveContextBounties(ctx).filter((b) =>
+      isTaskRolledOver(b.scheduledDates, false, todayYmd),
     );
     const target = ctx.targetBounty ?? rolledList[0] ?? null;
     if (!target) {
@@ -783,8 +786,12 @@ function runLocalResidentEngine(params: {
 
   // 默认普通对话（本地上下文感知）
   const activeBounties = getActiveContextBounties(ctx);
-  const todayBounties = activeBounties.filter((b) => (b.scheduledDates ?? []).includes(todayYmd));
-  const rolledCount = activeBounties.filter((b) => (b.rolledOverFromDates ?? []).length > 0).length;
+  const todayBounties = activeBounties.filter((b) =>
+    isTaskScheduledOnDate(b.scheduledDates, false, todayYmd, todayYmd),
+  );
+  const rolledCount = activeBounties.filter((b) =>
+    isTaskRolledOver(b.scheduledDates, false, todayYmd),
+  ).length;
 
   const noteMatchInfo =
     attachedNotes.length > 0
@@ -1092,10 +1099,17 @@ export async function generateDailyBriefing(params: {
   const nowIso = new Date().toISOString();
 
   const activeBounties = getActiveContextBounties(ctx);
-  const todayBounties = activeBounties.filter((b) => (b.scheduledDates ?? []).includes(todayYmd));
-  const rolledBounties = activeBounties.filter((b) => (b.rolledOverFromDates ?? []).length > 0);
+  const todayBounties = activeBounties.filter((b) =>
+    isTaskScheduledOnDate(b.scheduledDates, false, todayYmd, todayYmd),
+  );
+  const rolledBounties = activeBounties.filter((b) =>
+    isTaskRolledOver(b.scheduledDates, false, todayYmd),
+  );
   const todayNodes = ctx.nodes.filter(
-    (n) => !n.isDeleted && n.status !== 'lit' && (n.scheduledDates ?? []).includes(todayYmd),
+    (n) =>
+      !n.isDeleted &&
+      n.status !== 'lit' &&
+      isTaskScheduledOnDate(n.scheduledDates, false, todayYmd, todayYmd),
   );
   const yestStat = ctx.dailyStatsByDate[yesterdayYmd];
   const recentAhas = ctx.nodes
